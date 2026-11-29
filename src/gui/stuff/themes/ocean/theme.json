@@ -1,0 +1,21 @@
+{
+  "id": "ocean",
+  "label": "Ocean",
+  "order": 101,
+  "base_dark": true,
+  "locked_accent": true,
+  "palette": {
+    "page_bg": "#061722",
+    "card_bg": "rgba(8, 28, 40, 0.92)",
+    "nav_bg": "rgba(5, 20, 30, 0.90)",
+    "primary_text": "#EAF6F8",
+    "muted": "#A9C4CC",
+    "accent": "#4FD6C4"
+  },
+  "background": {
+    "type": "shader",
+    "file": "background.frag",
+    "fps": 60,
+    "scale": 0.65
+  }
+}

@@ -12,7 +12,6 @@ from qfluentwidgets import (CardWidget, CaptionLabel, CheckBox, ComboBox, Fluent
                             IconWidget, IndeterminateProgressBar, LineEdit, PrimaryPushButton,
                             PrimaryToolButton, PushButton, SearchLineEdit,
                             StrongBodyLabel, TransparentToolButton)
-from qfluentwidgets.components.widgets.combo_box import ComboBoxMenu
 
 from src.core.minerva import console_variants
 from src.core.minerva import database as db
@@ -225,50 +224,12 @@ class _Pager(QWidget):
         self._input.setToolTip(tr('home.page_jump_tooltip', default='Go to page'))
 
 
-class _BoundedComboBoxMenu(ComboBoxMenu):
-    MAX_POPUP_WIDTH = 320
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.view.setTextElideMode(Qt.TextElideMode.ElideRight)
-        self.view.setWordWrap(False)
-        self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-
-    def _capped_width(self):
-        owner = self.parent()
-        window = owner.window() if owner is not None else None
-        screen = (owner.screen() if owner is not None and hasattr(owner, 'screen') else None) or QGuiApplication.primaryScreen()
-        limit = self.MAX_POPUP_WIDTH
-        if screen is not None:
-            limit = min(limit, screen.availableGeometry().width() - 24)
-        if window is not None:
-            limit = min(limit, window.width() - 24)
-        if owner is not None:
-            limit = max(limit, owner.width())
-        return max(limit, 160)
-
-    def adjustSize(self):
-        super().adjustSize()
-        capped = self._capped_width()
-        if self.view.width() > capped:
-            size = self.view.size()
-            size.setWidth(capped)
-            self.view.setFixedSize(size)
-        if self.width() > capped:
-            size = self.size()
-            size.setWidth(capped)
-            self.setFixedSize(size)
-
-
 class ConsoleComboBox(ComboBox):
     MAX_VISIBLE_ROWS = 10
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMaxVisibleItems(self.MAX_VISIBLE_ROWS)
-
-    def _createComboMenu(self):
-        return _BoundedComboBoxMenu(self)
 
 
 class _EmptyState(QWidget):
@@ -501,9 +462,7 @@ class MinervaPage(QWidget):
             'RomCardWidget:hover {{ background-color: {hv}; }}'
             'RomCardWidget[selected="true"] {{ background-color: {hv}; border: 1px solid {ac}; }}'.format(
                 bg=c['card_bg'], bd=c['card_border'], hv=c['card_hover'], ac=accent))
-        self.findChild(QWidget, 'minervaBar').setStyleSheet(
-            '#minervaBar {{ background-color: {bg}; border: 1px solid {bd}; border-radius: 10px; }}'.format(
-                bg=c['card_bg'], bd=c['card_border']))
+        self.findChild(QWidget, 'minervaBar').setStyleSheet('#minervaBar { background: transparent; border: none; }')
         self._summary_lbl.setStyleSheet('color: {};'.format(c['muted']))
         self._status_lbl.setStyleSheet('color: {};'.format(c['muted']))
 

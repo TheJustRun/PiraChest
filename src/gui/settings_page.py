@@ -92,6 +92,7 @@ from qfluentwidgets import (
 
 from src.core.debrid import PROVIDER_INFO, PROVIDER_ORDER, PROVIDERS, token_store
 from src.core import system as host
+from src.core.tv import external_player
 from src.core.config import (
     APP_ACCENT_COLOR,
     APP_NAME,
@@ -128,6 +129,7 @@ from src.core.config import (
     write_settings_backup,
 )
 from src.core.theme import (
+    dialog_gradient,
     accent_locked,
     activate_theme,
     active_preset_id,
@@ -725,14 +727,20 @@ def _changelog_css(body: QColor, strong: QColor, accent: QColor, code_bg: QColor
 class _NotesView(QTextBrowser):
     _FADE = 36
 
-    def __init__(self, bg: QColor, parent=None):
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self._bg = bg
         self.setOpenExternalLinks(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setViewportMargins(0, 0, 10, 0)
         self.document().setDocumentMargin(0)
         self.verticalScrollBar().valueChanged.connect(self.viewport().update)
+
+    def _backdrop(self, y: int) -> QColor:
+        body = self.parentWidget()
+        while body.parentWidget() is not None and body.objectName() != 'pirachestDialogBody':
+            body = body.parentWidget()
+        at = self.viewport().mapTo(body, QPoint(0, y)).y() / max(body.height(), 1)
+        return _mix(to_color(palette()['dialog_top']), to_color(palette()['dialog_bottom']), min(max(at, 0.0), 1.0))
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
@@ -741,16 +749,20 @@ class _NotesView(QTextBrowser):
             return
         port = self.viewport()
         p = QPainter(port)
-        solid, clear = QColor(self._bg), QColor(self._bg)
-        clear.setAlpha(0)
         h = self._FADE
         if bar.value() > 0:
+            solid = self._backdrop(0)
+            clear = QColor(solid)
+            clear.setAlpha(0)
             g = QLinearGradient(0, 0, 0, h)
             g.setColorAt(0, solid)
             g.setColorAt(1, clear)
             p.fillRect(0, 0, port.width(), h, g)
         if bar.value() < bar.maximum():
             y = port.height() - h
+            solid = self._backdrop(port.height())
+            clear = QColor(solid)
+            clear.setAlpha(0)
             g = QLinearGradient(0, y, 0, port.height())
             g.setColorAt(0, clear)
             g.setColorAt(1, solid)
@@ -792,7 +804,7 @@ def show_update_dialog(parent: QWidget, result: dict, allow_skip: bool = True) -
         notice.setStyleSheet(f'QLabel {{ background: transparent; color: {muted.name()}; font-size: 12px; }}')
         layout.addWidget(notice)
     layout.addSpacing(16)
-    view = _NotesView(bg, box)
+    view = _NotesView(box)
     view.document().setDefaultStyleSheet(_changelog_css(_mix(body, bg, 0.16), strong, accent, _mix(bg, body, 0.12)))
     notes = _changelog_markdown_to_html((result.get('notes') or '')[:8000]) or f'<p>{html.escape(tr("update.no_notes"))}</p>'
     view.setHtml(notes + '<p style="margin:0; font-size:14px;">&nbsp;</p>')
@@ -1020,14 +1032,11 @@ class _UpdateRail(QWidget):
 class _UpdateCard(QFrame):
     def paintEvent(self, _event) -> None:
         dark = isDarkTheme()
-        pal = palette()
-        base = to_color(pal.get('dialog_bg') or pal.get('card_bg'), '#26262b' if dark else '#fafafa')
-        base.setAlpha(255)
         edge = QColor(255, 255, 255, 38) if dark else QColor(0, 0, 0, 38)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(QPen(edge, 1))
-        painter.setBrush(base)
+        painter.setBrush(dialog_gradient(QRectF(self.rect())))
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10)
 
 
@@ -3864,7 +3873,7 @@ class _UpdatePopup(QWidget):
 
     def fill(self, d: dict) -> None:
         pal = palette()
-        bg = pal.get('dialog_bg') or pal.get('card_bg') or ('#262626' if isDarkTheme() else '#fcfcfc')
+        bg = pal['dialog_bg_gradient']
         border = pal.get('dialog_border') or pal.get('card_border') or 'rgba(255,255,255,0.10)'
         line = pal.get('surface_border') or border
         self.card.setStyleSheet(
@@ -3957,7 +3966,7 @@ class SettingsPage(QWidget):
     _LISTS = ('_switches', '_sections', '_combos', '_spins', '_checks', '_texts', '_switch_labels')
     _ATTR_PAGES = {
         **dict.fromkeys(('_chk_close_to_tray', '_chk_console_structure', '_chk_delete_torrent',
-                         '_chk_notify_download', '_spin_speed', '_spin_upload_speed', '_spin_seed',
+                         '_chk_notify_download', '_spin_speed', '_spin_upload_speed', '_spin_port', '_spin_seed',
                          '_spin_reserve'), 'downloads'),
         **dict.fromkeys(('_chk_minerva', '_chk_minerva_extract', '_chk_pc_games', '_chk_music', '_chk_books',
                          '_chk_youtube', '_chk_tv', '_chk_tbhb'), 'sections'),
@@ -4063,14 +4072,11 @@ class SettingsPage(QWidget):
             return object.__getattribute__(self, name)
         raise AttributeError(name)
 
-    def _next_unloaded(self) -> str | None:
-        return next((key for key, _t, _f in self._CATEGORIES if key not in self._loaded), None)
-
     def _try_prebuild(self) -> None:
         if self._jobs or (self._built and not self.isVisible()):
             return
-        key = self._next_unloaded() if self._built else self._selected_category
-        if key is None:
+        key = self._selected_category
+        if key in self._loaded:
             return
         app = QApplication.instance()
         accent = self.__dict__.get('_accent_timer')
@@ -4188,8 +4194,12 @@ class SettingsPage(QWidget):
         _restyle_setting_cards(page)
         self._built = True
         self._search_invalidate()
-        if self.isVisible():
-            self._prebuild_timer.start(150)
+
+    def _abort_job(self, key: str) -> None:
+        job = self._jobs.pop(key)
+        job['gen'].close()
+        self._ranges[key] = {n: (len(getattr(self, n)),) * 2 for n in self._LISTS}
+        self._owned[key] = (job['attrs'], job['objs'])
 
     def _make_shell(self) -> None:
         outer = QVBoxLayout(self)
@@ -4240,6 +4250,7 @@ class SettingsPage(QWidget):
         self._update_btn.setFixedSize(54, 30)
         self._update_btn.expandRequested.connect(self._show_update_popup)
         QTimer.singleShot(8000, self._auto_check_updates)
+        QTimer.singleShot(3000, self._start_provider_setup)
         self._bind(self._update_btn.setToolTip, 'settings.check_for_updates')
         self._update_btn.clicked.connect(self._on_update_button)
         row.addWidget(self._search, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -4596,7 +4607,7 @@ class SettingsPage(QWidget):
             self._fill_network()
 
     def _t(self, key: str, fallback: str | None = None, **kwargs) -> str:
-        return tr_or(key, **kwargs)
+        return tr_or(key, fallback, **kwargs)
 
     def _bind(self, setter, key: str, fallback: str | None = None, **kwargs) -> None:
         self._texts.append((setter, key, fallback, kwargs))
@@ -5042,6 +5053,11 @@ class SettingsPage(QWidget):
             group, 'settings.upload_limit', FluentIcon.SPEED_HIGH,
             'settings.upload_limit_title', None, 'settings.upload_limit_content', None,
             'upload_speed_limit', 0, 100000, 'settings.suffix_kbps')
+        self._port_card, self._spin_port = self._spin_card(
+            group, 'settings.torrent_port', FluentIcon.GLOBE,
+            'settings.torrent_port_title', 'Listening port',
+            'settings.torrent_port_content', 'Incoming port for downloading and seeding. Each download can override it',
+            'torrent_port', 0, 65535, special=self._t('settings.torrent_port_random', 'Random'))
         self._seed_card, self._spin_seed = self._spin_card(
             group, 'settings.seed_time', FluentIcon.HISTORY,
             'settings.seed_time_title', None, 'settings.seed_time_content', None,
@@ -5589,6 +5605,19 @@ class SettingsPage(QWidget):
                      self._sw_pip_top)
         yield
 
+        installed = external_player.installed_players()
+        saved = settings.tv_player
+        if saved not in ('', 'auto', *installed):
+            installed[saved] = external_player.LABELS.get(saved, saved)
+        player = self._tv_combo('tv_player', [
+            ('Built-in', '', 'settings.tv_player_builtin'), ('Default', 'auto', 'settings.tv_player_default'),
+            *((label, kind) for kind, label in installed.items())])
+        self._tv_row(FluentIcon.PLAY, 'settings.tv_player_title', 'Video player',
+                     'settings.tv_player_content',
+                     'Play movies, shows, anime and channels in an installed player, with subtitles.',
+                     player)
+        yield
+
         self._sw_auto_pick = SwitchButton('', self, IndicatorPosition.RIGHT)
         self._quiet_switch(self._sw_auto_pick, bool(settings.tv_auto_pick))
         self._track_switch_text(self._sw_auto_pick)
@@ -5641,6 +5670,18 @@ class SettingsPage(QWidget):
                      'settings.vyla_enabled_content',
                      'Resolve movies and shows through the bundled Vyla SDK',
                      self._vyla_switch)
+        yield
+
+        self._vyla_auto_switch = SwitchButton('', self, IndicatorPosition.RIGHT)
+        self._quiet_switch(self._vyla_auto_switch, bool(settings.tv_vyla_auto_update))
+        self._track_switch_text(self._vyla_auto_switch)
+        self._vyla_auto_switch.checkedChanged.connect(
+            lambda checked: self._save_switch('tv_vyla_auto_update', checked))
+        self._switches.append((self._vyla_auto_switch, 'tv_vyla_auto_update'))
+        self._tv_row(FluentIcon.SYNC, 'settings.vyla_auto_update_title', 'Auto-update Vyla SDK',
+                     'settings.vyla_auto_update_content',
+                     'Check for a newer Vyla SDK at launch and install it automatically',
+                     self._vyla_auto_switch)
         yield
 
         self._external_status_lbl = CaptionLabel('')
@@ -6052,6 +6093,11 @@ class SettingsPage(QWidget):
         yield
 
 
+    @staticmethod
+    def _start_provider_setup() -> None:
+        from src.core.tv import external as external_backend
+        external_backend.start_background_setup()
+
     def _on_external_toggled(self, checked: bool) -> None:
         self._save_switch('tv_external_enabled', checked)
         if checked:
@@ -6086,7 +6132,9 @@ class SettingsPage(QWidget):
             owner=self, key='vyla-update', priority=_worker.Priority.NORMAL)
 
     def _on_vyla_update_finished(self, version: str, error: str) -> None:
-        self._btn_vyla_update.setEnabled(True)
+        button = self.__dict__.get('_btn_vyla_update')
+        if button is not None and shiboken6.isValid(button):
+            button.setEnabled(True)
         self._refresh_external_status()
         if error:
             logger.error('Vyla SDK update failed: %s', error)
@@ -6112,8 +6160,13 @@ class SettingsPage(QWidget):
             text = self._t('settings.external_status_deps')
         else:
             text = self._t('settings.external_status_missing')
-        self._external_status_lbl.setText(text)
-        timer = getattr(self, '_external_timer', None)
+        label = self.__dict__.get('_external_status_lbl')
+        timer = self.__dict__.get('_external_timer')
+        if label is None or not shiboken6.isValid(label):
+            if timer is not None:
+                timer.stop()
+            return
+        label.setText(text)
         if timer is not None and not status.get('provisioning'):
             timer.stop()
             if status.get('ready') and getattr(self, '_external_setup_requested', False):
@@ -6539,7 +6592,10 @@ class SettingsPage(QWidget):
 
         if self._shell:
             for k in list(self._jobs):
-                self._advance_job(k)
+                if k == self._selected_category:
+                    self._advance_job(k)
+                else:
+                    self._abort_job(k)
             self._evict_pages(self._selected_category, sync=True)
         try:
             pick_theme(
@@ -7919,8 +7975,8 @@ class SettingsPage(QWidget):
         else:
             self._sync_accent_button()
         self._refresh_cache_size()
-        if not self._jobs and self._next_unloaded() is not None:
-            self._prebuild_timer.start(300)
+        if not self._jobs and self._selected_category not in self._loaded:
+            self._prebuild_timer.start(0)
 
     def hideEvent(self, event) -> None:
         with suppress(Exception):

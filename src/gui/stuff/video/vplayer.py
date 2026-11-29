@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 from PySide6.QtWidgets import QPushButton as _QPushButton
-from qfluentwidgets import FluentIcon
+from qfluentwidgets import FluentIcon, InfoBar
 from qfluentwidgets import Theme as _Theme
 from shiboken6 import isValid as _qt_is_valid
 
@@ -34,6 +34,7 @@ from src.core.system import release_input_state
 from src.core.net import LazyHttpClient
 from src.core.theme import palette, register_theme_refresh, to_color
 from src.core.translations import tr
+from src.core.tv import external_player
 from src.core.tv.relay import HlsRelayServer, _STREAM_INF_RE, _UA, get_relay
 
 from .player_widgets import (
@@ -229,6 +230,9 @@ class AnimePlayerWidget(QWidget):
     _qualities_ready = Signal(list)
     _subtitle_cues_ready = Signal(list)
     _manifest_subs_ready = Signal(list)
+    _external_started = Signal(int)
+    _external_failed = Signal(int, str)
+    _external_closed = Signal(int)
     MAX_WIDTH = 640
     _MAX_LIVE_RECONNECTS = 5
     _RECONNECT_STABLE_SECS = 20
@@ -296,6 +300,7 @@ class AnimePlayerWidget(QWidget):
         self._vod_retries = 0
         self._failed_sent = False
         self._sub_delay_ms = 0
+        self._external_process = None
         self._click_timer = QTimer(self)
         self._click_timer.setSingleShot(True)
         self._click_timer.timeout.connect(self._toggle_play_pause)
@@ -307,6 +312,9 @@ class AnimePlayerWidget(QWidget):
         self._qualities_ready.connect(self._on_qualities_ready)
         self._subtitle_cues_ready.connect(self._on_subtitle_cues_ready)
         self._manifest_subs_ready.connect(self._on_manifest_subs_ready)
+        self._external_started.connect(self._on_external_started)
+        self._external_failed.connect(self._on_external_failed)
+        self._external_closed.connect(self._on_external_closed)
 
         self._player = QMediaPlayer(self)
         self._audio_output = QAudioOutput(self)
@@ -602,6 +610,12 @@ class AnimePlayerWidget(QWidget):
             self._failed_sent = False
             self._sub_delay_ms = 0
         self._stream_gen += 1
+        self._close_external()
+        if external_player.is_enabled():
+            self._master_url = url
+            self._play_external(url, title=self._title, subtitles=subtitles, headers=headers,
+                                referer=referer or "", start_ms=start_ms, live=self._is_live)
+            return
         self._set_status("")
         self._busy(True)
         self._sub_gen += 1
@@ -635,7 +649,80 @@ class AnimePlayerWidget(QWidget):
         if is_hls:
             self._load_qualities_async(url, referer, headers, relay, self._stream_gen)
 
+    def setVisible(self, visible: bool) -> None:
+        super().setVisible(visible and not external_player.is_enabled())
+
+    def _play_external(self, url: str, **options) -> None:
+        gen = self._stream_gen
+        if self._is_fullscreen:
+            self.exit_fullscreen()
+        if self._pip_active:
+            self.exit_pip(restore=False)
+        self._stall_timer.stop()
+        self._player.stop()
+        self._player.setSource(QUrl())
+        self._sub_gen += 1
+        self._clear_cues()
+        self._video_widget.clear()
+        self.hide()
+        InfoBar.info(title=tr("tv.player.opening", default="Opening video player..."), content=self._title,
+                     duration=2500, parent=self.window())
+
+        def _worker() -> None:
+            try:
+                process = external_player.play(url, **options)
+            except Exception as exc:
+                logger.warning("External playback failed: %s", exc)
+                if _qt_is_valid(self):
+                    with suppress(RuntimeError):
+                        self._external_failed.emit(gen, str(exc) or type(exc).__name__)
+                return
+            if not _qt_is_valid(self) or gen != self._stream_gen:
+                external_player.stop(process)
+                return
+            self._external_process = process
+            with suppress(RuntimeError):
+                self._external_started.emit(gen)
+            started = time.monotonic()
+            process.wait()
+            if time.monotonic() - started > 5 and _qt_is_valid(self):
+                with suppress(RuntimeError):
+                    self._external_closed.emit(gen)
+
+        threading.Thread(target=_worker, daemon=True, name="external-player").start()
+
+    def _on_external_started(self, gen: int) -> None:
+        if gen == self._stream_gen:
+            self._duck_ambiance(True)
+
+    def _on_external_failed(self, gen: int, error: str) -> None:
+        if gen != self._stream_gen:
+            return
+        InfoBar.error(title=tr("tv.player.failed_title", default="Could not open the video player"),
+                      content=error, duration=8000, parent=self.window())
+        self.close_requested.emit()
+
+    def _on_external_closed(self, gen: int) -> None:
+        if gen == self._stream_gen:
+            self._close_external()
+            self.close_requested.emit()
+
+    def _close_external(self) -> None:
+        process, self._external_process = self._external_process, None
+        if process is not None:
+            external_player.stop(process)
+            self._duck_ambiance(False)
+
+    def _duck_ambiance(self, playing: bool) -> None:
+        try:
+            from src.gui.settings_page import get_sound_manager
+            get_sound_manager().set_media_playing('tv', playing, owner=self)
+        except Exception:
+            logger.debug('Ambiance ducking update failed', exc_info=True)
+
     def stop(self) -> None:
+        self._stream_gen += 1
+        self._close_external()
         if self._pip_active:
             self.exit_pip(restore=False)
         self._player.stop()
@@ -785,6 +872,8 @@ class AnimePlayerWidget(QWidget):
             self._set_speed(1.0)
 
     def shutdown(self) -> None:
+        self._stream_gen += 1
+        self._close_external()
         self._hide_timer.stop()
         self._stall_timer.stop()
         self._click_timer.stop()
@@ -947,13 +1036,7 @@ class AnimePlayerWidget(QWidget):
             self._play_btn.setIcon(_play_icon(QColor(255, 255, 255)))
             self._hide_timer.stop()
             self._reveal_controls()
-
-
-        try:
-            from src.gui.settings_page import get_sound_manager
-            get_sound_manager().set_media_playing('tv', self._playing(), owner=self)
-        except Exception:
-            logger.debug('Ambiance ducking update failed', exc_info=True)
+        self._duck_ambiance(self._playing())
 
     def _on_position_changed(self, ms: int) -> None:
         if self._busy_on and ms != self._busy_pos and self._playing():

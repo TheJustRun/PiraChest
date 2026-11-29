@@ -1,0 +1,24 @@
+{
+  "id": "light",
+  "mode": true,
+  "base_dark": false,
+  "palette": {
+    "page_bg": "#F3F3F4",
+    "card_bg": "#FFFFFF",
+    "primary_text": "#101828",
+    "muted": "#5B6472",
+    "accent": "#0078D4",
+    "state_queued": "#6B7280",
+    "state_downloading": "#0078D4",
+    "state_verifying": "#C15A0A",
+    "state_seeding": "#0E7A0E",
+    "state_error": "#C42B1C",
+    "section_card_bg": "mix(@card_bg,@primary_text,.04)",
+    "btn_bg": "@card_bg",
+    "detail_box_bg": "@section_card_bg",
+    "poster_fallback_bg": "@surface_tint",
+    "nav_bg": "alpha(@primary_text,.02)",
+    "list_bg": "rgba(0, 0, 0, 0.035)",
+    "dialog_bg": "@card_bg"
+  }
+}

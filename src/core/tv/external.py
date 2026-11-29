@@ -49,18 +49,14 @@ _provision_thread: Optional[threading.Thread] = None
 _provision_done = threading.Event()
 _provision_error = ""
 _provision_started = 0.0
+_startup_started = False
 _node_path: Optional[str] = None
-_ready = False
 
 _cache: dict[str, tuple[float, Any]] = {}
 _cache_lock = threading.Lock()
 
 _bridges: dict[str, "_Bridge"] = {}
 _bridges_lock = threading.Lock()
-
-
-
-
 
 
 def _creationflags() -> int:
@@ -319,7 +315,7 @@ def vyla_sdk_version() -> str:
     return _read_sdk_version(_VYLA_DIR) or _read_sdk_version(_BUNDLED_VYLA)
 
 
-def _stop_bridges() -> None:
+def shutdown_external() -> None:
     with _bridges_lock:
         bridges = list(_bridges.values())
         _bridges.clear()
@@ -370,7 +366,7 @@ def _merge_sdk_dependencies(package_dir: str) -> None:
             fh.write(json.dumps(data, indent=2))
 
 
-def update_vyla_sdk() -> str:
+def update_vyla_sdk(only_if_newer: bool = False) -> str:
     if not _vyla_update_lock.acquire(blocking=False):
         raise RuntimeError("A Vyla SDK update is already running")
     staging = ""
@@ -383,6 +379,9 @@ def update_vyla_sdk() -> str:
         if not tarball.startswith(("http://", "https://")):
             raise RuntimeError("The registry did not return a download URL")
         latest = str(meta.get("version") or "").strip()
+        current = _read_sdk_version(_VYLA_DIR)
+        if only_if_newer and current and latest and _version_tuple(current) >= _version_tuple(latest):
+            return current
         os.makedirs(_INTEGRATIONS_DIR, exist_ok=True)
         staging = tempfile.mkdtemp(prefix="vyla-", dir=_INTEGRATIONS_DIR)
         archive = os.path.join(staging, "sdk.tgz")
@@ -397,7 +396,7 @@ def update_vyla_sdk() -> str:
         version = _read_sdk_version(package)
         if not version or not os.path.isfile(os.path.join(package, "src", "sdk.js")):
             raise RuntimeError("The downloaded package is not a valid Vyla SDK")
-        _stop_bridges()
+        shutdown_external()
         backup = ""
         if os.path.isdir(_VYLA_DIR):
             backup = _VYLA_DIR + f".old-{int(time.time())}"
@@ -517,7 +516,7 @@ def _install_deps(node: str, force: bool = False) -> None:
 
 
 def _provision_worker() -> None:
-    global _provision_error, _node_path, _ready
+    global _provision_error, _node_path
     try:
         node = find_node() or _download_node()
         if not node or not _valid_node(node):
@@ -525,7 +524,6 @@ def _provision_worker() -> None:
         _node_path = node
         _sync_assets()
         _install_deps(node)
-        _ready = True
         _provision_error = ""
         logger.info("Native provider runtime is ready (%s)", node)
     except Exception as exc:
@@ -556,6 +554,25 @@ def ensure_runtime(wait: bool = False, force: bool = False) -> bool:
     return bool(find_node() and _deps_ready())
 
 
+def _startup_worker() -> None:
+    if getattr(settings, "tv_external_auto_setup", True):
+        ensure_runtime(wait=True)
+    if getattr(settings, "tv_vyla_enabled", True) and getattr(settings, "tv_vyla_auto_update", True):
+        try:
+            update_vyla_sdk(only_if_newer=True)
+        except Exception as exc:
+            logger.info("Vyla SDK auto-update skipped: %s", exc)
+
+
+def start_background_setup() -> None:
+    global _startup_started
+    with _provision_lock:
+        if _startup_started or not getattr(settings, "tv_external_enabled", True):
+            return
+        _startup_started = True
+    threading.Thread(target=_startup_worker, daemon=True, name="pirachest-providers-startup").start()
+
+
 def _ensure_ready_for_request() -> None:
     status = runtime_status()
     if status["ready"]:
@@ -568,26 +585,13 @@ def _ensure_ready_for_request() -> None:
     ensure_runtime(wait=False)
 
 
-
     if status["node"]:
         _provision_done.wait(7)
     if not (find_node() and _deps_ready()):
         raise _BridgeUnavailable(_provision_error or "The native provider runtime is still being prepared")
 
 
-def shutdown_external() -> None:
-    with _bridges_lock:
-        bridges = list(_bridges.values())
-        _bridges.clear()
-    for bridge in bridges:
-        bridge.stop()
-
-
 atexit.register(shutdown_external)
-
-
-
-
 
 
 class _BridgeError(RuntimeError):
@@ -756,10 +760,6 @@ def _bridge(name: str) -> _Bridge:
         return bridge
 
 
-
-
-
-
 def _cache_get(key: str) -> Any:
     with _cache_lock:
         entry = _cache.get(key)
@@ -777,10 +777,6 @@ def _cache_set(key: str, value: Any, ttl: float) -> None:
         if len(_cache) > 128:
             _cache.clear()
         _cache[key] = (time.monotonic() + ttl if ttl else 0.0, value)
-
-
-
-
 
 
 def _subtitle_tracks(raw: Any) -> list[dict]:
@@ -828,7 +824,7 @@ def _vyla_subtitles_sync(imdb_id: str = "", tmdb_id: Optional[int] = None,
     return tracks
 
 
-def _vyla_source(item: dict, subtitles: list[dict]) -> Optional[StreamSource]:
+def _vyla_source(item: dict) -> Optional[StreamSource]:
     url = str(item.get("url") or "").strip()
     if not url.startswith(("http://", "https://")):
         return None
@@ -844,12 +840,12 @@ def _vyla_source(item: dict, subtitles: list[dict]) -> Optional[StreamSource]:
     return StreamSource(
         source="vyla", name=label, quality=quality, url=url, headers=headers,
         referer=str(referer or ""), indexer=str(item.get("sourceKey") or ""),
-        filename="", subtitles=list(subtitles or []),
+        filename="",
     )
 
 
 def _vyla_streams_sync(tmdb_id: int, media_type: str, season: Optional[int], episode: Optional[int],
-                       imdb_id: str = "", quick: bool = False) -> list[StreamSource]:
+                       quick: bool = False) -> list[StreamSource]:
     key = f"vyla:streams:{media_type}:{tmdb_id}:{season}:{episode}"
     if quick:
         key += ":quick"
@@ -857,7 +853,6 @@ def _vyla_streams_sync(tmdb_id: int, media_type: str, season: Optional[int], epi
     if cached is not None:
         return list(cached)
     if quick:
-
 
 
         deadline_ms, concurrency, ttl = 2500, 16, 2 * 60
@@ -875,14 +870,10 @@ def _vyla_streams_sync(tmdb_id: int, media_type: str, season: Optional[int], epi
         return []
 
 
-    sources = [source for item in items if (source := _vyla_source(item, [])) is not None]
+    sources = [source for item in items if (source := _vyla_source(item)) is not None]
     _cache_set(key, sources, ttl)
     logger.info("Vyla returned %s source(s) for %s %s", len(sources), media_type, tmdb_id)
     return sources
-
-
-
-
 
 
 async def external_stream_sources(*, tmdb_id: Optional[int] = None, imdb_id: str = "",
@@ -898,7 +889,7 @@ async def external_stream_sources(*, tmdb_id: Optional[int] = None, imdb_id: str
     loop = asyncio.get_running_loop()
     if getattr(settings, "tv_vyla_enabled", True) and tmdb_id:
         jobs.append(loop.run_in_executor(
-            None, _vyla_streams_sync, int(tmdb_id), media_type, season, episode, imdb_id, quick,
+            None, _vyla_streams_sync, int(tmdb_id), media_type, season, episode, quick,
         ))
     if not jobs:
         if getattr(settings, "tv_external_auto_setup", True):

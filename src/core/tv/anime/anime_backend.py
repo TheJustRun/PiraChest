@@ -615,7 +615,6 @@ async def select_series(
 
     return None
 
-AL_UA = UA
 ARM = "https://arm.haglund.dev/api/v2/ids"
 JIKAN = "https://api.jikan.moe/v4"
 
@@ -644,7 +643,7 @@ _FULL_QUERY = (
 _al_resolved = _BoundedLRU(limit=400)
 _al_inflight = _BoundedInflight(limit=32)
 
-async def _fetch_from_anilist(client: httpx.AsyncClient, anilist_id: int, retries: int = 4) -> Optional[dict]:
+async def _fetch_from_anilist(anilist_id: int, retries: int = 4) -> Optional[dict]:
     for attempt in range(retries + 1):
         try:
             async with _PooledClient() as curl_client:
@@ -724,7 +723,7 @@ async def _resolve_anilist(anilist_id: int) -> dict:
         try:
             arm_resp = await client.get(
                 ARM, params={"source": "anilist", "id": anilist_id},
-                headers={"User-Agent": AL_UA, "Accept": "application/json"},
+                headers={"User-Agent": UA, "Accept": "application/json"},
             )
             if arm_resp.status_code == 200:
                 arm = arm_resp.json()
@@ -734,19 +733,19 @@ async def _resolve_anilist(anilist_id: int) -> dict:
         mal_id = (arm or {}).get("myanimelist")
 
         if not mal_id:
-            al = await _fetch_from_anilist(client, anilist_id)
+            al = await _fetch_from_anilist(anilist_id)
             if not al:
                 raise RuntimeError(f"No data found for AniList ID {anilist_id}")
             return _media_from_anilist_only(anilist_id, None, al)
 
-        al = await _fetch_from_anilist(client, anilist_id)
+        al = await _fetch_from_anilist(anilist_id)
 
         jikan_data = None
         for attempt in range(5):
             try:
                 r = await client.get(
                     f"{JIKAN}/anime/{mal_id}",
-                    headers={"User-Agent": AL_UA, "Accept": "application/json"},
+                    headers={"User-Agent": UA, "Accept": "application/json"},
                 )
             except httpx.HTTPError:
                 r = None
@@ -1220,7 +1219,6 @@ async def random_anime(exclude: Any = None) -> Optional[dict]:
 def forget_media(anilist_id: Any) -> None:
     _al_resolved.pop(int(anilist_id))
 
-ARM2 = ARM
 UA2 = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/121.0"
 
 _RELATIONS_QUERY = """
@@ -1255,7 +1253,7 @@ async def _fetch_arm(anilist_id: Any) -> Optional[dict]:
     try:
         async with _PooledClient() as client:
             resp = await client.get(
-                ARM2, params={"source": "anilist", "id": anilist_id},
+                ARM, params={"source": "anilist", "id": anilist_id},
                 headers={"User-Agent": UA2, "Accept": "application/json"},
             )
     except httpx.HTTPError:
@@ -1299,7 +1297,6 @@ async def map_anime_ids(anilist_id: Any) -> dict:
 
     mal_id = arm.get("myanimelist")
     fmt = (media or {}).get("format")
-    (media or {}).get("seasonYear")
     title_en = (media or {}).get("title", {}).get("english") or None
     title_rom = (media or {}).get("title", {}).get("romaji") or None
 

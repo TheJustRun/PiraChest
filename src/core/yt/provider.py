@@ -485,6 +485,81 @@ def _download_direct(info: dict, video: Optional[dict], audio: Optional[dict], d
     return out
 
 
+def best_audio(info: dict) -> Optional[dict]:
+    """Return the best audio-only format, preferring m4a for compatibility."""
+    candidates = _audio_candidates(info.get("formats") or [])
+    m4a = [f for f in candidates if f.get("ext") == "m4a"]
+    return max(m4a or candidates, key=_rate, default=None)
+
+
+def download_audio(
+    info: dict, dest_dir: str, base: str, on_progress: Callable[[int, int, float], None],
+    is_cancelled: Optional[Callable[[], bool]] = None,
+) -> str:
+    """Download audio without converting it, preserving the source codec.
+
+    Unlike :func:`download` with ``mode='audio'`` this never re-encodes to MP3,
+    so lossy sources stay lossy and genuine lossless sources stay lossless.
+    """
+    if not has_yt_tools():
+        raise YtError("yt-dlp/ffmpeg not found")
+    os.makedirs(dest_dir, exist_ok=True)
+    if time.time() - info.get("fetched_at", 0) > _STALE_AFTER:
+        info = fetch_info(info["url"], use_cache=False, is_cancelled=is_cancelled)
+    audio = best_audio(info)
+    if audio and _is_direct(audio):
+        ext = audio.get("ext") or "m4a"
+        out = _unique_path(dest_dir, base, ext)
+        job = SegmentedDownload(audio["url"], out, headers=audio.get("http_headers"), connections=_CONNECTIONS, window=_WINDOW, on_progress=on_progress)
+        try:
+            job.run()
+        except Cancelled:
+            raise YtError("Cancelled") from None
+        except HttpError as exc:
+            raise YtError(str(exc)) from exc
+        return out
+    out_base = _unique_base(dest_dir, base)
+    args = ["--newline", "--no-simulate", "-f", "bestaudio/best", "--progress-template", _PROGRESS_TEMPLATE,
+            "--print", "after_move:filepath", "-o", os.path.join(dest_dir, out_base.replace("%", "%%") + ".%(ext)s")]
+    final: list[str] = []
+
+    def on_line(line: str) -> None:
+        parsed = _parse_progress(line)
+        if parsed:
+            on_progress(*parsed)
+        elif line.strip():
+            final.append(line.strip())
+
+    try:
+        code, _, err = _run(_ytdlp_args(*args, info["webpage_url"]), is_cancelled, on_line)
+        if code != 0:
+            raise _fail(err, "yt-dlp failed")
+        if not final or not os.path.isfile(final[-1]):
+            raise YtError("Download finished but the output file was not found")
+        return final[-1]
+    finally:
+        _release_base(out_base)
+
+
+def update_ytdlp_if_stale(days: int = 7) -> bool:
+    """Refresh the bundled yt-dlp executable when it is older than ``days``."""
+    dest = _tool("yt-dlp")
+    if not os.path.isfile(dest):
+        return False
+    try:
+        age = time.time() - os.path.getmtime(dest)
+    except OSError:
+        return False
+    if age < max(1, int(days)) * 86400:
+        return False
+    try:
+        _install(_ASSET_BASE + _YTDLP_ASSET, dest, lambda _n, _t: None, None)
+        return True
+    except Exception as exc:
+        logger.warning("yt-dlp auto-update failed: %s", exc)
+        return False
+
+
 def _parse_progress(line: str) -> Optional[tuple[int, int, float]]:
     parts = line.split()
     if len(parts) != 5 or parts[0] != "YT_PROGRESS":

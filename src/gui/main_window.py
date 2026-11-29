@@ -44,6 +44,7 @@ from PySide6.QtCore import (
     QTimer,
     QtMsgType,
     QUrl,
+    QVariantAnimation,
     Signal,
 )
 from PySide6.QtGui import (
@@ -153,6 +154,7 @@ from shiboken6 import (
 )
 
 from src.core import system as host
+from src.core.yt import provider as yt_provider
 from src.core.config import (
     APP_NAME,
     apply_settings,
@@ -179,6 +181,7 @@ from src.core.config import (
     ThemeMode,
 )
 from src.core.theme import (
+    dialog_gradient,
     activate_theme,
     active_preset_id,
     all_preset_ids,
@@ -206,6 +209,7 @@ from src.core.theme import (
     theme_shader_fps,
     theme_shader_image_path,
     theme_shader_path,
+    theme_shader_scale,
     themed_icon,
     themed_nav_icon,
     to_color,
@@ -421,6 +425,9 @@ _GL_ONE = 1
 _GL_SRC_ALPHA = 0x0302
 _GL_ONE_MINUS_SRC_ALPHA = 0x0303
 _GL_MULTISAMPLE = 0x809D
+_GL_TEXTURE_MAG_FILTER = 0x2800
+_GL_TEXTURE_MIN_FILTER = 0x2801
+_GL_LINEAR = 0x2601
 
 _VERTEX_SHADER = """#version 330 core
 layout(location = 0) in vec2 qt_Vertex;
@@ -844,6 +851,9 @@ class ShaderBackgroundWidget(_GLBackground):
         self._uses_mouse = True
         self._identity = QMatrix4x4()
         self._pump = None
+        self._scale = 1.0
+        self._scale_fbo = None
+        self._scale_program = None
         self._last_paint_t = self._last_tick_t = time.monotonic()
 
         self._time = 0.0
@@ -913,6 +923,7 @@ class ShaderBackgroundWidget(_GLBackground):
         self._failed = False
         self._samplers = ()
         self._uses_mouse = True
+        self._release_scale_fbo()
         self._release_image()
         self._image_path = None
         self.update()
@@ -948,6 +959,45 @@ class ShaderBackgroundWidget(_GLBackground):
         if image_path is None:
             self._release_image()
         self.update()
+
+    def _release_scale_fbo(self) -> None:
+        if self._scale_fbo is not None and self.context() is not None:
+            self.makeCurrent()
+            self._scale_fbo = None
+            self.doneCurrent()
+
+    def _bind_scaled_target(self):
+        if self._scale >= 1.0 or self._transparent_window:
+            return None
+        if self._scale_program is None:
+            self._scale_program, log = self._build_program(_BLIT_FRAG)
+            if self._scale_program is None:
+                logger.warning('Shader scaling disabled: %s', log)
+                self._scale = 1.0
+                return None
+        dpr = self.devicePixelRatioF()
+        full = (max(1, round(self.width() * dpr)), max(1, round(self.height() * dpr)))
+        size = QSize(max(1, round(full[0] * self._scale)), max(1, round(full[1] * self._scale)))
+        gl = self._gl
+        if self._scale_fbo is None or self._scale_fbo.size() != size:
+            self._scale_fbo = QOpenGLFramebufferObject(size)
+            if not self._scale_fbo.isValid():
+                self._scale_fbo = None
+                self._scale = 1.0
+                gl.glBindFramebuffer(_GL_FRAMEBUFFER, int(self.defaultFramebufferObject()))
+                return None
+            gl.glBindTexture(_GL_TEXTURE_2D, self._scale_fbo.texture())
+            gl.glTexParameteri(_GL_TEXTURE_2D, _GL_TEXTURE_MIN_FILTER, _GL_LINEAR)
+            gl.glTexParameteri(_GL_TEXTURE_2D, _GL_TEXTURE_MAG_FILTER, _GL_LINEAR)
+        self._scale_fbo.bind()
+        gl.glViewport(0, 0, size.width(), size.height())
+        return full
+
+    def _present_scaled(self, full) -> None:
+        gl = self._gl
+        gl.glBindFramebuffer(_GL_FRAMEBUFFER, int(self.defaultFramebufferObject()))
+        gl.glViewport(0, 0, *full)
+        self._draw_quad(self._scale_program, self._identity, texture=self._scale_fbo.texture())
 
     def _release_image(self) -> None:
         if self._image_tex is not None and self.context() is not None:
@@ -1099,6 +1149,7 @@ class ShaderBackgroundWidget(_GLBackground):
             self._load_image_texture()
 
         gl = self._gl
+        full = self._bind_scaled_target() if self._program is not None and not self._failed else None
         base = self._base_color
         if self._transparent_window:
             gl.glClearColor(0.0, 0.0, 0.0, 0.0)
@@ -1148,6 +1199,8 @@ class ShaderBackgroundWidget(_GLBackground):
         self._vao.release()
         program.release()
         gl.glDisable(_GL_BLEND)
+        if full is not None:
+            self._present_scaled(full)
 
     def _compile_pending(self) -> None:
         path = self._pending_frag
@@ -1167,6 +1220,7 @@ class ShaderBackgroundWidget(_GLBackground):
         self._program = program
         self._frag_path = path
         self._frag_stamp = _file_stamp(path)
+        self._scale = theme_shader_scale(active_preset_id())
         self._uses_mouse = any(program.has(n) for n in _MOUSE_UNIFORMS)
         self._samplers = tuple(n for n in _STD_SAMPLERS if program.has(n))
 
@@ -2533,11 +2587,56 @@ def _lazy_tv(download_manager):
     return page
 
 
+class _ToolSignals(QObject):
+    progress = Signal(object, object, str)
+    done = Signal(str)
+
+
+def _fetch_tools(signals: _ToolSignals, cancelled: threading.Event) -> None:
+    todo = [n for n, has in (('yt-dlp', yt_provider.has_ytdlp), ('quickjs', yt_provider.has_runtime),
+                             ('ffmpeg', yt_provider.has_ffmpeg)) if not has()]
+
+    state = {'name': '', 'base': 0, 'last': 0}
+
+    def progress(name: str, done: int, total: int) -> None:
+        if name != state['name']:
+            state['base'] += state['last']
+            state['name'] = name
+        state['last'] = int(total or done)
+        signals.progress.emit(state['base'] + int(done), state['base'] + state['last'], name)
+
+    try:
+        from src.core import net
+        net.guard()
+        yt_provider.download_yt_tools(progress, cancelled.is_set)
+        signals.done.emit('')
+    except Exception as exc:
+        logger.warning('First-run tool download failed: %s', exc)
+        signals.done.emit(str(exc) or type(exc).__name__)
+
+
+def _refresh_ytdlp() -> None:
+    try:
+        from src.core import net
+        net.guard()
+        yt_provider.update_ytdlp_if_stale(1)
+    except Exception as exc:
+        logger.debug('yt-dlp refresh skipped: %s', exc)
+
+
 class _ThemedSplash(SplashScreen):
 
     def __init__(self, icon, parent=None, enableShadow: bool = True) -> None:
         super().__init__(icon, parent, enableShadow)
         self.titleBar.setStyleSheet('background: transparent;')
+
+    def eventFilter(self, obj, event) -> bool:
+        handled = super().eventFilter(obj, event)
+        if obj is self.parent() and event.type() == QEvent.Type.ChildAdded and self.isVisible():
+            title_bar = getattr(obj, 'titleBar', None)
+            if title_bar is not None:
+                title_bar.raise_()
+        return handled
 
     def paintEvent(self, _event) -> None:
         try:
@@ -2546,8 +2645,70 @@ class _ThemedSplash(SplashScreen):
             bg = QColor(18, 18, 18)
         bg.setAlpha(255)
         p = QPainter(self)
-        p.fillRect(self.rect(), bg)
+        if active_preset_id() == 'XMB':
+            p.fillRect(self.rect(), dialog_gradient(QRectF(self.rect())))
+        else:
+            p.fillRect(self.rect(), bg)
         p.end()
+
+
+_DWMWA_TRANSITIONS_FORCEDISABLED = 3
+_DWMWA_CLOAK = 13
+
+
+def _set_dwm_flag(hwnd: int, attribute: int, enabled: bool) -> None:
+    if sys.platform != 'win32':
+        return
+    with suppress(Exception):
+        value = ctypes.c_int(int(enabled))
+        ctypes.WinDLL('dwmapi').DwmSetWindowAttribute(
+            ctypes.c_void_p(hwnd), ctypes.c_uint(attribute), ctypes.byref(value), ctypes.sizeof(value))
+
+
+def _flush_dwm() -> None:
+    if sys.platform != 'win32':
+        return
+    with suppress(Exception):
+        ctypes.WinDLL('dwmapi').DwmFlush()
+
+
+class _SplashFade(QWidget):
+
+    finished = Signal()
+
+    def __init__(self, splash: QWidget, duration: int = 400) -> None:
+        super().__init__(splash.parentWidget())
+        self._pixmap = splash.grab()
+        self._opacity = 1.0
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setGeometry(splash.geometry())
+        self.stackUnder(splash)
+        self._animation = QVariantAnimation(self)
+        self._animation.setDuration(duration)
+        self._animation.setStartValue(1.0)
+        self._animation.setEndValue(0.0)
+        self._animation.setEasingCurve(QEasingCurve.Type.InOutQuad)
+        self._animation.valueChanged.connect(self._set_opacity)
+        self._animation.finished.connect(self._complete)
+
+    def start(self) -> None:
+        self.show()
+        self._animation.start()
+
+    def _set_opacity(self, value) -> None:
+        self._opacity = float(value)
+        self.update()
+
+    def _complete(self) -> None:
+        self.hide()
+        self.deleteLater()
+        self.finished.emit()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setOpacity(self._opacity)
+        painter.drawPixmap(0, 0, self._pixmap)
+        painter.end()
 
 
 def _send_to_torrent_client(target):
@@ -3475,6 +3636,7 @@ class MainWindow(FluentWindow):
             height = max(480, min(740, avail.height() - 60))
             self.resize(width, height)
             self.setMinimumSize(min(900, width), min(600, height))
+            self.move(avail.x() + (avail.width() - width) // 2, avail.y() + (avail.height() - height) // 2)
         self._force_quit = False
         self._konami_pos = 0
         self._konami_seen = 0.0
@@ -3536,10 +3698,7 @@ class MainWindow(FluentWindow):
         self._update_overlay = UpdateOverlay(self)
         self.splashScreen = _ThemedSplash(self.windowIcon(), self)
         self.splashScreen.setIconSize(QSize(112, 112))
-        self.showMaximized()
-        self._sync_splash()
-        QApplication.processEvents()
-        self._sync_splash()
+        self._show_maximized_seamlessly()
         self._force_foreground_focus()
         QTimer.singleShot(0, self._force_foreground_focus)
         QTimer.singleShot(150, self._force_foreground_focus)
@@ -3658,15 +3817,95 @@ class MainWindow(FluentWindow):
         self._load_filters()
         QTimer.singleShot(2500, self, self._auto_sync)
         self._init_keyboard_shortcuts()
-        with suppress(Exception):
-            self.splashScreen.finish()
-        self.splashScreen = None
-        _maybe_run_onboarding(self)
         self._ui_ready = True
-        QTimer.singleShot(1500, self._warm_audio)
-        self._settings_warmup_timer = QTimer(self, singleShot=True, interval=4000)
+        self._start_tools_then_reveal()
+        self._settings_warmup_timer = QTimer(self, singleShot=True, interval=3000)
         self._settings_warmup_timer.timeout.connect(self._prepare_settings_page)
+
+    def _show_maximized_seamlessly(self) -> None:
+        hwnd = int(self.winId())
+        _set_dwm_flag(hwnd, _DWMWA_TRANSITIONS_FORCEDISABLED, True)
+        _set_dwm_flag(hwnd, _DWMWA_CLOAK, True)
+        try:
+            self.showMaximized()
+            for _ in range(2):
+                self._sync_splash()
+                QApplication.processEvents()
+            self._sync_splash()
+            self.repaint()
+            _flush_dwm()
+        finally:
+            hwnd = int(self.winId())
+            _set_dwm_flag(hwnd, _DWMWA_CLOAK, False)
+            QTimer.singleShot(
+                300, self, lambda: _set_dwm_flag(int(self.winId()), _DWMWA_TRANSITIONS_FORCEDISABLED, False))
+
+    def _start_tools_then_reveal(self) -> None:
+        self._reveal_when_ready()
+        if yt_provider.has_yt_tools():
+            threading.Thread(target=_refresh_ytdlp, daemon=True, name='ytdlp-refresh').start()
+            return
+        self._tools_cancel, self._tools_prev = threading.Event(), None
+        self._tools_item = self.download_manager.add_external(
+            game_name='Required components (yt-dlp, ffmpeg)', source='YouTube', category='youtube')
+        self.download_manager.register_external_cancel(
+            self._tools_item, self._tools_cancel.set, retry=self._start_tools_then_reveal)
+        self._tool_signals = _ToolSignals(self)
+        self._tool_signals.progress.connect(self._on_tools_progress)
+        self._tool_signals.done.connect(self._on_tools_done)
+        threading.Thread(target=_fetch_tools, args=(self._tool_signals, self._tools_cancel), daemon=True,
+                         name='tools-install').start()
+
+    def _on_tools_progress(self, done: int, total: int, name: str) -> None:
+        now = time.monotonic()
+        prev = getattr(self, '_tools_prev', None)
+        kw = {'downloaded_bytes': done, 'total_bytes': total}
+        if prev is None or now - prev[0] >= 0.5:
+            if prev is not None:
+                kw['speed_down_kbps'] = max(0.0, (done - prev[1]) / (now - prev[0]) / 1024)
+            self._tools_prev = (now, done)
+        self.download_manager.update_external(self._tools_item, **kw)
+
+    def _on_tools_done(self, error: str) -> None:
+        if error:
+            self.download_manager.fail_external(self._tools_item, error)
+        else:
+            self.download_manager.complete_external(self._tools_item, yt_provider._dir())
+
+    def _reveal_when_ready(self, tries: int = 0, stable: int = 0) -> None:
+        page = self.stackedWidget.currentWidget()
+        inner = page.page if isinstance(page, LazyPage) else page
+        settled = getattr(inner, 'content_settled', None)
+        ready = inner is not None and (settled is None or settled())
+        stable = stable + 1 if ready else 0
+        if stable < 6 and tries < 160:
+            QTimer.singleShot(50, self, lambda: self._reveal_when_ready(tries + 1, stable))
+            return
+        self._finish_splash()
+
+    def _finish_splash(self) -> None:
+        sp = getattr(self, 'splashScreen', None)
+        self.splashScreen = None
+        if sp is None:
+            _maybe_run_onboarding(self)
+            return
+        QTimer.singleShot(1000, self, self._warm_audio)
         self._settings_warmup_timer.start()
+        fade = None
+        try:
+            fade = _SplashFade(sp)
+            fade.finished.connect(lambda: QTimer.singleShot(0, self, lambda: _maybe_run_onboarding(self)))
+            fade.start()
+        except Exception:
+            logger.exception('Failed to fade out the splash screen')
+            if fade is not None:
+                fade.deleteLater()
+                fade = None
+        with suppress(Exception):
+            sp.finish()
+        self.titleBar.raise_()
+        if fade is None:
+            _maybe_run_onboarding(self)
 
     def handle_external_args(self, args: list) -> None:
         targets = extract_cli_targets(args)
@@ -3997,9 +4236,7 @@ class MainWindow(FluentWindow):
                 badge = None
 
         if active <= 0:
-            if badge is not None:
-                with suppress(RuntimeError):
-                    badge.hide()
+            self._drop_downloads_badge()
             return
 
         nav_widget = self.navigationInterface.widget(self.download_page.objectName())
@@ -4470,6 +4707,7 @@ class MainWindow(FluentWindow):
             if _qt_is_valid(sp):
                 sp.setGeometry(0, 0, self.width(), self.height())
                 sp.raise_()
+                self.titleBar.raise_()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -4784,6 +5022,8 @@ class MainWindow(FluentWindow):
                 self.home_page.sync_model()
         with suppress(Exception):
             self.download_manager.set_global_limits(down_kbps=settings.speed_limit, up_kbps=settings.upload_speed_limit)
+        with suppress(Exception):
+            self.download_manager.set_global_port(settings.torrent_port)
         with suppress(Exception):
             seed_minutes = settings.seed_time
             for item_id in list(getattr(self.download_manager, '_items', {}).keys()):
@@ -6201,6 +6441,13 @@ class SyncPromptCard(CardWidget):
         self._title_lbl.setText(tr('rom_index.empty_title'))
         self._body_lbl.setText(tr('rom_index.empty_content'))
         self._sync_btn.setText(tr('rom_index.sync_now'))
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(dialog_gradient(QRectF(self.rect())))
+        painter.drawRoundedRect(QRectF(self.rect()), 8, 8)
 
     def _normalBackgroundColor(self):
         return QColor(palette()['dialog_bg'])

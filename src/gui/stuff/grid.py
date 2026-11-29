@@ -1,22 +1,27 @@
 from __future__ import annotations
 
+import re as _re
+import unicodedata as _ud
+from collections import OrderedDict
 from functools import lru_cache, partial
 
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, QTimer, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter, QPainterPath, QPixmap, QStaticText, QTextOption, QTransform
 from PySide6.QtWidgets import QAbstractScrollArea, QScrollBar, QToolTip
 from qfluentwidgets import FluentIcon, TransparentToolButton, isDarkTheme, qconfig
 
 from src.core.theme import palette, animations_enabled
-
-import re as _gs_re
-import unicodedata as _gs_ud
+from .image_view import open_image
 
 _GS_ROMAN = {'ii': '2', 'iii': '3', 'iv': '4', 'v': '5', 'vi': '6', 'vii': '7', 'viii': '8', 'ix': '9', 'x': '10', 'xi': '11', 'xii': '12'}
 _GS_NUMBERS = {'one': '1', 'two': '2', 'three': '3', 'four': '4', 'five': '5', 'six': '6', 'seven': '7', 'eight': '8', 'nine': '9', 'ten': '10'}
+_GS_WORDS = {**_GS_NUMBERS, **_GS_ROMAN}
 _GS_ALIASES = {'gta': 'grand theft auto', 'rdr': 'red dead redemption', 'lotr': 'lord of the rings', 'nfs': 'need for speed', 'cod': 'call of duty', 'dbz': 'dragon ball z', 'aot': 'attack on titan', 'got': 'game of thrones'}
+_GS_ALIAS_WORDS = {k: tuple(v.split()) for k, v in _GS_ALIASES.items()}
 _GS_STOP = frozenset({'the', 'a', 'an', 'of', 'and', 'to', 'in', 'on', 'for'})
 _GS_CACHE: dict[str, str] = {}
+_GS_NOISE = _re.compile(r'[^0-9a-z\u0400-\u04ff\u3040-\u30ff\u4e00-\u9fff]+')
+_GS_TABLE = {ord('&'): ' and ', ord('+'): ' and ', ord("'"): None, 0x2019: None, ord('`'): None}
 
 
 def _fold(text: str) -> str:
@@ -24,17 +29,21 @@ def _fold(text: str) -> str:
     hit = _GS_CACHE.get(text)
     if hit is not None:
         return hit
-    plain = _gs_ud.normalize('NFKD', _gs_ud.normalize('NFKC', text).casefold())
-    plain = ''.join(c for c in plain if not _gs_ud.combining(c))
-    plain = plain.replace('&', ' and ').replace('+', ' and ').replace("'", '').replace('\u2019', '').replace('`', '')
-    plain = _gs_re.sub(r'[^0-9a-z\u0400-\u04ff\u3040-\u30ff\u4e00-\u9fff]+', ' ', plain)
-    out = ' '.join(_GS_ROMAN.get(w, _GS_NUMBERS.get(w, w)) for w in plain.split())
+    if text.isascii():
+        plain = text.lower()
+    else:
+        plain = _ud.normalize('NFKD', _ud.normalize('NFKC', text).casefold())
+        plain = ''.join(c for c in plain if not _ud.combining(c))
+    plain = _GS_NOISE.sub(' ', plain.translate(_GS_TABLE))
+    words = _GS_WORDS
+    out = ' '.join([words.get(w, w) for w in plain.split()])
     if len(_GS_CACHE) > 6000:
         _GS_CACHE.clear()
     _GS_CACHE[text] = out
     return out
 
 
+@lru_cache(maxsize=65536)
 def _gs_stem(word: str) -> str:
     if len(word) > 3:
         if word.endswith('ies'):
@@ -46,81 +55,92 @@ def _gs_stem(word: str) -> str:
     return word
 
 
+def _within(a: str, b: str, limit: int) -> bool:
+    la, lb = len(a), len(b)
+    if abs(la - lb) > limit:
+        return False
+    big = limit + 1
+    prev = [j if j <= limit else big for j in range(lb + 1)]
+    for i in range(1, la + 1):
+        cur = [big] * (lb + 1)
+        best = cur[0] = i if i <= limit else big
+        ca = a[i - 1]
+        for j in range(max(1, i - limit), min(lb, i + limit) + 1):
+            v = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != b[j - 1]))
+            if v > big:
+                v = big
+            cur[j] = v
+            if v < best:
+                best = v
+        if best > limit:
+            return False
+        prev = cur
+    return prev[lb] <= limit
+
+
+@lru_cache(maxsize=65536)
 def _gs_close(a: str, b: str) -> bool:
     if len(a) < 4 or len(b) < 4:
         return False
-    limit = 2 if max(len(a), len(b)) >= 12 else 1
-    if abs(len(a) - len(b)) > limit:
-        return False
-    previous = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        current = [i]
-        best = i
-        for j, cb in enumerate(b, 1):
-            value = min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != cb))
-            current.append(value)
-            best = min(best, value)
-        if best > limit:
-            return False
-        previous = current
-    return previous[-1] <= limit
+    return _within(a, b, 2 if max(len(a), len(b)) >= 12 else 1)
 
 
 def _gs_word_hit(term: str, words: list[str], fuzzy: bool = True) -> bool:
     stem = _gs_stem(term)
+    long = len(term) >= 2
     for word in words:
-        if word == term or _gs_stem(word) == stem or (len(term) >= 2 and word.startswith(term)):
+        if word == term or _gs_stem(word) == stem or (long and word.startswith(term)):
             return True
-    alias = (_GS_ALIASES.get(term) or '').split()
-    if alias and any(words[i:i + len(alias)] == alias for i in range(max(1, len(words) - len(alias) + 1))):
-        return True
-    return fuzzy and any(_gs_close(term, word) for word in words)
+    alias = _GS_ALIAS_WORDS.get(term)
+    if alias:
+        n = len(alias)
+        for i in range(max(1, len(words) - n + 1)):
+            if tuple(words[i:i + n]) == alias:
+                return True
+    if fuzzy and len(term) >= 4:
+        for word in words:
+            if _gs_close(term, word):
+                return True
+    return False
 
 
-@lru_cache(maxsize=8192)
-def _score(query: str, title: str, extra: str = ''):
-    q, t = _fold(query), _fold(title)
+@lru_cache(maxsize=64)
+def _prep(q: str) -> tuple[str, tuple[str, ...]]:
+    words = [_gs_stem(w) for w in q.split()]
+    return q.replace(' ', ''), tuple([w for w in words if w not in _GS_STOP] or words)
+
+
+def _rank(q: str, t: str, extra: str = ''):
     if not q:
         return 0
     if not t:
         return None
     if t == q:
         return 0
-    qc, tc = q.replace(' ', ''), t.replace(' ', '')
+    qc, terms = _prep(q)
+    tc = t.replace(' ', '')
     if t.startswith(q) or tc.startswith(qc):
         return 1
     if q in t or (len(qc) >= 3 and qc in tc):
         return 2
-    words = [_gs_stem(w) for w in q.split()]
-    terms = [w for w in words if w not in _GS_STOP] or words
     hay = t.split()
-    if all(_gs_word_hit(term, hay, False) for term in terms):
+    if all([_gs_word_hit(x, hay, False) for x in terms]):
         return 3
-    extra_words = f'{t} {_fold(extra)}'.split()
-    if extra and all(_gs_word_hit(term, extra_words, False) for term in terms):
+    more = f'{t} {_fold(extra)}'.split() if extra else None
+    if more is not None and all([_gs_word_hit(x, more, False) for x in terms]):
         return 4
-    if all(_gs_word_hit(term, hay) for term in terms):
+    if all([_gs_word_hit(x, hay) for x in terms]):
         return 5
-    if extra and all(_gs_word_hit(term, extra_words) for term in terms):
+    if more is not None and all([_gs_word_hit(x, more) for x in terms]):
         return 6
-    if 4 <= len(qc) <= 40 and 4 <= len(tc) <= 68:
-        limit = 1 if max(len(qc), len(tc)) < 12 else 2
-        if abs(len(qc) - len(tc)) <= limit:
-            previous = list(range(len(tc) + 1))
-            for i, ca in enumerate(qc, 1):
-                current = [i]
-                best = i
-                for j, cb in enumerate(tc, 1):
-                    value = min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != cb))
-                    current.append(value)
-                    best = min(best, value)
-                if best > limit:
-                    break
-                previous = current
-            else:
-                if previous[-1] <= limit:
-                    return 5
+    if 4 <= len(qc) <= 40 and 4 <= len(tc) <= 68 and _within(qc, tc, 1 if max(len(qc), len(tc)) < 12 else 2):
+        return 5
     return None
+
+
+@lru_cache(maxsize=8192)
+def _score(query: str, title: str, extra: str = ''):
+    return _rank(_fold(query), _fold(title), extra)
 
 
 def _matches(query: str, text: str) -> bool:
@@ -129,11 +149,11 @@ def _matches(query: str, text: str) -> bool:
 
 @lru_cache(maxsize=4096)
 def _highlight_spans(text: str, query: str) -> list[tuple[int, int]]:
-    source = _gs_ud.normalize('NFKD', str(text or '').casefold())
+    source = _ud.normalize('NFKD', str(text or '').casefold())
     chars: list[str] = []
     positions: list[int] = []
     for index, ch in enumerate(source):
-        if _gs_ud.combining(ch):
+        if _ud.combining(ch):
             continue
         if ch == '&':
             for part in ' and ':
@@ -155,10 +175,11 @@ def _highlight_spans(text: str, query: str) -> list[tuple[int, int]]:
     packed = ''.join(ch for ch in folded if ch != ' ')
     packed_positions = [pos for ch, pos in zip(folded, kept) if ch != ' ']
     spans: list[tuple[int, int]] = []
+    flat = ''.join(folded)
     for needle in _fold(query).split():
         if needle in _GS_STOP:
             continue
-        for needle_text, mapping in ((''.join(folded), kept), (packed, packed_positions)):
+        for needle_text, mapping in ((flat, kept), (packed, packed_positions)):
             start = 0
             while needle:
                 found = needle_text.find(needle, start)
@@ -210,18 +231,30 @@ class _LazyImages:
 
 
 images = _LazyImages()
+_FRAME = None
+_PEEK = None
+_PEEK_MODE = True
 
 
 def _fit():
-    from src.core.artwork import FRAME
-    return FRAME
+    global _FRAME
+    if _FRAME is None:
+        from src.core.artwork import FRAME
+        _FRAME = FRAME
+    return _FRAME
 
 
 def _peek(src, size):
-    try:
-        return images.peek(src, size, mode=_fit())
-    except TypeError:
-        return images.peek(src, size)
+    global _PEEK, _PEEK_MODE
+    if _PEEK is None:
+        _PEEK = images.peek
+    if _PEEK_MODE:
+        try:
+            return _PEEK(src, size, mode=_fit())
+        except TypeError as exc:
+            _PEEK_MODE = 'mode' not in str(exc)
+    return _PEEK(src, size)
+
 
 GRID, LIST = 'grid', 'list'
 
@@ -255,6 +288,12 @@ _BAR_CSS = (
     'QScrollBar::add-line:{o}, QScrollBar::sub-line:{o} {{ {long}: 0; border: none; }}'
     'QScrollBar::add-page:{o}, QScrollBar::sub-page:{o} {{ background: none; }}')
 
+_AL_LT = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+_AL_LV = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+_AL_HT = int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+_AL_WRAP = int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap)
+_COVER_BUDGET = 40 << 20
+
 
 def attrs_subtitle(*attrs: str, labels: dict | None = None):
     labels = labels or {}
@@ -274,6 +313,11 @@ def default_colors() -> tuple[QColor, QColor, QColor]:
     return QColor(r, g, b, 225), QColor(r, g, b, 150), QColor(r, g, b, 36)
 
 
+def _strong() -> QColor:
+    strong = QColor(str(palette().get('primary_text') or ('#ffffff' if isDarkTheme() else '#1a1a1a')))
+    return strong if strong.isValid() else QColor(128, 128, 128)
+
+
 def grid_colors() -> tuple[QColor, QColor, QColor]:
     p = palette()
     strong = QColor(str(p.get('primary_text') or ('#ffffff' if isDarkTheme() else '#1a1a1a')))
@@ -288,7 +332,17 @@ def grid_colors() -> tuple[QColor, QColor, QColor]:
 
 
 _SHADOWS: dict = {}
+_COVERS: OrderedDict = OrderedDict()
+_COVER_BYTES = [0]
 _HOVER_RESET_EVENTS = frozenset({QEvent.Type.Leave, QEvent.Type.Hide, QEvent.Type.WindowDeactivate})
+
+
+def _cover_store(key, pm: QPixmap) -> QPixmap:
+    _COVERS[key] = pm
+    _COVER_BYTES[0] += pm.width() * pm.height() * 4
+    while _COVER_BYTES[0] > _COVER_BUDGET and len(_COVERS) > 1:
+        _COVER_BYTES[0] -= (lambda v: v.width() * v.height() * 4)(_COVERS.popitem(last=False)[1])
+    return pm
 
 
 class _SlimBar(QScrollBar):
@@ -393,7 +447,7 @@ class _WheelPump(QObject):
 
 
 def slim_scroll_bar(area: QAbstractScrollArea) -> None:
-    bar = _SlimBar(Qt.Orientation.Vertical, lambda: grid_colors()[0], area)
+    bar = _SlimBar(Qt.Orientation.Vertical, _strong, area)
     area.setVerticalScrollBar(bar)
     bar.setFixedWidth(_BAR_W)
     area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -433,6 +487,7 @@ class _PosterView(QAbstractScrollArea):
         self._keys: set = set()
         self._rows: list[int] = []
         self._query = ''
+        self._fq = ''
         self._pending: dict[int, int] = {}
         self._failed: set[int] = set()
         self._synced_span: tuple[int, int] | None = None
@@ -441,6 +496,12 @@ class _PosterView(QAbstractScrollArea):
         self._hover: int | None = None
         self._pressed: int | None = None
         self._icons: dict[int, object] = {}
+        self._elide: dict[tuple, str] = {}
+        self._static: dict[tuple, QStaticText] = {}
+        self._hot = QColor(0, 0, 0)
+        self._ready_queue: list = []
+        self._ready_gen = 0
+        self._img_retries: dict[str, int] = {}
         self.is_scrolling = False
 
         self._settle = QTimer(self, singleShot=True, interval=120)
@@ -460,8 +521,7 @@ class _PosterView(QAbstractScrollArea):
         self.viewport().setMouseTracking(True)
         (self.setHorizontalScrollBarPolicy if vertical else self.setVerticalScrollBarPolicy)(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        slim = _SlimBar(Qt.Orientation.Vertical if vertical else Qt.Orientation.Horizontal,
-                        lambda: grid_colors()[0], self)
+        slim = _SlimBar(Qt.Orientation.Vertical if vertical else Qt.Orientation.Horizontal, _strong, self)
         (self.setVerticalScrollBar if vertical else self.setHorizontalScrollBar)(slim)
         bar = self._bar()
         (bar.setFixedWidth if vertical else bar.setFixedHeight)(_BAR_W)
@@ -471,23 +531,25 @@ class _PosterView(QAbstractScrollArea):
         self._wheel.valueChanged.connect(lambda v: self._bar().setValue(round(v)))
         qconfig.themeChanged.connect(self._on_theme)
 
-
     def set_entries(self, entries) -> None:
         self.clear()
         self.append_entries(entries)
 
     def append_entries(self, entries) -> None:
+        keys, items, lower, rows = self._keys, self._entries, self._lower, self._rows
+        key_attr, fq = self._key_attr, self._fq
         added = False
         for entry in entries:
-            key = getattr(entry, self._key_attr, None)
+            key = getattr(entry, key_attr, None)
             key = id(entry) if key is None else key
-            if key in self._keys:
+            if key in keys:
                 continue
-            self._keys.add(key)
-            self._entries.append(entry)
-            self._lower.append(self._entry_search_text(entry))
-            if _matches(self._query, self._lower[-1]):
-                self._rows.append(len(self._entries) - 1)
+            keys.add(key)
+            items.append(entry)
+            text = self._entry_search_text(entry)
+            lower.append(text)
+            if not fq or _rank(fq, text) is not None:
+                rows.append(len(items) - 1)
             added = True
         if added:
             self._layout()
@@ -502,9 +564,8 @@ class _PosterView(QAbstractScrollArea):
             if src and _peek(src, size) is None:
                 batch['ready'][i] = False
                 waiting.setdefault(src, []).append(i)
-        queue = self.__dict__.setdefault('_ready_queue', [])
-        queue.append(batch)
-        epoch = self._ready_gen = getattr(self, '_ready_gen', 0)
+        self._ready_queue.append(batch)
+        epoch = self._ready_gen
 
         def arrived(src, _pixmap=None) -> None:
             for i in waiting.get(src, ()):
@@ -522,9 +583,9 @@ class _PosterView(QAbstractScrollArea):
         self._pump_ready(epoch)
 
     def _pump_ready(self, epoch: int) -> None:
-        if epoch != getattr(self, '_ready_gen', 0):
+        if epoch != self._ready_gen:
             return
-        queue = self.__dict__.setdefault('_ready_queue', [])
+        queue = self._ready_queue
         while queue:
             batch = queue[0]
             items, ready = batch['entries'], batch['ready']
@@ -546,20 +607,25 @@ class _PosterView(QAbstractScrollArea):
         self.viewport().update()
 
     def clear(self) -> None:
-        self._ready_gen = getattr(self, '_ready_gen', 0) + 1
-        self.__dict__['_ready_queue'] = []
-        self._entries, self._lower, self._keys, self._query = [], [], set(), ''
+        self._ready_gen += 1
+        self._ready_queue = []
+        self._entries, self._lower, self._keys = [], [], set()
+        self._query = self._fq = ''
         self._rebuild_rows()
 
     def count_entries(self) -> int:
         return len(self._entries)
 
-    def filter_by_title(self, query: str) -> None:
+    def _set_query(self, query: str) -> None:
         self._query = str(query or '').strip()
+        self._fq = _fold(self._query)
+
+    def filter_by_title(self, query: str) -> None:
+        self._set_query(query)
         self._rebuild_rows()
 
     def set_highlight(self, query: str) -> None:
-        self._query = str(query or '').strip()
+        self._set_query(query)
         self.viewport().update()
 
     def refresh(self) -> None:
@@ -576,7 +642,6 @@ class _PosterView(QAbstractScrollArea):
         self._layout()
         self.viewport().update()
 
-
     def _layout(self) -> None:
         raise NotImplementedError
 
@@ -592,19 +657,18 @@ class _PosterView(QAbstractScrollArea):
     def _on_offset_changed(self) -> None:
         pass
 
-
     def _bar(self):
         return self.verticalScrollBar() if self._vertical else self.horizontalScrollBar()
 
     def _rebuild_rows(self) -> None:
-        q = self._query
-        if q:
+        fq = self._fq
+        if fq:
             scored = []
             for index, text in enumerate(self._lower):
-                value = _score(q, text)
+                value = _rank(fq, text)
                 if value is not None:
                     scored.append((value, index))
-            scored.sort(key=lambda row: (row[0], row[1]))
+            scored.sort()
             self._rows = [index for _value, index in scored]
         else:
             self._rows = list(range(len(self._entries)))
@@ -618,6 +682,7 @@ class _PosterView(QAbstractScrollArea):
         self._failed.clear()
         self._lift.clear()
         self._marq.clear()
+        self._elide.clear()
         self._hover = self._pressed = None
 
     def _entry(self, pos: int):
@@ -634,18 +699,18 @@ class _PosterView(QAbstractScrollArea):
         return _fold(getattr(entry, self._title_attr, '') or '')
 
     def _title(self, pos: int) -> str:
-        return getattr(self._entry(pos), self._title_attr, '') or ''
+        return getattr(self._entries[self._rows[pos]], self._title_attr, '') or ''
 
     def _meta(self, pos: int) -> str:
         if self._meta_fn is None:
             return ''
         try:
-            return str(self._meta_fn(self._entry(pos)) or '')
+            return str(self._meta_fn(self._entries[self._rows[pos]]) or '')
         except Exception:
             return ''
 
     def _src(self, pos: int) -> str:
-        entry = self._entry(pos)
+        entry = self._entries[self._rows[pos]]
         for attr in self._cover_attrs:
             value = getattr(entry, attr, None)
             if value:
@@ -655,7 +720,6 @@ class _PosterView(QAbstractScrollArea):
     def _img_size(self) -> tuple[int, int]:
         return (_THUMB_W, _THUMB_H) if self._rowmode else self._img
 
-
     def _sync(self, force: bool = True) -> None:
         lo, hi = self._span(self._MARGIN_PX)
         if not force and self._synced_span == (lo, hi):
@@ -663,20 +727,24 @@ class _PosterView(QAbstractScrollArea):
         self._synced_span = (lo, hi)
         vlo, vhi = self._span(0)
         if vhi >= vlo:
-            self.visible_changed.emit([self._entries[self._rows[p]] for p in range(vlo, vhi + 1)])
-        for pos in [p for p in self._pending if not lo <= p <= hi]:
-            images.cancel(self._pending.pop(pos))
-        self._failed = {p for p in self._failed if lo <= p <= hi}
+            entries, rows = self._entries, self._rows
+            self.visible_changed.emit([entries[rows[p]] for p in range(vlo, vhi + 1)])
+        pending, failed = self._pending, self._failed
+        for pos in [p for p in pending if not lo <= p <= hi]:
+            images.cancel(pending.pop(pos))
+        if failed:
+            self._failed = failed = {p for p in failed if lo <= p <= hi}
         size = self._img_size()
+        src_of = self._src
         for pos in range(lo, hi + 1):
-            if pos in self._pending or pos in self._failed:
+            if pos in pending or pos in failed:
                 continue
-            src = self._src(pos)
+            src = src_of(pos)
             if not src or _peek(src, size) is not None:
                 continue
             token = images.get(src, size, partial(self._on_image, pos, src), mode=_fit(), owner=self)
             if token:
-                self._pending[pos] = token
+                pending[pos] = token
 
     def _on_image(self, pos: int, src: str, pixmap) -> None:
         self._pending.pop(pos, None)
@@ -684,14 +752,13 @@ class _PosterView(QAbstractScrollArea):
             return
         if pixmap.isNull():
             self._failed.add(pos)
-            retries = self.__dict__.setdefault('_img_retries', {})
+            retries = self._img_retries
             if retries.get(src, 0) < 3:
                 retries[src] = retries.get(src, 0) + 1
                 QTimer.singleShot(2000 * retries[src], self.refresh_covers)
         lo, hi = self._span(0)
         if lo <= pos <= hi:
             self.viewport().update(self._cell_rect(pos))
-
 
     def _on_scroll(self, _value=0) -> None:
         self.is_scrolling = True
@@ -735,7 +802,6 @@ class _PosterView(QAbstractScrollArea):
         self._text, self._muted, self._tint = self._colors_fn()
         self._icons.clear()
         self.viewport().update()
-
 
     def _target(self, pos: int) -> float:
         if pos != self._hover or self.is_scrolling:
@@ -803,15 +869,16 @@ class _PosterView(QAbstractScrollArea):
 
     def _step_lift(self) -> None:
         moving = self._marquee_tick()
-        for pos in set(self._lift) | ({self._hover} - {None}):
-            now, goal = self._lift.get(pos, 0.0), self._target(pos)
+        lift, hover = self._lift, self._hover
+        for pos in set(lift) | ({hover} - {None}):
+            now, goal = lift.get(pos, 0.0), self._target(pos)
             now += (goal - now) * 0.35
             if abs(goal - now) < 0.4:
                 now = goal
             if now:
-                self._lift[pos] = now
+                lift[pos] = now
             else:
-                self._lift.pop(pos, None)
+                lift.pop(pos, None)
             moving = moving or now != goal
             if pos < len(self._rows):
                 self.viewport().update(self._cell_rect(pos))
@@ -839,8 +906,18 @@ class _PosterView(QAbstractScrollArea):
             self._pressed = pos
             self._set_hover(pos)
 
+    def _on_middle(self, pos: int) -> None:
+        src = self._src(pos)
+        if src:
+            open_image(src, self.window(), self._title(pos), _peek(src, self._img_size()))
+
     def mouseReleaseEvent(self, event) -> None:
         pressed, self._pressed = self._pressed, None
+        if event.button() == Qt.MouseButton.MiddleButton:
+            pos = self._hit(event.position().toPoint())
+            if pos is not None:
+                self._on_middle(pos)
+            return
         if event.button() != Qt.MouseButton.LeftButton or pressed is None:
             return
         if self._hit(event.position().toPoint()) == pressed:
@@ -868,7 +945,6 @@ class _PosterView(QAbstractScrollArea):
         super().resizeEvent(event)
         self._layout()
 
-
     def paintEvent(self, event) -> None:
         lo, hi = self._span(0)
         if hi < lo:
@@ -877,75 +953,98 @@ class _PosterView(QAbstractScrollArea):
         p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
         dirty = event.rect()
         paint = self._paint_row if self._rowmode else self._paint_card
+        if self._query:
+            self._hot = QColor(palette().get('accent', '#4f7cff'))
+        rect_of = self._cell_rect
         for pos in range(lo, hi + 1):
-            cell = self._cell_rect(pos)
+            cell = rect_of(pos)
             if cell.intersects(dirty):
                 paint(p, pos, cell)
         p.end()
 
+    def _clip(self, fm, text: str, width: int) -> str:
+        key = (fm is self._fm_title, width, text)
+        out = self._elide.get(key)
+        if out is None:
+            if len(self._elide) > 4096:
+                self._elide.clear()
+            out = self._elide[key] = fm.elidedText(text, Qt.TextElideMode.ElideRight, width)
+        return out
+
+    def _centered(self, p: QPainter, text: str, x: int, y: int, width: int) -> None:
+        key = (text, width, p.font().pixelSize(), p.font().weight())
+        st = self._static.get(key)
+        if st is None:
+            if len(self._static) > 2048:
+                self._static.clear()
+            st = self._static[key] = QStaticText(text)
+            st.setTextWidth(width)
+            st.setTextOption(QTextOption(Qt.AlignmentFlag.AlignHCenter))
+            st.setPerformanceHint(QStaticText.PerformanceHint.AggressiveCaching)
+            st.prepare(QTransform(), p.font())
+        p.drawStaticText(x, y, st)
+
+    def _runs(self, p: QPainter, text: str, spans, x: int, y: int, w: int, h: int, flags: int, base, fm) -> None:
+        cursor, at, hot = x, 0, self._hot
+        draw = p.drawText
+        for left, right in spans:
+            if left > at:
+                part = text[at:left]
+                p.setPen(base)
+                draw(QRect(cursor, y, w, h), flags, part)
+                cursor += fm.horizontalAdvance(part)
+            part = text[left:right]
+            p.setPen(hot)
+            draw(QRect(cursor, y, w, h), flags, part)
+            cursor += fm.horizontalAdvance(part)
+            at = right
+        if at < len(text):
+            p.setPen(base)
+            draw(QRect(cursor, y, w, h), flags, text[at:])
+
     def _paint_card(self, p: QPainter, pos: int, cell: QRect) -> None:
-        poster = QRectF(cell.x(), cell.y() + _LIFT - self._lift.get(pos, 0.0), self._cw, self._ph)
+        cx, cy = cell.x(), cell.y()
+        poster = QRectF(cx, cy + _LIFT - self._lift.get(pos, 0.0), self._cw, self._ph)
         titled = not self._caption
         self._paint_cover(p, pos, poster, 36 if titled else 48, titled)
         badge = self._badge(pos)
         if badge is not None:
             self._paint_badge(p, badge, poster)
-        if self._caption:
-            box = QRect(cell.x(), cell.y() + _LIFT + self._ph + _CAPTION_GAP, self._cw, _CAPTION_H)
+        if titled:
+            return
+        bx, by, bw = cx, cy + _LIFT + self._ph + _CAPTION_GAP, self._cw
+        title, meta = self._title(pos), self._meta(pos)
+        title_h = 18 if meta else _CAPTION_H
+        fm = self._fm_title if meta else self._fm_small
+        base = self._text if meta else self._muted
+        p.setFont(self._f_title if meta else self._f_small)
+        p.setPen(base)
+        scroll = self._marq.get(pos) if pos == self._hover else None
+        text = title if scroll else self._clip(fm, title, bw)
+        spans = _highlight_spans(text, self._query) if self._query else None
+        if scroll:
             p.save()
-            p.setClipRect(box)
-            title = self._title(pos)
-            meta = self._meta(pos)
-            title_h = 18 if meta else _CAPTION_H
-            p.setFont(self._f_title if meta else self._f_small)
-            p.setPen(self._text if meta else self._muted)
-            fm = self._fm_title if meta else self._fm_small
-            scroll = self._marq.get(pos) if pos == self._hover else None
-            text = title if scroll else fm.elidedText(title, Qt.TextElideMode.ElideRight, box.width())
-            spans = _highlight_spans(text, self._query) if self._query else []
+            p.setClipRect(QRect(bx, by, bw, _CAPTION_H))
             if spans:
-                hot = QColor(palette().get('accent', '#4f7cff'))
-                cursor = box.x() - round(scroll[0]) if scroll else box.x() + max(0, (box.width() - fm.horizontalAdvance(text)) // 2)
-                position = 0
-                for left, right in spans:
-                    if left > position:
-                        part = text[position:left]
-                        p.setPen(self._text if meta else self._muted)
-                        p.drawText(QRect(cursor, box.y(), _MARQ_BIG if scroll else box.width(), title_h),
-                                   int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop), part)
-                        cursor += fm.horizontalAdvance(part)
-                    part = text[left:right]
-                    p.setPen(hot)
-                    p.drawText(QRect(cursor, box.y(), _MARQ_BIG if scroll else box.width(), title_h),
-                               int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop), part)
-                    cursor += fm.horizontalAdvance(part)
-                    position = right
-                if position < len(text):
-                    p.setPen(self._text if meta else self._muted)
-                    p.drawText(QRect(cursor, box.y(), _MARQ_BIG if scroll else box.width(), title_h),
-                               int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop), text[position:])
-            elif scroll:
-                p.drawText(
-                    QRect(box.x() - round(scroll[0]), box.y(), _MARQ_BIG, title_h),
-                    int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop),
-                    text,
-                )
+                self._runs(p, text, spans, bx - round(scroll[0]), by, _MARQ_BIG, title_h, _AL_LT, base, fm)
             else:
-                p.drawText(
-                    QRect(box.x(), box.y(), box.width(), title_h),
-                    int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop),
-                    text,
-                )
+                p.drawText(QRect(bx - round(scroll[0]), by, _MARQ_BIG, title_h), _AL_LT, text)
             if meta:
-                p.setFont(self._f_small)
-                p.setPen(self._muted)
-                fm_small = self._fm_small
-                p.drawText(
-                    QRect(box.x(), box.y() + 18, box.width(), _CAPTION_H - 18),
-                    int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop),
-                    fm_small.elidedText(meta, Qt.TextElideMode.ElideRight, box.width()),
-                )
+                self._paint_meta(p, meta, bx, by, bw)
             p.restore()
+            return
+        if spans:
+            start = bx + max(0, (bw - fm.horizontalAdvance(text)) // 2)
+            self._runs(p, text, spans, start, by, bw, title_h, _AL_LT, base, fm)
+        else:
+            self._centered(p, text, bx, by, bw)
+        if meta:
+            self._paint_meta(p, meta, bx, by, bw)
+
+    def _paint_meta(self, p: QPainter, meta: str, bx: int, by: int, bw: int) -> None:
+        p.setFont(self._f_small)
+        p.setPen(self._muted)
+        p.drawText(QRect(bx, by + 18, bw, _CAPTION_H - 18), _AL_HT, self._clip(self._fm_small, meta, bw))
 
     def _paint_row(self, p: QPainter, pos: int, cell: QRect) -> None:
         glow = self._lift.get(pos, 0.0) / _LIFT
@@ -961,47 +1060,28 @@ class _PosterView(QAbstractScrollArea):
         width = max(0, cell.right() - x - 12)
         sub = self._subtitle_fn(self._entry(pos)) if self._subtitle_fn else ''
         top = cell.y() + (cell.height() - 42) // 2 if sub else cell.y()
+        fm = self._fm_title
         p.setFont(self._f_title)
         p.setPen(self._text)
         badge = self._badge(pos)
         title_w = max(0, width - 24 * len(badge)) if badge else width
         scroll = self._marq.get(pos) if pos == self._hover else None
-        if scroll:
-            title = self._title(pos)
-        else:
-            title = self._fm_title.elidedText(self._title(pos), Qt.TextElideMode.ElideRight, title_w)
+        title = self._title(pos)
+        if not scroll:
+            title = self._clip(fm, title, title_w)
         line_h = 20 if sub else cell.height()
         start_x = x - round(scroll[0]) if scroll else x
         if scroll:
             p.save()
             p.setClipRect(QRect(x, cell.y(), width, cell.height()))
-        spans = _highlight_spans(title, self._query) if self._query else []
+        span_w = _MARQ_BIG if scroll else width
+        spans = _highlight_spans(title, self._query) if self._query else None
         if spans:
-            hot = QColor(palette().get('accent', '#4f7cff'))
-            cursor = start_x
-            position = 0
-            for left, right in spans:
-                if left > position:
-                    part = title[position:left]
-                    p.setPen(self._text)
-                    p.drawText(QRect(cursor, top, _MARQ_BIG if scroll else width, line_h),
-                               int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), part)
-                    cursor += self._fm_title.horizontalAdvance(part)
-                part = title[left:right]
-                p.setPen(hot)
-                p.drawText(QRect(cursor, top, _MARQ_BIG if scroll else width, line_h),
-                           int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), part)
-                cursor += self._fm_title.horizontalAdvance(part)
-                position = right
-            if position < len(title):
-                p.setPen(self._text)
-                p.drawText(QRect(cursor, top, _MARQ_BIG if scroll else width, line_h),
-                           int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), title[position:])
+            self._runs(p, title, spans, start_x, top, span_w, line_h, _AL_LV, self._text, fm)
         else:
-            p.drawText(QRect(start_x, top, _MARQ_BIG if scroll else width, line_h),
-                       int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), title)
+            p.drawText(QRect(start_x, top, span_w, line_h), _AL_LV, title)
         if badge:
-            bx = x + self._fm_title.horizontalAdvance(title) + 6
+            bx = x + fm.horizontalAdvance(title) + 6
             for pix in badge:
                 d = pix.devicePixelRatio() or 1.0
                 w, h = pix.width() / d, pix.height() / d
@@ -1011,37 +1091,72 @@ class _PosterView(QAbstractScrollArea):
         if sub:
             p.setFont(self._f_small)
             p.setPen(self._muted)
-            sub = self._fm_small.elidedText(sub, Qt.TextElideMode.ElideRight, width)
-            p.drawText(QRect(x, top + 24, width, 18), int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), sub)
+            sub = self._clip(self._fm_small, sub, width)
+            p.drawText(QRect(x, top + 24, width, 18), _AL_LV, sub)
         if scroll:
             p.restore()
+
+    def _cover(self, pixmap: QPixmap, w: float, h: float) -> QPixmap:
+        dpr = self.devicePixelRatioF()
+        key = (pixmap.cacheKey(), w, h, dpr)
+        hit = _COVERS.get(key)
+        if hit is not None:
+            _COVERS.move_to_end(key)
+            return hit
+        out = QPixmap(max(1, round(w * dpr)), max(1, round(h * dpr)))
+        out.setDevicePixelRatio(dpr)
+        out.fill(Qt.GlobalColor.transparent)
+        q = QPainter(out)
+        q.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        q.setClipPath(_rounded_path(w, h))
+        src = pixmap.devicePixelRatio() or 1
+        pw, ph = pixmap.width() / src, pixmap.height() / src
+        scale = min(w / pw, h / ph)
+        tw, th = pw * scale, ph * scale
+        q.drawPixmap(QRectF((w - tw) / 2, (h - th) / 2, tw, th), pixmap, QRectF(pixmap.rect()))
+        q.end()
+        return _cover_store(key, out)
+
+    def _blank(self, w: float, h: float, icon_px: int) -> QPixmap:
+        icon = self._icon(icon_px)
+        dpr = self.devicePixelRatioF()
+        key = ('blank', w, h, dpr, self._tint.rgba(), icon_px, icon.cacheKey() if icon is not None else 0)
+        hit = _COVERS.get(key)
+        if hit is not None:
+            _COVERS.move_to_end(key)
+            return hit
+        out = QPixmap(max(1, round(w * dpr)), max(1, round(h * dpr)))
+        out.setDevicePixelRatio(dpr)
+        out.fill(Qt.GlobalColor.transparent)
+        q = QPainter(out)
+        q.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        q.setClipPath(_rounded_path(w, h))
+        q.fillRect(QRectF(0, 0, w, h), self._tint)
+        if icon is not None:
+            q.drawPixmap(int(w / 2 - icon_px / 2), int(h / 2 - icon_px / 2), icon)
+        q.end()
+        return _cover_store(key, out)
 
     def _paint_cover(self, p: QPainter, pos: int, rect: QRectF, icon_px: int, titled: bool) -> None:
         src = self._src(pos)
         pixmap = _peek(src, self._img_size()) if src else None
         w, h = rect.width(), rect.height()
+        if pixmap is not None and not pixmap.isNull():
+            p.drawPixmap(rect.topLeft(), self._cover(pixmap, w, h))
+            return
+        if not titled:
+            p.drawPixmap(rect.topLeft(), self._blank(w, h, icon_px))
+            return
         p.save()
         p.translate(rect.x(), rect.y())
         p.setClipPath(_rounded_path(w, h))
-        local = QRectF(0, 0, w, h)
-        if pixmap is not None and not pixmap.isNull():
-            dpr = pixmap.devicePixelRatio() or 1
-            pw, ph = pixmap.width() / dpr, pixmap.height() / dpr
-            scale = min(w / pw, h / ph)
-            tw, th = pw * scale, ph * scale
-            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            p.drawPixmap(QRectF((w - tw) / 2, (h - th) / 2, tw, th), pixmap, QRectF(pixmap.rect()))
-        else:
-            p.fillRect(local, self._tint)
-            icon = self._icon(icon_px)
-            if icon is not None:
-                p.drawPixmap(int(w / 2 - icon_px / 2), int(h / 2 - (icon_px if titled else icon_px / 2)), icon)
-            if titled:
-                p.setFont(self._f_small)
-                p.setPen(self._text)
-                p.drawText(QRectF(10, h / 2 + 4, w - 20, 60),
-                           int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap),
-                           self._title(pos))
+        p.fillRect(QRectF(0, 0, w, h), self._tint)
+        icon = self._icon(icon_px)
+        if icon is not None:
+            p.drawPixmap(int(w / 2 - icon_px / 2), int(h / 2 - icon_px), icon)
+        p.setFont(self._f_small)
+        p.setPen(self._text)
+        p.drawText(QRectF(10, h / 2 + 4, w - 20, 60), _AL_WRAP, self._title(pos))
         p.restore()
 
     def _badge(self, pos: int):
@@ -1049,7 +1164,7 @@ class _PosterView(QAbstractScrollArea):
         if fn is None:
             return None
         try:
-            pixes = fn(self._entry(pos))
+            pixes = fn(self._entries[self._rows[pos]])
         except Exception:
             return None
         return [p for p in (pixes or ()) if p is not None and not p.isNull()] or None
@@ -1058,6 +1173,8 @@ class _PosterView(QAbstractScrollArea):
         key = pix.cacheKey()
         sh = _SHADOWS.get(key)
         if sh is None:
+            if len(_SHADOWS) > 256:
+                _SHADOWS.clear()
             sh = QPixmap(pix)
             q = QPainter(sh)
             q.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
@@ -1116,7 +1233,6 @@ class PosterGrid(_PosterView):
                 if hasattr(header, name):
                     getattr(header, name).connect(getattr(self, name).emit)
 
-
     @property
     def view_mode(self) -> str:
         return LIST if self._rowmode else GRID
@@ -1146,7 +1262,6 @@ class PosterGrid(_PosterView):
                 self._header_state = state
                 self._layout()
         return super().eventFilter(obj, event)
-
 
     def _layout(self) -> None:
         vp = self.viewport()

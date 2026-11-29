@@ -15,8 +15,8 @@ from PySide6.QtWidgets import (
     QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QTreeView, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 from qfluentwidgets import (
-    Action, CaptionLabel, CheckBox, FluentIcon, Pivot, CompactSpinBox, DoubleSpinBox, InfoBar, InfoBarPosition, LineEdit, MessageBoxBase,
-    PushButton, RoundMenu, StrongBodyLabel, SubtitleLabel, TransparentPushButton, TransparentToolButton, isDarkTheme, qconfig,
+    Action, BodyLabel, CaptionLabel, CheckBox, CompactDoubleSpinBox, FluentIcon, IconWidget, Pivot, CompactSpinBox, InfoBar, InfoBarPosition, LineEdit, MessageBoxBase,
+    PrimaryPushButton, PushButton, RoundMenu, StrongBodyLabel, SubtitleLabel, TransparentPushButton, TransparentToolButton, isDarkTheme, qconfig,
 )
 
 from src.core import system as host
@@ -106,6 +106,12 @@ def _download_title(item) -> str:
         except Exception:
             pass
     return name
+
+
+def _is_hidden_component(item) -> bool:
+    if item.state != DLState.completed:
+        return False
+    return str(getattr(item, "category", "") or "") == "youtube" and str(item.game_name or "").startswith("Required components")
 
 
 def _font(base: QFont, px: int, weight=QFont.Weight.Normal) -> QFont:
@@ -446,6 +452,8 @@ class DownloadItemWidget(QWidget):
         else:
             speeds = (("down", down),)
             detail = tr("download.eta_left", eta=human_duration(item.eta)) if item.eta >= 0 else ""
+        if ext and st == DLState.downloading and item.note:
+            detail = item.note
         total = human_bytes(item.total_bytes) if item.total_bytes else "?"
         view = {
             "title": _download_title(item), "meta": meta, "err": err, "state": st, "pct": pct,
@@ -457,7 +465,7 @@ class DownloadItemWidget(QWidget):
             self.update()
 
         live = torrent and st in (*_RUNNING, DLState.seeding, DLState.queued)
-        tip = item.error if err else (self._diag_tip(diag) if diag is not None and live else "")
+        tip = item.error if err else (self._diag_tip(diag) if diag is not None and live else detail if ext else "")
         if tip != self.toolTip():
             self.setToolTip(tip)
 
@@ -476,7 +484,7 @@ class DownloadItemWidget(QWidget):
         }
         self._buttons["open_file"].setEnabled(bool(item.download_path))
         self._buttons["folder"].setEnabled(bool(item.download_path) or finished)
-        self._buttons["settings"].setEnabled(st not in (DLState.completed, DLState.cancelled))
+        self._buttons["settings"].setEnabled(st != DLState.cancelled)
         self._sync_buttons()
 
     @staticmethod
@@ -567,7 +575,8 @@ class DownloadItemWidget(QWidget):
 
         if "state" in pos:
             _text(p, QRectF(pos["state"], 13, _COLS["state"], 20), v["label"], self._f_strong, color)
-            _text(p, QRectF(pos["state"], 33, _COLS["state"], 18), v["detail"], self._f_small, muted)
+            detail = QFontMetrics(self._f_small).elidedText(v["detail"], Qt.TextElideMode.ElideRight, int(_COLS["state"]))
+            _text(p, QRectF(pos["state"], 33, _COLS["state"], 18), detail, self._f_small, muted)
 
 
     def set_selected(self, on: bool) -> None:
@@ -693,54 +702,99 @@ class _ReorderList(QScrollArea):
 
 
 class _EmptyState(QWidget):
-    def paintEvent(self, _e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        cx, cy, base = self.width() / 2, self.height() * .38, self.font()
-        _blit(p, "download", cx - 14, cy - 14, 28, _pal("muted", .8), self.devicePixelRatioF(), 1.5)
-        _text(p, QRectF(0, cy + 26, self.width(), 22), tr("download.no_downloads_yet"), _font(base, 15, QFont.Weight.DemiBold), _pal("primary_text"), _HCENTER)
-        _text(p, QRectF(0, cy + 50, self.width(), 20), tr("download.empty_hint"), _font(base, 12), _pal("muted"), _HCENTER)
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.setSpacing(8)
+        icon = IconWidget(FluentIcon.DOWNLOAD, self)
+        icon.setFixedSize(44, 44)
+        self.title, self.body, self.button = StrongBodyLabel(), CaptionLabel(), PrimaryPushButton()
+        self.body.setWordWrap(True)
+        for w in (self.title, self.body):
+            w.setAlignment(_HCENTER)
+        lay.addWidget(icon, 0, _HCENTER)
+        lay.addWidget(self.title)
+        lay.addWidget(self.body)
+        lay.addSpacing(6)
+        lay.addWidget(self.button, 0, _HCENTER)
+        self.retranslate()
+
+    def retranslate(self) -> None:
+        self.title.setText(tr("download.no_downloads_yet"))
+        self.body.setText(tr("download.empty_hint"))
+        self.button.setText(tr("download.add_torrent"))
 
 
 class TorrentSettingsDialog(MessageBoxBase):
-    _ROWS = (
-        ("max_down_kbps", "download.max_download_speed", CompactSpinBox, "download.suffix_kbps_unlimited", (0, 1_000_000)),
-        ("max_up_kbps", "download.max_upload_speed", CompactSpinBox, "download.suffix_kbps_unlimited", (0, 1_000_000)),
-        ("max_peers", "download.max_connections", CompactSpinBox, None, (1, 1000)),
-        ("ratio_limit", "download.seed_ratio_limit", DoubleSpinBox, "download.suffix_unlimited", (0, 100)),
-        ("seed_time_limit_min", "download.seed_time_limit", CompactSpinBox, "download.suffix_min_unlimited", (0, 100_000)),
+    _KBPS = "download.suffix_kbps_unlimited"
+    _SECTIONS = (
+        ("download.section_limits", "Transfer limits", (
+            ("max_down_kbps", "download.max_download_speed", CompactSpinBox, _KBPS, (0, 1_000_000)),
+            ("max_up_kbps", "download.max_upload_speed", CompactSpinBox, _KBPS, (0, 1_000_000)),
+            ("max_peers", "download.max_connections", CompactSpinBox, None, (1, 1000)),
+            ("torrent_port", "download.torrent_port", CompactSpinBox, None, (0, 65535)),
+        )),
+        ("download.section_seeding", "Seeding", (
+            ("ratio_limit", "download.seed_ratio_limit", CompactDoubleSpinBox, "download.suffix_unlimited", (0, 100)),
+            ("seed_time_limit_min", "download.seed_time_limit", CompactSpinBox, "download.suffix_min_unlimited", (0, 100_000)),
+        )),
     )
 
     def __init__(self, item: DownloadItem, parent=None):
         super().__init__(parent)
         self.recheck_requested = False
-        self.widget.setMinimumWidth(460)
-        self.viewLayout.addWidget(SubtitleLabel(tr("download.torrent_settings_for", name=_download_title(item)), self))
+        self.widget.setMinimumWidth(500)
+        title = SubtitleLabel(tr("download.torrent_settings_for", name=_download_title(item)), self)
+        title.setWordWrap(True)
+        self.viewLayout.addWidget(title)
         self._seed = CheckBox(tr("download.seed_after_completion"))
         self._seed.setChecked(item.seed_after)
-        self.viewLayout.addWidget(self._seed)
-        form = QFormLayout()
-        form.setSpacing(12)
-        self._fields = {}
-        for key, label, cls, suffix, rng in self._ROWS:
-            widget = cls()
-            widget.setRange(*rng)
-            if suffix:
-                widget.setSuffix(tr(suffix))
-            if key == "ratio_limit":
-                widget.setSingleStep(0.1)
-            widget.setValue(getattr(item, key))
-            form.addRow(tr(label), widget)
-            self._fields[key] = widget
-        self.viewLayout.addLayout(form)
+        self._fields, self._labels = {}, {}
+        for n, (head, default, rows) in enumerate(self._SECTIONS):
+            self.viewLayout.addSpacing(10)
+            self.viewLayout.addWidget(StrongBodyLabel(tr(head, default=default)))
+            form = QFormLayout()
+            form.setSpacing(10)
+            form.setLabelAlignment(_LEFT | _VCENTER)
+            if n:
+                form.addRow(self._seed)
+            for key, label, cls, suffix, rng in rows:
+                widget = cls()
+                widget.setRange(*rng)
+                widget.setMinimumWidth(240)
+                if suffix:
+                    widget.setSuffix(tr(suffix))
+                if key == "ratio_limit":
+                    widget.setSingleStep(0.1)
+                elif key == "torrent_port":
+                    widget.setSpecialValueText(tr("download.port_global", default="Global"))
+                widget.setValue(getattr(item, key))
+                self._labels[key] = BodyLabel(tr(label, default="Listening port") if key == "torrent_port" else tr(label))
+                form.addRow(self._labels[key], widget)
+                self._fields[key] = widget
+            self.viewLayout.addLayout(form)
+        self._seed.stateChanged.connect(self._sync_seed)
+        self._sync_seed()
+        self.viewLayout.addSpacing(10)
+        self.viewLayout.addWidget(StrongBodyLabel(tr("download.section_maintenance", default="Maintenance")))
         row = QHBoxLayout()
+        row.setSpacing(12)
         recheck = PushButton(tr("download.force_recheck"))
         recheck.clicked.connect(self._recheck)
+        hint = CaptionLabel(tr("download.recheck_hint", default="Verify downloaded data against the torrent."))
+        hint.setStyleSheet(f"color: {palette()['muted']};")
         row.addWidget(recheck)
-        row.addStretch(1)
+        row.addWidget(hint, 1)
         self.viewLayout.addLayout(row)
         self.yesButton.setText(tr("download.save"))
         self.cancelButton.setText(tr("download.cancel"))
+
+    def _sync_seed(self) -> None:
+        on = self._seed.isChecked()
+        for key in self._SECTIONS[1][2]:
+            self._fields[key[0]].setEnabled(on)
+            self._labels[key[0]].setEnabled(on)
 
     def _recheck(self) -> None:
         self.recheck_requested = True
@@ -1847,6 +1901,7 @@ class DownloadManagerPage(QWidget):
         self._list.setObjectName("downloadQueueList")
         self._list.order_changed.connect(manager.reorder)
         self._empty = _EmptyState()
+        self._empty.button.clicked.connect(self._on_add)
         top_box = QWidget()
         tl = QVBoxLayout(top_box)
         tl.setContentsMargins(0, 0, 0, 0)
@@ -1870,16 +1925,21 @@ class DownloadManagerPage(QWidget):
         manager.item_added.connect(self._on_added)
         manager.item_updated.connect(self._on_updated)
         manager.item_removed.connect(self._on_removed)
-        manager.stats_changed.connect(lambda: self._stats.update_stats(manager.summary()))
+        manager.stats_changed.connect(self._update_stats)
         for item in manager.items_in_order():
             self._insert(item)
         self._refresh_visibility()
-        self._stats.update_stats(manager.summary())
+        self._update_stats()
         register_locale_refresh(self, self._on_locale)
+
+    def _update_stats(self) -> None:
+        summary = dict(self._manager.summary())
+        hidden = sum(1 for item in self._manager.items_in_order() if _is_hidden_component(item))
+        summary["completed"] = max(0, summary["completed"] - hidden)
+        self._stats.update_stats(summary)
 
     def _on_theme(self, *_) -> None:
         self._apply_theme()
-        self._empty.update()
 
     def _apply_theme(self) -> None:
         self._sep.setStyleSheet(f"background-color: {palette()['card_border']}; border: none;")
@@ -1895,12 +1955,14 @@ class DownloadManagerPage(QWidget):
             else:
                 button.setToolTip(tr(slot))
         self._stats.retranslate()
-        self._empty.update()
+        self._empty.retranslate()
         self._pending.update(self._rows)
         QTimer.singleShot(0, self._flush_updates)
 
 
     def _insert(self, item: DownloadItem) -> None:
+        if _is_hidden_component(item):
+            return
         row = DownloadItemWidget(item, self._manager.can_retry(item.id))
         m = self._manager
         row.request_pause.connect(m.pause)
@@ -1949,6 +2011,9 @@ class DownloadManagerPage(QWidget):
             self._diag, self._diag_at = self._manager.network_diagnostics(), time.monotonic()
         for item_id in pending:
             item, row = self._manager.get(item_id), self._rows.get(item_id)
+            if item is not None and row is not None and _is_hidden_component(item):
+                self._on_removed(item_id)
+                continue
             if item is not None and row is not None:
                 row.update_from_item(item, self._diag)
                 if item_id == self._selected:

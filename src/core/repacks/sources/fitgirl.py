@@ -1,4 +1,6 @@
 from __future__ import annotations
+import random
+import difflib
 import copy
 import html as _html
 import logging
@@ -8,7 +10,7 @@ import time
 import unicodedata
 from contextlib import suppress
 from urllib.parse import urljoin
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString, Tag
 from ..base import (
     RepackEntry,
     RepackPage,
@@ -28,7 +30,7 @@ from ..base import (
 import importlib.util
 logger = logging.getLogger(__name__)
 _PARSER = 'lxml' if importlib.util.find_spec('lxml') else 'html.parser'
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 _POSTER_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix='fitgirl-posters')
 _DETAILS_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix='fitgirl-details')
 
@@ -55,29 +57,30 @@ _WP_SIZE_SUFFIX_RE = re.compile('-(\\d+)x(\\d+)(\\.\\w+)$')
 _get = http_get
 
 def _upgrade_to_original(url: str) -> str:
-    match = _WP_SIZE_SUFFIX_RE.search(url)
-    if not match:
-        return url
-    return _WP_SIZE_SUFFIX_RE.sub(match.group(3), url)
+    return _WP_SIZE_SUFFIX_RE.sub(r'\3', url.split('?', 1)[0])
+
+def _split_names(value: str | None) -> list[str]:
+    return [t.strip() for t in re.split(r'[,;]+', value or '') if t.strip()]
+
+
+def _img_src(img) -> str | None:
+    return img.get('data-src') or img.get('data-lazy-src') or img.get('src')
 _EXCLUDED_TITLES = {'upcoming repacks'}
 _EXCLUDED_PREFIXES = ('updates digest',)
 _EXCLUDED_SUFFIXES = ('repack updated',)
 
 def _is_excluded_post_title(title: str) -> bool:
     lowered = title.strip().lower()
-    if lowered in _EXCLUDED_TITLES:
-        return True
-    if any(lowered.startswith(p) for p in _EXCLUDED_PREFIXES):
-        return True
-    if any(lowered.endswith(s) for s in _EXCLUDED_SUFFIXES):
-        return True
-    return False
+    return lowered in _EXCLUDED_TITLES or lowered.startswith(_EXCLUDED_PREFIXES) or lowered.endswith(_EXCLUDED_SUFFIXES)
 
 def _slug_from_url(url: str) -> str:
     match = _SLUG_RE.search(url.rstrip('/') + '/')
     return match.group(1) if match else url
 
 _SEARCH_NORMALIZE_RE = re.compile(r"[^a-z0-9]+")
+_IMG_ATTR_RES = tuple(re.compile(rf'<img[^>]+{a}=["\']([^"\']+)["\']') for a in ('data-lazy-src', 'data-src', 'data-original', 'src'))
+_ZERO_WIDTH_RE = re.compile('[\u200b-\u200d\u2060\ufeff]')
+_WS_RE = re.compile(r'\s+')
 _IMG_EXT_RE = re.compile(r'\.(jpg|jpeg|png|webp|gif)(\?|$)', re.IGNORECASE)
 _BG_URL_RE = re.compile('url\\(["\\\']?(.*?)["\\\']?\\)')
 _ARROW_PREFIX_RE = re.compile(r'^[\u21E2\u2192\u2013\u2014\-•]\s*')
@@ -140,7 +143,7 @@ _NON_POST_SLUGS = frozenset({
     *(path.strip('/') for _pattern, path in _LIST_PAGES.values()),
     *(path.strip('/') for path in _LIST_ALT.values()),
 })
-_POPULAR_KEY, _LATEST_KEY, _UPCOMING_KEY = '__popular_repacks__', '__latest_repacks__', '__upcoming_repacks__'
+_POPULAR_KEY, _LATEST_KEY, _UPCOMING_KEY = '__popular_repacks_v2__', '__latest_repacks_v2__', '__upcoming_repacks__'
 
 _STOP_HEADINGS = ('download mirrors', 'download mirror', 'screenshots', 'system requirements', 'changelog', 'torrent', 'magnet', 'direct links')
 _REPACK_FEATURE_HEADINGS = ('repack features', 'backwards compatibility', 'installation notes', 'included dlcs', 'included dlc')
@@ -173,8 +176,8 @@ _SELECTIVE_ONLY_RE = re.compile(r'^(?:\[\s*)?Selective\s+Download(?:\s*\])?$', r
 
 
 def _clean_fragment(text: str) -> str:
-    value = (text or '').replace('\x00', ' ')
-    value = re.sub(r'\s+', ' ', value).strip()
+    value = _ZERO_WIDTH_RE.sub('', (text or '').replace('\x00', ' '))
+    value = _WS_RE.sub(' ', value).strip()
     return value.lstrip('•-* ').strip()
 
 
@@ -396,6 +399,7 @@ class FitGirlSource(RepackSource):
             data = {'popular': self._parse_popular(soup), 'latest': self._parse_latest(soup),
                     'upcoming': self._parse_upcoming(soup), 'menu': self._parse_menu(soup)}
             del soup
+            self._fill_list_posters(data['popular'], force=True)
             save_page(self.key, _POPULAR_KEY, [e.to_dict() for e in data['popular']], False)
             save_page(self.key, _LATEST_KEY, [e.to_dict() for e in data['latest']], False)
             if data['upcoming'] is not None:
@@ -460,7 +464,7 @@ class FitGirlSource(RepackSource):
         return _page_key(page) + suffix + (self._gen_tag() if gen is None else gen)
 
     def fetch_page(self, page: int, use_cache: bool=True, exclude=None) -> RepackPage:
-        excl_names = [t.strip() for t in re.split(r'[,;]+', exclude or '') if t.strip()] if exclude else []
+        excl_names = _split_names(exclude)
         excl_infos, _missing = self._resolve_many(excl_names) if excl_names else ([], [])
         exclude_ids = [i['id'] for i in excl_infos]
         suffix = '-x-' + '+'.join(str(i) for i in sorted(exclude_ids)) if exclude_ids else ''
@@ -508,7 +512,7 @@ class FitGirlSource(RepackSource):
             img = a.find('img')
             poster_url = None
             if img is not None:
-                poster_url = img.get('data-src') or img.get('data-lazy-src') or img.get('src')
+                poster_url = _img_src(img)
                 if poster_url:
                     poster_url = _upgrade_to_original(poster_url)
             seen_urls.add(url)
@@ -522,7 +526,6 @@ class FitGirlSource(RepackSource):
             return []
         entries: list[RepackEntry] = []
         seen_urls: set[str] = set()
-        bg_url_re = _BG_URL_RE
         for item in widget.select('.wplp-box-item'):
             a = item.find('a', href=True)
             if a is None:
@@ -536,11 +539,11 @@ class FitGirlSource(RepackSource):
             poster_url = None
             img = a.find('img') or item.find('img')
             if img is not None:
-                poster_url = img.get('data-src') or img.get('data-lazy-src') or img.get('src')
+                poster_url = _img_src(img)
             if not poster_url:
                 style_holder = a if a.get('style') else item.select_one('[style*="background"]')
                 if style_holder is not None:
-                    match = bg_url_re.search(style_holder.get('style', ''))
+                    match = _BG_URL_RE.search(style_holder.get('style', ''))
                     if match:
                         poster_url = match.group(1)
             if poster_url:
@@ -633,7 +636,6 @@ class FitGirlSource(RepackSource):
 
     @staticmethod
     def _resolve_missing_posters(entries: list[RepackEntry], timeout: int = 4, max_bytes: int = 131072, deadline: float = 5) -> None:
-        from concurrent.futures import wait
         targets = [e for e in entries if not e.poster_url and e.url]
         if not targets:
             return
@@ -767,8 +769,9 @@ class FitGirlSource(RepackSource):
 
     @staticmethod
     def _resolve_screenshot_images(page_urls: list[str], limit: int = 6) -> list[str]:
-        from concurrent.futures import wait as _wait
-        ordered = list(page_urls[:limit])
+        videos = [u for u in page_urls if u.startswith('video::')][:2]
+        images = [u for u in page_urls if not u.startswith('video::')][:limit]
+        ordered = videos + images
         fast: dict[str, str] = {}
         need: list[str] = []
         for candidate in ordered:
@@ -785,7 +788,7 @@ class FitGirlSource(RepackSource):
 
         if need:
             futures = {submit_ctx(_POSTER_EXECUTOR, _fetch_one, u): u for u in need}
-            done, not_done = _wait(list(futures.keys()), timeout=6)
+            done, not_done = wait(list(futures), timeout=6)
             for f in not_done:
                 f.cancel()
             for f in done:
@@ -882,6 +885,9 @@ class FitGirlSource(RepackSource):
             else:
                 end = start + 100
             value = full_text[start:end].strip().rstrip('.').strip()
+            if key in ('repack_size', 'original_size') and value:
+                first = re.search(cls._VALUE_PATTERNS[key], value, re.IGNORECASE)
+                value = first.group(0) if first else ''
             if key == 'repack_size' and value:
                 is_selective = bool(re.search('\\[\\s*Selective Download\\s*\\]', value, re.IGNORECASE))
                 value = re.sub('\\[\\s*Selective Download\\s*\\]', '', value, flags=re.IGNORECASE).strip()
@@ -909,7 +915,6 @@ class FitGirlSource(RepackSource):
 
     @staticmethod
     def _split_li_on_br(li) -> list[str]:
-        from bs4 import NavigableString, Tag
         parts: list[str] = []
         current: list[str] = []
         for node in li.children:
@@ -925,7 +930,7 @@ class FitGirlSource(RepackSource):
         chunk = ''.join(current).strip()
         if chunk:
             parts.append(chunk)
-        parts = [re.sub(r'\s+', ' ', p).strip() for p in parts]
+        parts = [_WS_RE.sub(' ', p).strip() for p in parts]
         parts = [p for p in parts if p]
         if len(parts) <= 1:
             return [li.get_text(' ', strip=True)]
@@ -1330,30 +1335,18 @@ class FitGirlSource(RepackSource):
         return (description, size_info, metadata)
 
     def _extract_featured_image(self, post: dict) -> str | None:
-        jetpack_url = post.get('jetpack_featured_media_url')
-        if jetpack_url:
-            return jetpack_url
-        yoast_images = post.get('yoast_head_json', {}).get('og_image') or []
-        if yoast_images and yoast_images[0].get('url'):
-            return yoast_images[0]['url']
-        content_html = post.get('content', {}).get('rendered', '')
-        from_body = self._first_image_from_html(content_html)
-        if from_body:
-            return from_body
-
-
-        return None
+        og = (post.get('yoast_head_json') or {}).get('og_image') or []
+        return (post.get('jetpack_featured_media_url') or (og[0].get('url') if og else None)
+                or self._first_image_from_html((post.get('content') or {}).get('rendered', '')))
 
     @staticmethod
     def _first_image_from_html(html: str) -> str | None:
         if not html:
             return None
-        for attr in ('data-lazy-src', 'data-src', 'data-original', 'src'):
-            match = re.search(rf'<img[^>]+{attr}=["\']([^"\']+)["\']', html)
-            if match:
-                candidate = match.group(1)
-                if candidate and (not candidate.startswith('data:')):
-                    return candidate
+        for pattern in _IMG_ATTR_RES:
+            match = pattern.search(html)
+            if match and not match.group(1).startswith('data:'):
+                return match.group(1)
         return None
 
     def _fetch_via_html(self, page: int):
@@ -1402,7 +1395,7 @@ class FitGirlSource(RepackSource):
             href = urljoin(_BASE_URL + '/', (a.get('href') or '').strip())
             if not href.startswith(_BASE_URL):
                 continue
-            text = re.sub(r'\s+', ' ', a.get_text(' ', strip=True)).lower()
+            text = _WS_RE.sub(' ', a.get_text(' ', strip=True)).lower()
             ns2_link = bool(_NS2_LINK_RE.search(text) or _NS2_LINK_RE.search(href))
             for key, (pattern, _fallback) in _LIST_PAGES.items():
                 if key in urls or not (re.search(pattern, text) or (key == 'ns2' and 'switch-2-emulated' in href)):
@@ -1438,7 +1431,7 @@ class FitGirlSource(RepackSource):
         img = a.find('img')
         if img is None:
             return None
-        src = img.get('data-src') or img.get('data-lazy-src') or img.get('src') or ''
+        src = _img_src(img) or ''
         return None if not src or src.startswith('data:') else _upgrade_to_original(src)
 
     @staticmethod
@@ -1547,8 +1540,8 @@ class FitGirlSource(RepackSource):
             return (nxt['entries'], page < max(state['pages'], nxt['pages'])) if nxt['kind'] == 'lcp' else ([], False)
         return self._parse_articles(soup), soup.select_one(_NEXT_PAGE_SELECTOR) is not None
 
-    def _fill_list_posters(self, entries: list[RepackEntry]) -> bool:
-        todo = [e for e in entries if not e.poster_url and e.slug and not e.extra.get('poster_tried')]
+    def _fill_list_posters(self, entries: list[RepackEntry], force: bool = False) -> bool:
+        todo = [e for e in entries if e.slug and (force or (not e.poster_url and not e.extra.get('poster_tried')))]
         if not todo:
             return False
         chunks = [{e.slug: e for e in todo[start:start + 40]} for start in range(0, len(todo), 40)]
@@ -1556,7 +1549,7 @@ class FitGirlSource(RepackSource):
         def lookup(chunk: dict):
             return chunk, self._api_posts({
                 'slug': ','.join(chunk), 'per_page': len(chunk),
-                '_fields': 'slug,jetpack_featured_media_url,yoast_head_json'})[1]
+                '_fields': 'slug,jetpack_featured_media_url'})[1]
 
         if len(chunks) == 1:
             results = [lookup(chunks[0])]
@@ -1569,8 +1562,7 @@ class FitGirlSource(RepackSource):
             for post in posts or ():
                 entry = chunk.get(post.get('slug'))
                 if entry is not None:
-                    with suppress(Exception):
-                        entry.poster_url = self._extract_featured_image(post)
+                    entry.poster_url = self._extract_featured_image(post) or entry.poster_url
         self._resolve_page_posters(todo)
         return True
 
@@ -1605,7 +1597,7 @@ class FitGirlSource(RepackSource):
 
     @staticmethod
     def _tag_key(name: str) -> str:
-        return re.sub(r'[^a-z0-9]+', '', _html.unescape(name or '').lower())
+        return _SEARCH_NORMALIZE_RE.sub('', _html.unescape(name or '').lower())
 
     def _resolve_tag(self, name: str) -> dict | None:
         key = self._tag_key(name)
@@ -1639,7 +1631,7 @@ class FitGirlSource(RepackSource):
         missing: list[str] = []
         seen: set[int] = set()
         for raw in names:
-            name = re.sub(r'\s+', ' ', raw or '').strip()
+            name = _WS_RE.sub(' ', raw or '').strip()
             if not name:
                 continue
             group = None
@@ -1710,7 +1702,6 @@ class FitGirlSource(RepackSource):
             self._tag_by_key = by_key
 
     def _suggest_tags(self, name: str, limit: int = 3) -> list[str]:
-        import difflib
         key = self._tag_key(name)
         if not key:
             return []
@@ -1755,7 +1746,6 @@ class FitGirlSource(RepackSource):
                 'missing': missing, 'suggestions': suggestions}
 
     def random_entry(self, exclude: str | None = None):
-        import random
         rng = random.SystemRandom()
         now = time.monotonic()
         cached = self._post_total
@@ -1788,10 +1778,10 @@ class FitGirlSource(RepackSource):
         return self._parse_articles(soup), soup.select_one(_NEXT_PAGE_SELECTOR) is not None
 
     def fetch_tag(self, tag: str, page: int = 1, use_cache: bool = True, exclude=None) -> RepackPage:
-        names = [t.strip() for t in re.split(r'[,;]+', tag or '') if t.strip()]
+        names = _split_names(tag)
         if not names:
             raise ValueError('empty FitGirl tag')
-        excl_names = [t.strip() for t in re.split(r'[,;]+', exclude or '') if t.strip()] if exclude else []
+        excl_names = _split_names(exclude)
         page = max(1, int(page))
         cache_key = 'tag-' + '+'.join(sorted(self._tag_key(n) for n in names))
         if excl_names:

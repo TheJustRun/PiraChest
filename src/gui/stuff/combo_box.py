@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import re
 import time
+import unicodedata
 from contextlib import suppress
 
 import shiboken6
@@ -16,15 +18,17 @@ from PySide6.QtCore import (
     Qt,
     QTimer,
 )
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap, QRegion
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QFrame,
     QGraphicsOpacityEffect,
+    QListWidget,
     QListWidgetItem,
     QStyledItemDelegate,
     QVBoxLayout,
+    QWidget,
 )
 
 from src.core.theme import (
@@ -32,12 +36,14 @@ from src.core.theme import (
     _MENU_ROW,
     _apply_tm_rules,
     _class_chain,
+    _css_to_dict,
     _menu_opaque,
     _menu_radius,
     _menu_text_pad,
     _nav_state_css,
-    _over_opaque,
+    _parse_rgba,
     _palette_color,
+    _tm_hits,
     manager,
 )
 
@@ -45,47 +51,171 @@ from src.core.theme import (
 _POPUP_GAP = 4
 _POPUP_MAX_W = 260
 _TEXT_PAD_RIGHT = 10
+_BLUR_STEPS = 3
 
 
-def _sampled_fill(anchor) -> QColor | None:
-    win = anchor.window()
-    if win is None or anchor.width() < 12 or anchor.height() < 4:
-        return None
+_PX = re.compile(r"(\d+(?:\.\d+)?)\s*px")
+
+
+def _css_rgba(c: QColor) -> str:
+    return f"rgba({c.red()}, {c.green()}, {c.blue()}, {c.alpha() / 255:.3f})"
+
+
+def _own_paint(anchor, children: bool = True) -> tuple[QColor | None, QColor | None]:
+    if anchor.width() < 12 or anchor.height() < 8:
+        return None, None
     hovered = anchor.testAttribute(Qt.WidgetAttribute.WA_UnderMouse)
+    flags = {a: getattr(anchor, a) for a in ("isPressed", "isHover") if hasattr(anchor, a)}
+    down = anchor.isDown() if hasattr(anchor, "isDown") else False
     anchor.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False)
+    for name in flags:
+        setattr(anchor, name, False)
+    if down:
+        anchor.setDown(False)
     try:
-        spot = anchor.mapTo(win, QPoint(5, anchor.height() // 2))
-        image = win.grab(QRect(spot, QSize(1, 1))).toImage()
-        return image.pixelColor(0, 0) if not image.isNull() else None
+        dpr = anchor.devicePixelRatioF()
+        pixmap = QPixmap(anchor.size() * dpr)
+        pixmap.setDevicePixelRatio(dpr)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        render_flags = QWidget.RenderFlag.DrawChildren if children else QWidget.RenderFlag(0)
+        anchor.render(pixmap, QPoint(), QRegion(), render_flags)
+        image = pixmap.toImage()
+        if image.isNull():
+            return None, None
+        w = image.width()
+
+        def avg(y: int) -> QColor | None:
+            r = g = b = a = 0.0
+            for f in (0.15, 0.3, 0.45, 0.6, 0.75, 0.9):
+                c = image.pixelColor(int(w * f), y)
+                r += c.red() * c.alpha()
+                g += c.green() * c.alpha()
+                b += c.blue() * c.alpha()
+                a += c.alpha()
+            if a <= 0:
+                return QColor(0, 0, 0, 0)
+            return QColor(round(r / a), round(g / a), round(b / a), round(a / 6))
+
+        inner = avg(max(3, round(3 * dpr)))
+        edge = avg(0)
+        return inner, edge
     finally:
         anchor.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, hovered)
+        for name, value in flags.items():
+            setattr(anchor, name, value)
+        if down:
+            anchor.setDown(True)
 
 
-def _popup_base(anchor) -> QColor:
+def _backdrop_paint(anchor) -> tuple[QColor | None, QColor | None]:
+    parent = anchor.parentWidget()
+    while parent is not None and parent is not anchor.window():
+        with suppress(Exception):
+            inner, edge = _own_paint(parent, False)
+            if inner is not None and inner.alpha() > 4:
+                return inner, edge
+        parent = parent.parentWidget()
+    return None, None
+
+
+def _over(top: QColor, bottom: QColor) -> QColor:
+    a = top.alphaF() + bottom.alphaF() * (1 - top.alphaF())
+    if a <= 0:
+        return QColor(0, 0, 0, 0)
+
+    def mix(t: int, b: int) -> int:
+        return round((t * top.alphaF() + b * bottom.alphaF() * (1 - top.alphaF())) / a)
+
+    return QColor(mix(top.red(), bottom.red()), mix(top.green(), bottom.green()),
+                  mix(top.blue(), bottom.blue()), round(a * 255))
+
+
+def _anchor_surface(anchor) -> dict:
+    fill = border = radius = None
+    with suppress(Exception):
+        for rule in _tm_hits(anchor):
+            if rule.get("state"):
+                continue
+            d = _css_to_dict(rule["css"])
+            parsed = _parse_rgba(d.get("background", d.get("background-color", "")))
+            if parsed is not None:
+                fill = QColor(parsed[0], parsed[1], parsed[2], round(parsed[3] * 255))
+            border = d.get("border", border)
+            radius = d.get("border-radius", radius)
+
     pal = manager.palette()
-    page = _palette_color(pal, "page_bg") or QColor("#202020")
-    page.setAlpha(255)
-    sampled = _sampled_fill(anchor)
-    if sampled is not None and sampled.alpha() > 0:
-        return _over_opaque(sampled, page) if sampled.alpha() < 255 else QColor(sampled.rgb())
-    if "ComboBox" in _class_chain(anchor):
-        card = _palette_color(pal, "card_bg")
-        under = _over_opaque(card, page) if card is not None else page
-        fill = _palette_color(pal, "input_bg")
-    else:
-        under, fill = page, _palette_color(pal, "btn_bg")
-    return _over_opaque(fill, under) if fill is not None else under
+    is_combo = "ComboBox" in _class_chain(anchor)
+    inner = edge = None
+    with suppress(Exception):
+        inner, edge = _own_paint(anchor)
+    if inner is not None and inner.alpha() > 4:
+        fill = inner
+        if border is None:
+            differs = edge is not None and edge.alpha() > 4 and (
+                abs(edge.alpha() - inner.alpha()) + abs(edge.red() - inner.red()) > 12)
+            border = f"1px solid {_css_rgba(edge)}" if differs else "none"
+    if fill is None:
+        fill = _palette_color(pal, "input_bg" if is_combo else "btn_bg")
+    if border is None:
+        line = _palette_color(pal, "input_border" if is_combo else "btn_border")
+        border = f"1px solid {_css_rgba(line)}" if line is not None else "none"
+    if radius is None:
+        radius = f"{_menu_radius()}px"
+
+    under, under_edge = _backdrop_paint(anchor)
+    if under is not None:
+        fill = _over(fill, under) if fill is not None else under
+        if under_edge is not None and under_edge.alpha() > 4:
+            border = f"1px solid {_css_rgba(under_edge)}"
+
+    bg = _css_rgba(fill) if fill is not None else "transparent"
+
+    match = _PX.search(border)
+    width = 0 if "none" in border else (round(float(match.group(1))) if match else 0)
+    return {"bg": bg, "border": border, "radius": radius, "bw": width,
+            "color": QColor(fill) if fill is not None else None}
 
 
-def _combo_popup_qss(anchor) -> str:
-    base = _popup_base(anchor)
-    radius = _menu_radius()
+def _combo_popup_qss(surface: dict) -> str:
     return (
         "QFrame#comboPopup {"
-        f" background: {base.name()}; border: none;"
-        f" border-radius: {radius}px; }}"
+        f" background: transparent; border: {surface['border']};"
+        f" border-radius: {surface['radius']}; }}"
         "QListWidget#comboList { background: transparent; border: none; outline: none; }"
     )
+
+
+def _blurred_backdrop(window, rect: QRect) -> QPixmap:
+    base = _palette_color(manager.palette(), "page_bg") or QColor("#202020")
+    base.setAlpha(255)
+    source = window.grab(rect)
+    result = QPixmap(source.size())
+    result.fill(base)
+    smooth = Qt.TransformationMode.SmoothTransformation
+    ignore = Qt.AspectRatioMode.IgnoreAspectRatio
+    image = source.toImage()
+    sizes = []
+    for _ in range(_BLUR_STEPS):
+        sizes.append(image.size())
+        image = image.scaled(max(1, image.width() // 2), max(1, image.height() // 2), ignore, smooth)
+    for size in reversed(sizes):
+        image = image.scaled(size, ignore, smooth)
+    image.setDevicePixelRatio(source.devicePixelRatio())
+    result.setDevicePixelRatio(source.devicePixelRatio())
+    painter = QPainter(result)
+    painter.drawImage(0, 0, image)
+    painter.end()
+    return result
+
+
+def _is_rtl(text: str) -> bool:
+    for ch in text:
+        kind = unicodedata.bidirectional(ch)
+        if kind in ("R", "AL"):
+            return True
+        if kind == "L":
+            return False
+    return False
 
 
 class _MarqueeItemDelegate(QStyledItemDelegate):
@@ -248,11 +378,14 @@ class _MarqueeItemDelegate(QStyledItemDelegate):
             ink.setAlphaF(0.43)
         painter.setPen(ink)
         painter.setClipRect(rect)
-        flags = int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+        rtl = _is_rtl(text)
+        flags = int(Qt.AlignmentFlag.AlignVCenter | (
+            Qt.AlignmentFlag.AlignRight | Qt.TextFlag.TextForceRightToLeft if rtl
+            else Qt.AlignmentFlag.AlignLeft))
         if self._running and row == self._row:
-            painter.drawText(
-                QRect(rect.left() - round(self._offset), rect.top(), metrics.horizontalAdvance(text) + 4, rect.height()),
-                flags, text)
+            span = metrics.horizontalAdvance(text) + 4
+            x = rect.right() + 1 - span + round(self._offset) if rtl else rect.left() - round(self._offset)
+            painter.drawText(QRect(x, rect.top(), span, rect.height()), flags, text)
         else:
             painter.drawText(rect, flags, metrics.elidedText(text, Qt.TextElideMode.ElideRight, rect.width()))
         painter.restore()
@@ -262,14 +395,19 @@ class _EmbeddedComboPopup(QFrame):
 
     def __init__(self, anchor, parent, entries, current, limit, on_pick):
         super().__init__(parent)
-        from PySide6.QtWidgets import QListWidget
-
         self._combo = anchor
         self._window = parent
         self._on_pick = on_pick
         self.setObjectName("comboPopup")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setStyleSheet(_combo_popup_qss(anchor))
+        surface = _anchor_surface(anchor)
+        bw = surface["bw"]
+        self._bw = bw
+        self._tint = surface["color"]
+        match = _PX.search(str(surface["radius"]))
+        self._radius = float(match.group(1)) if match else float(_menu_radius())
+        self._backdrop = None
+        self.setStyleSheet(_combo_popup_qss(surface))
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         self._effect = QGraphicsOpacityEffect(self)
@@ -284,7 +422,7 @@ class _EmbeddedComboPopup(QFrame):
         self._slide.setEasingCurve(QEasingCurve.Type.OutCubic)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 4, 0, 4)
+        layout.setContentsMargins(bw, 4 + bw, bw, 4 + bw)
         layout.setSpacing(0)
 
         font = anchor.font()
@@ -296,6 +434,7 @@ class _EmbeddedComboPopup(QFrame):
         self.view.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.view.setStyleSheet("background: transparent; border: none;")
+        self.view.viewport().setAutoFillBackground(False)
         layout.addWidget(self.view)
         self.view.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         pad_left = max(0, _menu_text_pad(anchor) - 1)
@@ -319,9 +458,9 @@ class _EmbeddedComboPopup(QFrame):
             else Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         metrics = self.view.fontMetrics()
         widest = max(metrics.horizontalAdvance(text) for text, _ in entries)
-        needed = widest + pad_left + _TEXT_PAD_RIGHT + 2 * _MarqueeItemDelegate._INSET + 2
+        needed = widest + pad_left + _TEXT_PAD_RIGHT + 2 * _MarqueeItemDelegate._INSET + 2 + 2 * bw
         self.setFixedWidth(max(anchor.width(), min(needed, _POPUP_MAX_W)))
-        self.setFixedHeight(visible * _MENU_ROW + 8)
+        self.setFixedHeight(visible * _MENU_ROW + 8 + 2 * bw)
         self.view.itemClicked.connect(self._choose)
 
     def _choose(self, item) -> None:
@@ -331,8 +470,6 @@ class _EmbeddedComboPopup(QFrame):
             self._on_pick(index)
 
     def popup(self) -> None:
-        from PySide6.QtCore import QPoint
-
         combo = self._combo
         win = self._window
         top = combo.mapTo(win, QPoint(0, 0))
@@ -341,6 +478,8 @@ class _EmbeddedComboPopup(QFrame):
         if y + self.height() > win.height() - 2:
             y = top.y() - self.height() - _POPUP_GAP
         self.move(x, y)
+        with suppress(Exception):
+            self._backdrop = _blurred_backdrop(win, QRect(x, y, self.width(), self.height()))
         self.show()
         self.raise_()
         app = QApplication.instance()
@@ -353,6 +492,21 @@ class _EmbeddedComboPopup(QFrame):
         self._slide.setEndValue(QPoint(x, y))
         self._fade.start()
         self._slide.start()
+
+    def paintEvent(self, event) -> None:
+        if self._backdrop is not None:
+            inset = self._bw
+            radius = max(0.0, self._radius - inset)
+            path = QPainterPath()
+            path.addRoundedRect(QRectF(self.rect().adjusted(inset, inset, -inset, -inset)), radius, radius)
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setClipPath(path)
+            painter.drawPixmap(0, 0, self._backdrop)
+            if self._tint is not None:
+                painter.fillRect(self.rect(), self._tint)
+            painter.end()
+        super().paintEvent(event)
 
     def _settle(self) -> None:
         with suppress(RuntimeError):
@@ -458,7 +612,6 @@ def patch_combobox_menu_embedded() -> None:
 
     _ComboBox.__init__ = _init
     _ComboBox._embedded_popup_patch = True
-
 
 
 def patch_arrow_animation() -> None:

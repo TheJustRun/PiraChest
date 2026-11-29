@@ -7,7 +7,7 @@ from collections import OrderedDict
 from PySide6.QtCore import (
     Qt, QSize, Signal, QTimer,
 )
-from PySide6.QtGui import QPixmap, QColor, QIcon
+from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
     QScrollArea, QStackedWidget, QSizePolicy,
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 from qfluentwidgets import (
     TitleLabel, BodyLabel, StrongBodyLabel, CaptionLabel, SubtitleLabel,
     PushButton, PrimaryPushButton, SearchLineEdit, CheckBox, ScrollArea,
-    SmoothScrollArea, ImageLabel, FluentIcon, HyperlinkButton, qconfig, isDarkTheme, themeColor,
+    SmoothScrollArea, FluentIcon, HyperlinkButton, qconfig, isDarkTheme, themeColor,
     FlowLayout as QFlowLayout, MessageBoxBase, InfoBar, InfoBarPosition,
     Pivot, TransparentToolButton, ComboBox,
 )
@@ -31,6 +31,7 @@ from .repacks_page import (
     _muted_text_color, _body_text_color, _surface_tint_color, _grid_colors,
 )
 from .stuff.grid import PosterGrid, ViewModeButton, attrs_subtitle
+from .stuff.image_view import TiltCover
 from .home_page import AccentColorMixin, DetailsViewMixin, MediaPageBase
 from .tv_page import _suggest_genres
 
@@ -298,7 +299,8 @@ class MangaDetailsView(DetailsViewMixin, QWidget):
         cover_col = QVBoxLayout(cover_container)
         cover_col.setContentsMargins(0, 0, 0, 0)
         cover_col.setSpacing(12)
-        self._cover_lbl = ImageLabel(cover_container)
+        self._cover_lbl = TiltCover(cover_container)
+        self._cover_lbl.clicked.connect(lambda: self._cover_lbl.view(self._cover_url, self._title_lbl.text()))
         self._cover_lbl.setBorderRadius(10, 10, 10, 10)
         self._cover_lbl.setFixedSize(self.COVER_WIDTH, self.COVER_HEIGHT)
         cover_col.addWidget(self._cover_lbl, 0, Qt.AlignmentFlag.AlignTop)
@@ -433,7 +435,7 @@ class MangaDetailsView(DetailsViewMixin, QWidget):
         self._alt_lbl.setVisible(False)
         self._links_lbl.setVisible(False)
         self._count_lbl.setText('')
-        self._cover_lbl.setImage(QPixmap())
+        self._cover_lbl.clear()
         self._desc_lbl.setText('')
         self._clear_meta()
         self._clear_tags()
@@ -453,11 +455,12 @@ class MangaDetailsView(DetailsViewMixin, QWidget):
                 return
             self._cover_lbl.setImage(pix)
             self._cover_lbl.setFixedSize(self.COVER_WIDTH, self.COVER_HEIGHT)
+            self._cover_lbl.set_interactive(True)
 
         def _accent(colors):
             if colors and self._cover_url == path:
                 self._download_action.set_accent_color(colors[0])
-        images.get(path, (self.COVER_WIDTH, self.COVER_HEIGHT), _apply, owner=self)
+        images.get(path, (self.COVER_WIDTH, self.COVER_HEIGHT), _apply, owner=self, hq=True)
         images.dominant(path, _accent, owner=self)
 
     def show_details(self, entry: MangaEntry, language: str = 'en') -> None:

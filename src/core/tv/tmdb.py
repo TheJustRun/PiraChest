@@ -179,6 +179,14 @@ def movie_full(tmdb_id: int, use_cache: bool = True) -> dict:
     return _get(f"/movie/{tmdb_id}", _MOVIE_FULL, _TTL_DETAIL, use_cache)
 
 
+_TV_IMAGES = {"append_to_response": "images", "include_image_language": "en,null"}
+
+
+def tv_images(tmdb_id: int, use_cache: bool = True) -> dict:
+    data = _get(f"/tv/{tmdb_id}", _TV_IMAGES, _TTL_DETAIL, use_cache)
+    return data.get("images") or {}
+
+
 _prefetched: set[int] = set()
 
 
@@ -494,6 +502,7 @@ search_async = _async(search)
 details_async = _async(details)
 credits_async = _async(credits)
 external_ids_async = _async(external_ids)
+tv_images_async = _async(tv_images)
 season_async = _async(season)
 random_title_async = _async(random_title)
 resolve_genres_async = _async(resolve_genres)

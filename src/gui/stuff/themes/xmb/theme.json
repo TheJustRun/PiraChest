@@ -1,0 +1,21 @@
+{
+  "id": "XMB",
+  "label": "XMB",
+  "base_dark": true,
+  "accent": "#3ecbe0",
+  "locked_accent": false,
+  "order": 16,
+  "palette": {
+    "page_bg": "#08121F",
+    "card_bg": "rgba(12, 26, 42, 0.90)",
+    "nav_bg": "rgba(8, 18, 31, 0.88)",
+    "primary_text": "#EEF6FA",
+    "muted": "#B4C8D4"
+  },
+  "background": {
+    "type": "shader",
+    "file": "background.frag",
+    "aa": 4,
+    "fps": 60
+  }
+}

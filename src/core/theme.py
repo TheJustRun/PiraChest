@@ -23,7 +23,6 @@ import shiboken6
 from PySide6.QtCore import (
     QEasingCurve,
     QEvent,
-    QModelIndex,
     QFileSystemWatcher,
     QObject,
     QPropertyAnimation,
@@ -60,7 +59,6 @@ from PySide6.QtGui import (
     QShortcut,
 )
 from PySide6.QtWidgets import (
-    QAbstractItemView,
     QApplication,
     QColorDialog,
     QDialog,
@@ -267,10 +265,6 @@ def _menu_surface_qss(combo=None) -> str:
     dim = QColor(ink)
     dim.setAlpha(110)
     dim_css = f"rgba({dim.red()}, {dim.green()}, {dim.blue()}, 0.43)"
-    raised = QColor(
-        round(base.red() * 0.9 + ink.red() * 0.1),
-        round(base.green() * 0.9 + ink.green() * 0.1),
-        round(base.blue() * 0.9 + ink.blue() * 0.1))
     return (
         "MenuActionListWidget, #comboListWidget {"
         f" background-color: {base.name()}; background: {base.name()};"
@@ -413,8 +407,6 @@ PALETTE_ROLES: tuple[str, ...] = (
 )
 
 
-_ROOTS = ("page_bg", "card_bg", "primary_text", "muted", "accent", "state_queued",
-          "state_downloading", "state_verifying", "state_seeding", "state_error")
 _ACCENT_ROLES = ("nav_selected_icon", "nav_selected_text", "input_border_focus", "dialog_accent_text",
                  "detail_subtitle")
 _RULES = {
@@ -632,6 +624,32 @@ def _apply_fn(name, args, color):
         return None
 
 
+_TEXT_TIERS = (("body_text", 0.95), ("muted", 0.84), ("detail_meta", 0.84), ("faint_text", 0.70),
+               ("dialog_body_text", 0.92))
+_BACKDROP_ACCENT_ROLES = ("accent_text", "detail_subtitle")
+
+
+def _apply_text_tiers(pal: dict) -> None:
+    for role, alpha in _TEXT_TIERS:
+        source = "dialog_title_text" if role.startswith("dialog_") else "primary_text"
+        ink = _parse_rgba(str(pal.get(source) or ""))
+        page = _parse_rgba(str(pal.get("dialog_bg" if role.startswith("dialog_") else "page_bg") or ""))
+        if ink and page:
+            under = _flat(page, (0, 0, 0) if _lum(ink[:3]) >= _lum(page[:3]) else (255, 255, 255))
+            pal[role] = _fmt(_flat(ink[:3] + (ink[3] * alpha,), under) + (1.0,))
+
+
+def _brighten_for_backdrop(pal: dict, amount: float = 0.4) -> None:
+    ink = _parse_rgba(str(pal.get("primary_text") or ""))
+    if not ink:
+        return
+    for role in _BACKDROP_ACCENT_ROLES:
+        color = _parse_rgba(str(pal.get(role) or ""))
+        if color:
+            rgb = tuple(round(c * (1 - amount) + i * amount) for c, i in zip(color[:3], ink[:3], strict=True))
+            pal[role] = _fmt(rgb + (color[3],))
+
+
 def resolve_palette(src: dict, errors: Optional[list] = None) -> dict:
     expr = {**_RULES, **src}
     out: dict = {}
@@ -681,188 +699,29 @@ def resolve_palette(src: dict, errors: Optional[list] = None) -> dict:
             out.clear()
     res = {r: val(r) for r in PALETTE_ROLES}
     _enforce_legibility(res, src)
+    _apply_text_tiers(res)
     return res
 
 
-_SRC: dict = {
-    "dark": {
-        "page_bg": "#121212", "primary_text": "#eaeaea",
-        "muted": "#9a9a9a", "accent": "#c9c9c9", "state_queued": "#7a7a7a",
-        "state_downloading": "#3B9DF3", "state_verifying": "#E08838", "state_seeding": "#3FC240",
-        "state_error": "#E5484D",
-        "card_hover": "mix(@card_bg,@primary_text,.045)", "btn_hover": "mix(@card_bg,@primary_text,.07)",
-        "section_card_bg": "mix(@card_bg,@primary_text,.03)",
-        "list_bg": "rgba(0, 0, 0, 0.30)", "nav_selected_text": "@primary_text", "dialog_bg": "@card_bg",
-    },
-    "light": {
-        "page_bg": "#F3F3F4", "card_bg": "#FFFFFF", "primary_text": "#101828",
-        "muted": "#5B6472", "accent": "#0078D4", "state_queued": "#6B7280",
-        "state_downloading": "#0078D4", "state_verifying": "#C15A0A", "state_seeding": "#0E7A0E",
-        "state_error": "#C42B1C",
-        "section_card_bg": "mix(@card_bg,@primary_text,.04)", "btn_bg": "@card_bg",
-        "detail_box_bg": "@section_card_bg", "poster_fallback_bg": "@surface_tint",
-        "nav_bg": "alpha(@primary_text,.02)",
-        "list_bg": "rgba(0, 0, 0, 0.035)", "dialog_bg": "@card_bg",
-    },
-    "amoled": {
-        "page_bg": "#000000", "card_bg": "#0A0A0A", "primary_text": "#F2F2F2", "muted": "#8A8F98",
-        "accent": "#22D3EE", "state_queued": "#7A7F87", "state_downloading": "#5B8CFF", "state_verifying": "#FFB020",
-        "state_seeding": "#2EE59D", "state_error": "#FF5D6C", "card_hover": "#141414",
-        "card_border": "rgba(255, 255, 255, 0.08)", "input_bg": "#0D0D0D",
-        "input_border": "rgba(255, 255, 255, 0.12)", "input_border_hover": "rgba(255, 255, 255, 0.20)",
-        "btn_bg": "#0D0D0D", "btn_border": "rgba(255, 255, 255, 0.12)", "btn_hover": "#161616",
-        "detail_box_border": "rgba(255, 255, 255, 0.08)", "faint_text": "#6E7178", "body_text": "#D0D2D6",
-        "surface_tint": "rgba(255, 255, 255, 0.05)", "surface_tint_strong": "rgba(255, 255, 255, 0.09)",
-        "surface_border": "rgba(255, 255, 255, 0.10)", "hover_tint": "rgba(255, 255, 255, 0.06)",
-        "inactive_dot": "rgba(255, 255, 255, 0.22)", "section_card_bg": "#0D0D0D",
-        "section_card_border": "rgba(255, 255, 255, 0.10)", "scrollbar_handle": "rgba(255, 255, 255, 0.16)",
-        "scrollbar_handle_hover": "rgba(255, 255, 255, 0.26)", "list_bg": "rgba(0, 0, 0, 0.35)",
-        "nav_selected_bg": "#141414", "nav_hover_bg": "#0D0D0D", "dialog_bg": "#0A0A0A",
-        "dialog_border": "rgba(255, 255, 255, 0.10)", "dialog_body_text": "#D0D2D6", "icon_color": "@primary_text",
-        "nav_icon": "@icon_color",
-    },
-    "catppuccin_rose": {
-        "page_bg": "#FEEAEE", "card_bg": "#FFF8F9", "primary_text": "#361E27", "muted": "#70545F",
-        "accent": "#A70D61", "state_queued": "#8B7B81", "state_downloading": "#0068A5", "state_verifying": "#9F5000",
-        "state_seeding": "#21763C", "state_error": "#B7191C", "card_hover": "#F9EFF1", "card_border": "#E3CCD0",
-        "input_border": "#DCC5CA", "input_border_hover": "#C7A0AD", "btn_bg": "#FFF8F9", "btn_border": "#DCC5CA",
-        "btn_hover": "#F9EFF1", "detail_box_bg": "#F9EFF1", "detail_box_border": "#E3CCD0", "faint_text": "#917981",
-        "body_text": "#442E36", "poster_fallback_bg": "#F9EFF1", "section_card_bg": "#F9EFF1",
-        "section_card_border": "#E3CCD0", "scrollbar_handle_hover": "#AA8A90", "list_bg": "rgba(54, 30, 39, 0.05)",
-        "nav_bg": "#FFF8F9", "nav_selected_bg": "#F9EFF1", "nav_hover_bg": "#FEEAEE", "dialog_bg": "#FFF8F9",
-        "dialog_border": "#E3CCD0", "dialog_body_text": "#442E36", "icon_color": "#6B3078", "nav_icon": "@icon_color",
-    },
-    "dracula": {
-        "page_bg": "#1E0D21", "card_bg": "#28162B", "primary_text": "#F6ECF7", "muted": "#AC96AF",
-        "accent": "#C0F447", "state_queued": "#9D86A0", "state_downloading": "#61C3F9", "state_verifying": "#FEB354",
-        "state_seeding": "#43DAB0", "state_error": "#FD6178", "card_hover": "#311E34", "card_border": "#3E2B41",
-        "input_border": "#402E43", "input_border_hover": "#614D64", "btn_bg": "#311E34", "btn_border": "#402E43",
-        "btn_hover": "#3D2940", "detail_box_border": "#3E2B41", "faint_text": "#7D6A80", "body_text": "#CCBFCE",
-        "section_card_bg": "#311E34", "section_card_border": "#3E2B41", "scrollbar_handle_hover": "#614D64",
-        "list_bg": "rgba(30, 13, 33, 0.55)", "nav_bg": "#19091C", "nav_selected_bg": "#311E34",
-        "nav_hover_bg": "#28162B", "dialog_bg": "#28162B", "dialog_border": "#3E2B41", "dialog_body_text": "#CCBFCE",
-        "icon_color": "#CE94F8", "nav_icon": "@icon_color",
-    },
-    "nord": {
-        "page_bg": "#3C362A", "card_bg": "#474033", "primary_text": "#F5EFE6", "muted": "#C3B8A4",
-        "accent": "#B6AAFF", "state_queued": "#A0947D", "state_downloading": "#6DBBE8", "state_verifying": "#F3AE58",
-        "state_seeding": "#83D494", "state_error": "#F98D91", "card_hover": "#51493C", "card_border": "#5E574A",
-        "input_border": "#615A4D", "input_border_hover": "#897B62", "btn_bg": "#51493C", "btn_border": "#615A4D",
-        "btn_hover": "#5D5648", "detail_box_border": "#5E574A", "faint_text": "#8A7F6B", "body_text": "#CBC3B6",
-        "section_card_bg": "#51493C", "section_card_border": "#5E574A", "scrollbar_handle_hover": "#897B62",
-        "list_bg": "rgba(60, 54, 42, 0.55)", "nav_bg": "#373125", "nav_selected_bg": "#51493C",
-        "nav_hover_bg": "#474033", "dialog_bg": "#474033", "dialog_border": "#5E574A", "dialog_body_text": "#CBC3B6",
-        "icon_color": "#CFBC8A", "nav_icon": "@icon_color",
-    },
-    "gruvbox_dark": {
-        "page_bg": "#2C1006", "card_bg": "#391A0E", "primary_text": "#FFEEE7", "muted": "#BE9C8F",
-        "accent": "#FF8346", "state_queued": "#AE8D80", "state_downloading": "#6DBDDC", "state_verifying": "#EACC56",
-        "state_seeding": "#86D489", "state_error": "#F9557C", "card_hover": "#422317", "card_border": "#4F3024",
-        "input_border": "#523327", "input_border_hover": "#755345", "btn_bg": "#422317", "btn_border": "#523327",
-        "btn_hover": "#4F2E22", "detail_box_border": "#4F3024", "faint_text": "#876A5F", "body_text": "#D7BEB5",
-        "section_card_bg": "#422317", "section_card_border": "#4F3024", "scrollbar_handle_hover": "#755346",
-        "list_bg": "rgba(44, 16, 6, 0.55)", "nav_bg": "#270C03", "nav_selected_bg": "#422317",
-        "nav_hover_bg": "#391A0E", "dialog_bg": "#391A0E", "dialog_border": "#4F3024", "dialog_body_text": "#D7BEB5",
-        "icon_color": "#EDC47D", "nav_icon": "@icon_color",
-    },
-    "tokyo_night": {
-        "page_bg": "#F0E1C4", "card_bg": "#FDF6E6", "primary_text": "#2D2114", "muted": "#665849",
-        "accent": "#006965", "state_queued": "#887E74", "state_downloading": "#0F68A2", "state_verifying": "#A35900",
-        "state_seeding": "#277539", "state_error": "#B3241F", "card_hover": "#F6EEDC", "card_border": "#D5C4A1",
-        "input_border": "#CEBD9B", "input_border_hover": "#91A889", "btn_bg": "#FDF6E6", "btn_border": "#CEBD9B",
-        "btn_hover": "#F6EEDC", "detail_box_bg": "#F6EEDC", "detail_box_border": "#D5C4A1", "faint_text": "#8A7E71",
-        "body_text": "#3C3124", "poster_fallback_bg": "#F6EEDC", "section_card_bg": "#F6EEDC",
-        "section_card_border": "#D5C4A1", "scrollbar_handle_hover": "#93866B", "list_bg": "rgba(45, 33, 20, 0.05)",
-        "nav_bg": "#FDF6E6", "nav_selected_bg": "#F6EEDC", "nav_hover_bg": "#F0E1C4", "dialog_bg": "#FDF6E6",
-        "dialog_border": "#D5C4A1", "dialog_body_text": "#3C3124", "icon_color": "#A44C1D", "nav_icon": "@icon_color",
-    },
-    "rose_pine": {
-        "page_bg": "#4B2C39", "card_bg": "#573544", "primary_text": "#FDEFF4", "muted": "#CEAFBB",
-        "accent": "#7FE3CE", "state_queued": "#B99BA7", "state_downloading": "#7FBEF3", "state_verifying": "#EEC469",
-        "state_seeding": "#99DC8A", "state_error": "#FF877A", "card_hover": "#613E4D", "card_border": "#6E4D5B",
-        "input_border": "#714F5E", "input_border_hover": "#6F7D9C", "btn_bg": "#613E4D", "btn_border": "#714F5E",
-        "btn_hover": "#6E4B5A", "detail_box_border": "#6E4D5B", "faint_text": "#9E848E", "body_text": "#D0BEC5",
-        "section_card_bg": "#613E4D", "section_card_border": "#6E4D5B", "scrollbar_handle_hover": "#957180",
-        "list_bg": "rgba(75, 44, 57, 0.55)", "nav_bg": "#452734", "nav_selected_bg": "#613E4D",
-        "nav_hover_bg": "#573544", "dialog_bg": "#573544", "dialog_border": "#6E4D5B", "dialog_body_text": "#D0BEC5",
-        "icon_color": "#FFBCCA", "nav_icon": "@icon_color",
-    },
-    "solarized_dark": {
-        "page_bg": "#003631", "card_bg": "#00423C", "primary_text": "#E8F7F5", "muted": "#95BEB8",
-        "accent": "#FBE6AF", "state_queued": "#85AEA8", "state_downloading": "#87BAFD", "state_verifying": "#E6D271",
-        "state_seeding": "#8DDC7C", "state_error": "#F97B96", "card_hover": "#004C46", "card_border": "#135A53",
-        "input_border": "#175D56", "input_border_hover": "#607D55", "btn_bg": "#004C46", "btn_border": "#175D56",
-        "btn_hover": "#085952", "detail_box_border": "#135A53", "faint_text": "#71958F", "body_text": "#B5C9C6",
-        "section_card_bg": "#004C46", "section_card_border": "#135A53", "scrollbar_handle_hover": "#3F8078",
-        "list_bg": "rgba(0, 54, 49, 0.55)", "nav_bg": "#00312C", "nav_selected_bg": "#004C46",
-        "nav_hover_bg": "#00423C", "dialog_bg": "#00423C", "dialog_border": "#135A53", "dialog_body_text": "#B5C9C6",
-        "icon_color": "#FF917F", "nav_icon": "@icon_color",
-    },
-    "everforest": {
-        "page_bg": "#343D47", "card_bg": "#3E4753", "primary_text": "#EFF4FA", "muted": "#B6C3D1",
-        "accent": "#F3B7A4", "state_queued": "#94A3B4", "state_downloading": "#6EBDF3", "state_verifying": "#EDBB64",
-        "state_seeding": "#7FD994", "state_error": "#FB9A9A", "card_hover": "#47515C", "card_border": "#555F6A",
-        "input_border": "#58616D", "input_border_hover": "#72859B", "btn_bg": "#47515C", "btn_border": "#58616D",
-        "btn_hover": "#535D69", "detail_box_border": "#555F6A", "faint_text": "#818E9D", "body_text": "#BBC5D1",
-        "section_card_bg": "#47515C", "section_card_border": "#555F6A", "scrollbar_handle_hover": "#72859B",
-        "list_bg": "rgba(52, 61, 71, 0.55)", "nav_bg": "#2F3842", "nav_selected_bg": "#47515C",
-        "nav_hover_bg": "#3E4753", "dialog_bg": "#3E4753", "dialog_border": "#555F6A", "dialog_body_text": "#BBC5D1",
-        "icon_color": "#92C6E5", "nav_icon": "@icon_color",
-    },
-    "cyberpunk": {
-        "page_bg": "#0d0221", "card_bg": "#170a33", "primary_text": "#f5f0ff",
-        "muted": "#9d8ec9", "accent": "#ff2e88", "state_queued": "#7a6ba0",
-        "state_downloading": "#00f0ff", "state_verifying": "#ffb800", "state_seeding": "#39ff88",
-        "state_error": "#ff2e6e", "card_hover": "#231143", "card_border": "rgba(255, 0, 122, 0.14)",
-        "input_border": "#3a1d63", "input_border_hover": "#5a2a8f", "input_border_focus": "#00f0ff",
-        "btn_bg": "#231143", "btn_border": "#3a1d63", "btn_hover": "#331759", "detail_box_border": "#3a1d63", "faint_text": "#7a6ba0",
-        "body_text": "#d6c9ff", "surface_tint": "rgba(255, 46, 136, 0.06)", "surface_tint_strong": "rgba(255, 46, 136, 0.11)",
-        "surface_border": "rgba(0, 240, 255, 0.14)", "hover_tint": "rgba(0, 240, 255, 0.07)", "inactive_dot": "rgba(245, 240, 255, 0.24)",
-        "section_card_bg": "#231143", "section_card_border": "#3a1d63", "scrollbar_handle": "rgba(255, 46, 136, 0.22)",
-        "scrollbar_handle_hover": "rgba(0, 240, 255, 0.32)", "list_bg": "rgba(13, 2, 33, 0.55)", "nav_selected_bg": "#231143", "dialog_bg": "#170a33", "dialog_border": "#3a1d63",
-        "dialog_body_text": "#d6c9ff",
-        "icon_color": "#00f0ff", "detail_subtitle": "#00f0ff", "dialog_accent_text": "#00f0ff", "nav_icon": "@icon_color", "nav_selected_icon": "@accent", "nav_selected_text": "@accent",
-    },
-    "vgui": {
-        "page_bg": "#333d2e", "card_bg": "#3f4a38", "primary_text": "#eef0e2",
-        "muted": "#a7b08f", "accent": "#7a9c34", "state_queued": "#8a9478",
-        "state_downloading": "#66c0f4", "state_verifying": "#d9a441", "state_seeding": "#7a9c34",
-        "state_error": "#c15c4a", "card_hover": "#4a5641", "card_border": "rgba(140, 168, 88, 0.18)",
-        "input_border": "#5a6b4e", "input_border_hover": "#6d8058", "input_border_focus": "#8db83c",
-        "btn_bg": "#4a5641", "btn_border": "#5a6b4e", "btn_hover": "#56643f", "detail_box_border": "#5a6b4e", "faint_text": "#828c6f",
-        "body_text": "#d3d8c3", "surface_tint": "rgba(140, 168, 88, 0.07)", "surface_tint_strong": "rgba(140, 168, 88, 0.13)",
-        "surface_border": "rgba(140, 168, 88, 0.16)", "hover_tint": "rgba(140, 168, 88, 0.09)", "inactive_dot": "rgba(238, 240, 226, 0.24)",
-        "section_card_bg": "#4a5641", "section_card_border": "#5a6b4e", "scrollbar_handle": "rgba(140, 168, 88, 0.22)",
-        "scrollbar_handle_hover": "rgba(140, 168, 88, 0.34)", "list_bg": "rgba(51, 61, 46, 0.55)", "nav_bg": "#2b3327",
-        "nav_selected_bg": "#4a5641", "nav_hover_bg": "#3a4534",
-        "dialog_bg": "#3a4534", "dialog_border": "#5a6b4e", "dialog_body_text": "#d3d8c3",
-        "icon_color": "#a8cf4a", "detail_subtitle": "#a8cf4a", "dialog_accent_text": "#a8cf4a", "nav_icon": "@icon_color", "nav_selected_icon": "@accent", "nav_selected_text": "@accent",
-    },
-    "bloodstone": {
-        "page_bg": "#130B0D", "nav_bg": "#0E0809", "card_bg": "#1D1114",
-        "primary_text": "#F2E7E6", "body_text": "#CDBBBA", "muted": "#AA9093", "faint_text": "#836D71",
-        "accent": "#C73A4E", "accent_text": "#F0707F", "on_accent": "#FFF4F4",
-        "input_bg": "mix(@card_bg,@page_bg,.45)", "input_border_focus": "@accent_text",
-        "nav_selected_bg": "mix(@card_bg,@accent,.22)", "nav_selected_text": "@accent_text",
-        "nav_selected_icon": "@accent_text", "detail_subtitle": "@accent_text",
-        "dialog_bg": "@card_bg", "dialog_accent_text": "@accent_text",
-        "icon_color": "#D9A5A8", "nav_icon": "@icon_color",
-        "state_queued": "#A08588", "state_downloading": "#6BA9DE", "state_verifying": "#E2A94C",
-        "state_seeding": "#74BE8D", "state_error": "#F27777",
-    },
-    "golden_wind": {
-        "page_bg": "#16100A", "nav_bg": "#110B07", "card_bg": "#201810",
-        "primary_text": "#F5EAD2", "body_text": "#D2C2A0", "muted": "#AE9C77", "faint_text": "#85764F",
-        "accent": "#C99A3E", "accent_text": "#E4C072", "on_accent": "#1B1209",
-        "input_bg": "mix(@card_bg,@page_bg,.45)", "input_border_focus": "@accent_text",
-        "nav_selected_bg": "mix(@card_bg,@accent,.2)", "nav_selected_text": "@accent_text",
-        "nav_selected_icon": "@accent_text", "detail_subtitle": "@accent_text",
-        "dialog_bg": "@card_bg", "dialog_accent_text": "@accent_text",
-        "icon_color": "#D2B07A", "nav_icon": "@icon_color",
-        "state_queued": "#A3936F", "state_downloading": "#6FB4D2", "state_verifying": "#E58F52",
-        "state_seeding": "#8DC47B", "state_error": "#E86F66",
-    },
-}
+_BUILTIN_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "gui", "stuff", "themes")
+
+
+def _read_builtins() -> dict:
+    found = {}
+    with os.scandir(_BUILTIN_DIR) as entries:
+        for entry in entries:
+            if not entry.is_dir():
+                continue
+            try:
+                with open(os.path.join(entry.path, "theme.json"), "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                found[data["id"]] = (entry.path, data)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                logging.getLogger(__name__).warning("built-in theme '%s' skipped: %s", entry.name, exc)
+    return found
+
+
+_BUILTINS = _read_builtins()
 
 
 _BACKDROPS = ("none", "acrylic", "blur")
@@ -934,9 +793,6 @@ _TITLEBAR_DEFAULTS: dict = {
 
         "text_glow": {},
     },
-
-
-
 
 
     "chrome": "linked",
@@ -1042,18 +898,9 @@ def _parse_backdrop(data: dict) -> Optional[str]:
     return None
 
 
-_BASE = {True: _SRC["dark"], False: _SRC["light"]}
-_DARK = resolve_palette(_SRC["dark"])
-_LIGHT = resolve_palette(_SRC["light"])
-_BUILTIN_META = (
-    ("amoled", "AMOLED", True, False), ("gruvbox_dark", "Ember", True, True),
-    ("bloodstone", "Bloodstone", True, True), ("golden_wind", "Golden Wind", True, True),
-    ("dracula", "Nightshade", True, True), ("cyberpunk", "Cyberpunk", True, True),
-    ("rose_pine", "Rosewood", True, True), ("solarized_dark", "Tidepool", True, True),
-    ("everforest", "Slate", True, True), ("nord", "Dune", True, True),
-    ("vgui", "VGUI", True, True), ("tokyo_night", "Linen", False, True),
-    ("catppuccin_rose", "Sorbet", False, True),
-)
+_BASE = {True: _BUILTINS["dark"][1]["palette"], False: _BUILTINS["light"][1]["palette"]}
+_DARK = resolve_palette(_BASE[True])
+_LIGHT = resolve_palette(_BASE[False])
 _log = logging.getLogger(__name__)
 _POPOUT_SFX_HOOK: list = [None]
 
@@ -1102,6 +949,7 @@ class ThemePreset:
     background_shader_image_path: Optional[str] = None
     background_shader_fps: float = 0.0
     background_shader_aa: int = 0
+    background_shader_scale: float = 1.0
     icons: Optional[dict] = None
     backdrop: Optional[str] = None
     titlebar: Optional[TitleBarSpec] = None
@@ -1124,13 +972,6 @@ class ThemePreset:
         src = dict(self.src)
         src.pop("on_accent", None)
         return replace(self, palette=resolve_palette({**src, **_accent_src(accent)}))
-
-
-BUILTIN_PRESETS: dict = {
-    pid: ThemePreset(pid, label, resolve_palette(_SRC[pid]), dark, locked_accent=locked, src=_SRC[pid])
-    for pid, label, dark, locked in _BUILTIN_META
-}
-
 
 
 @functools.lru_cache(maxsize=1)
@@ -1173,8 +1014,6 @@ def _user_accent_color() -> Optional[str]:
         return c if _parse_rgba(c) else None
     except Exception:
         return None
-
-
 
 
 _SFX_KEYS = ("hover", "click", "navigate", "ambiance", "popout_info", "popout_success",
@@ -1228,7 +1067,7 @@ def _parse_icon_spec(theme_dir, spec) -> Optional[dict]:
 def _parse_background(theme_dir, bg) -> dict:
     out = dict(background_type="image", background_path=None, background_blur=12, background_darken=45,
                background_scope="client", background_shader_path=None, background_shader_image_path=None,
-               background_shader_fps=0.0, background_shader_aa=0)
+               background_shader_fps=0.0, background_shader_aa=0, background_shader_scale=1.0)
     if not isinstance(bg, dict):
         return out
     scope = str(bg.get("scope") or "client").strip().lower()
@@ -1246,12 +1085,38 @@ def _parse_background(theme_dir, bg) -> dict:
             out.update(background_type="shader", background_shader_path=path,
                        background_shader_image_path=_resolve_asset(theme_dir, bg.get("image")),
                        background_shader_fps=_float(bg.get("fps"), 0.0, 240.0, 0.0),
-                       background_shader_aa=aa if aa in (0, 2, 4, 8) else 0)
+                       background_shader_aa=aa if aa in (0, 2, 4, 8) else 0,
+                       background_shader_scale=_float(bg.get("scale"), 0.25, 1.0, 1.0))
         return out
     if path:
         out.update(background_path=path, background_blur=_int(bg.get("blur"), 0, 100, 12),
                    background_darken=_int(bg.get("darken"), 0, 100, 45))
     return out
+
+
+def _builtin_preset(folder: str, data: dict) -> ThemePreset:
+    qss = os.path.join(folder, "theme.qss")
+    custom_qss = ""
+    if os.path.isfile(qss):
+        with open(qss, "r", encoding="utf-8") as f:
+            custom_qss = f.read()
+    dark = bool(data.get("base_dark", True))
+    src = data.get("palette", {})
+    if "accent" in data:
+        src = {**_BASE[dark], **src, **_accent_src(data["accent"])}
+        src.pop("on_accent", None)
+    return ThemePreset(
+        data["id"], data.get("label", data["id"]), resolve_palette(src), dark,
+        locked_accent=data.get("locked_accent", True), src=src, custom_qss=custom_qss,
+        **_parse_background(folder, data.get("background")),
+    )
+
+
+BUILTIN_PRESETS: dict = {
+    data["id"]: _builtin_preset(folder, data)
+    for folder, data in sorted((v for v in _BUILTINS.values() if not v[1].get("mode")),
+                               key=lambda v: v[1].get("order", 1000))
+}
 
 
 class PresetRegistry:
@@ -1818,7 +1683,6 @@ class IconOverrideStore:
         _write_json(self._path(), self._data)
 
 
-
 class _LRU(OrderedDict):
     def __init__(self, limit: int):
         super().__init__()
@@ -1863,6 +1727,20 @@ class _ScaleToFillIconEngine(QIconEngine):
 
 _pix_cache = _LRU(128)
 _tinted = _LRU(256)
+_fluent_qicons = _LRU(512)
+
+
+def fluent_qicon(icon, color) -> QIcon:
+    ink = QColor(color).name()
+    try:
+        key = (icon, ink, isDarkTheme())
+        hit = _fluent_qicons.fetch(key)
+    except TypeError:
+        return icon.icon(color=QColor(color))
+    if hit is None:
+        hit = icon.icon(color=ink)
+        _fluent_qicons.put(key, hit)
+    return QIcon(hit)
 
 
 def _autocropped_pixmap(path: str) -> QPixmap:
@@ -2048,6 +1926,11 @@ class _RefreshBus(QObject):
 
     def add(self, widget, callback) -> None:
         key = id(widget)
+        if len(self._subs) % 64 == 63:
+            for k, e in list(self._subs.items()):
+                w = e[0]()
+                if w is None or not shiboken6.isValid(w):
+                    del self._subs[k]
         entry = self._subs.get(key)
         if entry is None:
             def _gone(ref, k=key):
@@ -2108,6 +1991,58 @@ class _RefreshBus(QObject):
 _LOADED_FONT_FAMILIES: dict = {}
 
 
+def _flat_surfaces(pal: dict) -> dict:
+    for key in list(pal):
+        if key.endswith(("_border", "_border_hover", "_border_focus")):
+            pal[key] = "rgba(0, 0, 0, 0)"
+    for key in ("page_bg", "card_bg", "card_hover"):
+        base = to_color(pal[key])
+        stops = ", ".join(
+            f"stop:{at} rgba({c.red()}, {c.green()}, {c.blue()}, {base.alpha()})"
+            for at, c in ((0, base.lighter(107)), (0.42, base), (1, base.darker(106))))
+        pal[key + "_gradient"] = f"qlineargradient(x1:0, y1:0, x2:0, y2:1, {stops})"
+    h, s, l, _ = to_color(pal["dialog_bg"]).getHslF()
+    h = max(h, 0.0)
+    up, down = (0.05, 0.13) if l > 0.5 else (0.11, 0.06)
+    top = QColor.fromHslF(h, min(s * 1.15, 1.0), min(l + up, 1.0)).name()
+    bottom = QColor.fromHslF(h, s, max(l - down, 0.0)).name()
+    _set_dialog_gradient(pal, top, bottom)
+    return pal
+
+
+def _set_dialog_gradient(pal: dict, top: str, bottom: str) -> None:
+    pal["dialog_top"], pal["dialog_bottom"] = top, bottom
+    pal["dialog_bg_gradient"] = f"qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {top}, stop:1 {bottom})"
+
+
+def dialog_gradient(rect) -> QLinearGradient:
+    pal = palette()
+    gradient = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
+    gradient.setColorAt(0.0, to_color(pal["dialog_top"]))
+    gradient.setColorAt(1.0, to_color(pal["dialog_bottom"]))
+    return gradient
+
+
+def _xmb_dialog(pal: dict) -> None:
+    accent = to_color(pal["accent"]).getRgbF()[:3]
+
+    def blend(base, amount) -> str:
+        return QColor.fromRgbF(*(b + (a - b) * amount for b, a in zip(base, accent))).name()
+
+    top = blend((0.28, 0.16, 0.44), 0.55)
+    bottom = blend((0.16, 0.13, 0.35), 0.35)
+    pal["dialog_bg"] = blend((0.22, 0.145, 0.395), 0.45)
+    _set_dialog_gradient(pal, top, bottom)
+    for key, amount in (("card_bg", 0.3), ("card_hover", 0.45)):
+        alpha = to_color(pal[key]).alpha()
+        color = QColor(blend((0.13, 0.09, 0.25), amount))
+        pal[key] = f"rgba({color.red()}, {color.green()}, {color.blue()}, {alpha})"
+        stops = ", ".join(
+            f"stop:{at} rgba({c.red()}, {c.green()}, {c.blue()}, {alpha})"
+            for at, c in ((0, color.lighter(118)), (1, color.darker(112))))
+        pal[key + "_gradient"] = f"qlineargradient(x1:0, y1:0, x2:0, y2:1, {stops})"
+
+
 class ThemeManager:
     def __init__(self) -> None:
         self.presets = PresetRegistry()
@@ -2155,7 +2090,12 @@ class ThemeManager:
             self._memo.clear()
         self._memo[key] = pal
         pal = dict(pal)
+        if meta is not None and (meta.background_shader_path or meta.background_path):
+            _brighten_for_backdrop(pal)
         self.overrides.apply_font_overrides(pal)
+        pal = _flat_surfaces(pal)
+        if key[0] == "XMB":
+            _xmb_dialog(pal)
         return pal
 
     def _rebuild(self) -> dict:
@@ -2235,6 +2175,7 @@ class ThemeManager:
         t.append(time.perf_counter())
         if os.environ.get('PIRACHEST_PROFILE_THEME'):
             names = ('palette', 'qfluent_restyle', 'widget_rules', 'themeChanged_slots')
+            _log.warning('theme apply: subs=%d qss_widgets=%d', len(self.bus._subs), len(styleSheetManager.widgets))
             _log.warning('theme apply: %s', ', '.join(f'{n} {(b - a) * 1000:.0f}ms' for n, a, b in zip(names, t, t[1:])))
 
     def all_presets(self) -> dict: return self.presets.all()
@@ -2480,7 +2421,6 @@ class ThemeManager:
 manager = ThemeManager()
 
 
-
 all_presets = manager.all_presets
 all_preset_ids = manager.preset_ids
 preset_meta = manager.preset
@@ -2555,6 +2495,11 @@ def theme_shader_aa(preset_id) -> int:
     return m.background_shader_aa if m else 0
 
 
+def theme_shader_scale(preset_id) -> float:
+    m = _meta_if(preset_id, "shader")
+    return m.background_shader_scale if m else 1.0
+
+
 def theme_sfx_path(preset_id, key):
     m = manager.preset(preset_id)
     return (m.sfx_paths or {}).get(key) if m else None
@@ -2593,18 +2538,7 @@ def _transparent_window_enabled() -> bool:
     return theme_transparent_window(manager.active_preset_id())
 
 
-
 _TOKEN = re.compile(r"@([a-z_]+)|\$([a-z_]+)")
-
-
-
-
-
-
-
-
-
-
 
 
 _QSS_ROLE_BY_TOKEN = {
@@ -2662,6 +2596,9 @@ _QPALETTE_ROLE_BY_NAME = {
 }
 
 
+_QSS_ALPHA = re.compile(r"(rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*)(\d*\.\d+)\s*\)")
+
+
 def _render(tpl: str, pal: dict, layout: dict) -> str:
     def sub(m: re.Match) -> str:
         if not m.group(1):
@@ -2670,7 +2607,7 @@ def _render(tpl: str, pal: dict, layout: dict) -> str:
         if role:
             return f"palette({role})"
         return str(pal.get(m.group(1), m.group(0)))
-    return _TOKEN.sub(sub, tpl)
+    return _QSS_ALPHA.sub(lambda m: f"{m.group(1)}{round(min(1.0, float(m.group(2))) * 255)})", _TOKEN.sub(sub, tpl))
 
 
 def _palette_color(pal: dict, token: str) -> Optional[QColor]:
@@ -2781,7 +2718,7 @@ SegmentedItem[isSelected=false], SegmentedToolItem[isSelected=false] { color: @m
 QDialog QPushButton:default, QMessageBox QPushButton:default,
 QDialogButtonBox QPushButton:default {
     background-color: @accent; color: @on_accent;
-    border: 1px solid @accent; }
+    border: none; }
 QDialog QPushButton:default:hover, QMessageBox QPushButton:default:hover,
 QDialogButtonBox QPushButton:default:hover {
     background-color: mix(@accent,@primary_text,.12); border-color: mix(@accent,@primary_text,.12); }
@@ -2879,14 +2816,14 @@ _QSS_COLOR_DECL = re.compile(r"(?<![-\w])color\s*:\s*[^;{}]+;")
 _SCROLL_TPL = """
 QScrollBar:vertical { background: transparent; width: 11px; margin: 2px 2px 2px 0; }
 QScrollBar::handle:vertical {
-    background: @scrollbar_handle; border-radius: 3px; min-height: 32px; margin: 0 3px;
+    background: @scrollbar_handle; border-radius: 2px; min-height: 40px; margin: 0 3px;
 }
 QScrollBar::handle:vertical:hover, QScrollBar::handle:vertical:pressed {
     background: @scrollbar_handle_hover;
 }
 QScrollBar:horizontal { background: transparent; height: 11px; margin: 0 2px 2px 2px; }
 QScrollBar::handle:horizontal {
-    background: @scrollbar_handle; border-radius: 3px; min-width: 32px; margin: 3px 0;
+    background: @scrollbar_handle; border-radius: 2px; min-width: 40px; margin: 3px 0;
 }
 QScrollBar::handle:horizontal:hover, QScrollBar::handle:horizontal:pressed {
     background: @scrollbar_handle_hover;
@@ -2931,16 +2868,12 @@ def _tooltip_qss() -> str:
             f'QLabel {{ background-color: transparent; font: 12px "{family}"; color: {p["body_text"]}; border: none; }}')
 
 
-_CARD_TPL = """
-%C% { background-color: @card_bg; border: none; border-radius: %R%px; }
-%C%:hover { background-color: @card_hover; border: none; }
-"""
 _SETTINGS_TPL = """
-%page% { background-color: @page_bg; border: none; }
+%page% { background-color: @page_bg_gradient; border: none; }
 %group% { color: @primary_text; font-weight: 600; font-size: 16px;
           padding-top: $group_title_pad_top; padding-bottom: $group_title_pad_bottom; }
-%card% { background-color: @card_bg; border: none; border-radius: $card_radius; padding: $card_padding; }
-%card_hover% { background-color: @card_hover; border: none; }
+%card% { background-color: @card_bg_gradient; border: none; border-radius: $card_radius; padding: $card_padding; }
+%card_hover% { background-color: @card_hover_gradient; border: none; }
 %title% { color: @primary_text; font-weight: 600; }
 %content%, %caption% { color: @muted; }
 %input% { background-color: @input_bg; border: $input_border_width solid @input_border;
@@ -2954,7 +2887,7 @@ _SETTINGS_TPL = """
 %body% { color: @muted; }
 """
 _DIALOG_TPL = """
-%root% { background-color: @dialog_bg; border: 1px solid @dialog_border;
+%root% { background-color: @dialog_bg_gradient; border: 1px solid @dialog_border;
          border-radius: $dialog_radius; color: @dialog_body_text; }
 %label% { color: @dialog_body_text; background: transparent; }
 %titles% { color: @dialog_title_text; background: transparent; }
@@ -2965,8 +2898,8 @@ _DIALOG_TPL = """
 %primary% { color: @on_accent; }
 %inputs% { background-color: @input_bg; border: $input_border_width solid @input_border;
            border-radius: $input_radius; color: @primary_text; padding: $input_padding; }
-%cardw% { background-color: @card_bg; border: none; border-radius: $card_radius; }
-%bar% { background-color: @dialog_bg; border: none;
+%cardw% { background-color: @card_bg_gradient; border: none; border-radius: $card_radius; }
+%bar% { background-color: transparent; border: none;
         border-bottom-left-radius: $dialog_radius; border-bottom-right-radius: $dialog_radius; }
 #pirachestDialogBody { border-radius: $dialog_radius; }
 """
@@ -3044,11 +2977,17 @@ def _install_integration() -> None:
             _log.exception("qfluentwidgets integration step %s failed", step.__name__)
 
 
+def surface_qss() -> str:
+    p = palette()
+    return ("SettingCard, SwitchSettingCard, ExpandSettingCard, CardWidget, SimpleCardWidget, HeaderCardWidget "
+            f"{{ background-color: {p['card_bg_gradient']}; border: none; border-radius: 10px; }}")
+
+
 def global_app_qss() -> str:
     _install_integration()
     return "\n".join(s for s in (base_text_qss(), qfluent_text_tint_qss(),
                                  scroll_area_qss(), popup_qss(), dialog_qss(),
-                                 custom_theme_qss()) if s)
+                                 surface_qss(), custom_theme_qss()) if s)
 
 
 def _qhex(c: QColor) -> str:
@@ -3259,6 +3198,19 @@ def _patch_icon_ink() -> None:
     from qfluentwidgets.components.widgets import button as _button, icon_widget as _iw
     if getattr(_button, "_pirachest_ink", False):
         return
+    _write_svg = _icon.writeSvg
+    _svg_cache: dict = {}
+
+    def _cached_svg(iconPath, indexes=None, **attributes):
+        key = (iconPath, tuple(indexes) if indexes else None, tuple(sorted(attributes.items())))
+        out = _svg_cache.get(key)
+        if out is None:
+            if len(_svg_cache) > 1024:
+                _svg_cache.clear()
+            out = _svg_cache[key] = _write_svg(iconPath, indexes, **attributes)
+        return out
+
+    _icon.writeSvg = _cached_svg
 
     def _ink() -> str:
         return to_color(resolve_icon_color(), "#ffffff").name()
@@ -3366,20 +3318,25 @@ def _patch_message_box_theming() -> None:
             if not shiboken6.isValid(self) or not shiboken6.isValid(self.widget):
                 _disconnect()
                 return
+            if not self.isVisible():
+                self._pira_restyle_pending = True
+                return
+            self._pira_restyle_pending = False
             c = palette()
             self.widget.setStyleSheet(
-                f"{base_qss}\n#pirachestDialogBody {{ background-color: {c['dialog_bg']}; "
+                f"{base_qss}\n#pirachestDialogBody {{ background-color: {c['dialog_bg_gradient']}; "
                 f"border-radius: {_layout()['dialog_radius']}; }}"
             )
             if button_bar is not None and shiboken6.isValid(button_bar):
                 button_bar.setObjectName("pirachestButtonBar")
                 button_bar.setStyleSheet(
-                    f"#pirachestButtonBar {{ background-color: {c['dialog_bg']}; border: none; "
+                    f"#pirachestButtonBar {{ background-color: transparent; border: none; "
                     f"border-bottom-left-radius: {_layout()['dialog_radius']}; "
                     f"border-bottom-right-radius: {_layout()['dialog_radius']}; }}"
                 )
             _apply_rounded_mask(self.widget)
 
+        self._pira_restyle = _restyle
         _restyle()
         qconfig.themeChanged.connect(_restyle)
         self.destroyed.connect(_disconnect)
@@ -3390,6 +3347,14 @@ def _patch_message_box_theming() -> None:
         if widget is not None:
             _apply_rounded_mask(widget)
 
+    original_show = MessageBoxBase.showEvent
+
+    def _themed_show(self, event) -> None:
+        if getattr(self, "_pira_restyle_pending", False):
+            self._pira_restyle()
+        original_show(self, event)
+
+    MessageBoxBase.showEvent = _themed_show
     MessageBoxBase.__init__ = _themed_init
     MessageBoxBase.resizeEvent = _themed_resize
     MessageBoxBase._pirachest_themed = True
@@ -3495,7 +3460,7 @@ def apply_label_theme(label, role: str = "muted") -> None:
 
 def themed_icon(slot_id: Optional[str], default_icon=None, size: int = 20, color: Optional[str] = None) -> QIcon:
     spec = manager.resolve_icon_spec(slot_id) if slot_id else None
-    tint_color = color if color is not None else resolve_icon_color()
+    tint_color = to_color(color if color is not None else resolve_icon_color(), "#ffffff").name()
     if default_icon is None and slot_id:
         _n = icon_slot_default_name(slot_id)
         default_icon = _fluent_icon_by_name(_n) if _n else None
@@ -3511,7 +3476,7 @@ def themed_icon(slot_id: Optional[str], default_icon=None, size: int = 20, color
 
     if hasattr(default_icon, "icon"):
         with suppress(Exception):
-            return default_icon.icon(color=QColor(tint_color))
+            return fluent_qicon(default_icon, tint_color)
     return tinted_icon(default_icon, tint_color, size)
 
 
@@ -4415,7 +4380,7 @@ class ChromeChip(QWidget):
                 return source
         if hasattr(source, "icon"):
             with suppress(Exception):
-                return source.icon(color=color)
+                return fluent_qicon(source, color)
         return source if isinstance(source, QIcon) else QIcon(source)
 
     def _glyph(self, color: QColor):
@@ -4724,7 +4689,6 @@ class WindowChrome(QObject):
             nav.displayModeChanged.connect(window.titleBar.raise_)
         window.installEventFilter(self)
         _register_nav_chrome(self)
-
 
 
     def spec(self) -> TitleBarSpec:
@@ -5104,7 +5068,6 @@ class WindowChrome(QObject):
             self._active = True
 
 
-
         self._ensure_resolved(spec_changed)
 
         with suppress(Exception):
@@ -5127,7 +5090,6 @@ class WindowChrome(QObject):
                     if structural:
                         self._backdrop.refresh(int(window.winId()))
                     self._backdrop_last = key
-
 
 
         relayout = spec is not self._laid_spec
@@ -5258,7 +5220,6 @@ class WindowChrome(QObject):
                 obj._chrome_extra = extra
                 if obj.styleSheet() != base_ss + extra:
                     obj.setStyleSheet(base_ss + extra)
-
 
 
         stacked = getattr(self._window, "stackedWidget", None)
@@ -5463,8 +5424,6 @@ class WindowChrome(QObject):
             return True
 
 
-
-
         pix = QPixmap(w, h)
         if getattr(self, "_transparent", False):
             pix.fill(Qt.GlobalColor.transparent)
@@ -5476,6 +5435,13 @@ class WindowChrome(QObject):
         p = QPainter(pix)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(0, 0, w, h)
+        if not getattr(self, "_transparent", False):
+            base = to_color(palette().get("page_bg", "#202020"))
+            shade = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+            shade.setColorAt(0.0, base.lighter(107))
+            shade.setColorAt(0.42, base)
+            shade.setColorAt(1.0, base.darker(106))
+            p.fillRect(rect, shade)
         radius = 0.0 if maximized else self._radius
         client = QRectF(self.client_rect())
         try:
@@ -5526,7 +5492,6 @@ class WindowChrome(QObject):
         return True
 
 
-
 _TM_MARK = "/*tm*/"
 _tm_seq = itertools.count()
 _tm_touched: "weakref.WeakSet" = weakref.WeakSet()
@@ -5564,7 +5529,7 @@ def _spec_icon(spec, size: int = 20) -> QIcon:
     if spec.get("type") == "image":
         return image_icon(spec["value"], size, bool(spec.get("crop", True)))
     f = _fluent_icon_by_name(spec.get("value", ""))
-    return f.icon(color=QColor(manager.palette()["icon_color"])) if f is not None else QIcon()
+    return fluent_qicon(f, manager.palette()["icon_color"]) if f is not None else QIcon()
 
 
 class ScrollingTextDelegate(QStyledItemDelegate):
@@ -5766,14 +5731,6 @@ def apply_widget_rules() -> None:
                         w.setIcon(_spec_icon(ic["spec"]))
 
 
-
-_PROPS = (("Text color", "color", "color"), ("Background", "background-color", "color"),
-          ("Border color", "border-color", "color"), ("Border width", "border-width", "px"),
-          ("Corner radius", "border-radius", "px"), ("Font family", "font-family", "font"),
-          ("Font size", "font-size", "px"), ("Font weight", "font-weight", "text"),
-          ("Font style", "font-style", "text"), ("Padding", "padding", "px"), ("Margin", "margin", "px"),
-          ("Min width", "min-width", "px"), ("Min height", "min-height", "px"),
-          ("Max width", "max-width", "px"), ("Max height", "max-height", "px"))
 _STATES = ("", ":hover", ":pressed", ":checked", ":focus", ":disabled", ":selected")
 
 
@@ -5846,7 +5803,7 @@ class _IconPicker(QDialog):
             if q and q not in name.lower():
                 continue
             try:
-                icon = getattr(FluentIcon, name).icon(color=col)
+                icon = fluent_qicon(getattr(FluentIcon, name), col)
             except Exception:
                 continue
             nice = name.replace("_", " ").title()
@@ -5984,19 +5941,8 @@ _TABS = (("element", "Element"), ("colours", "Colours"), ("icons", "Icons"), ("b
          ("titlebar", "Title bar"), ("fonts", "Fonts"), ("sounds", "Sounds"), ("code", "Code"))
 
 
-
-
 _EXAMPLE_SHADER = """#version 440
 
-// Background shaders paint straight into the window. Available uniforms:
-//   time, deltaTime        seconds since load / since last frame
-//   resolution             window size in pixels
-//   mousePosition          cursor position in pixels
-//   mouseVelocity          2d cursor movement
-//   clickPosition, clickTime
-//   windowPosition, windowVelocity, windowMovement, movementSpeed
-//   scrollPosition         page scroll, accentColor  the theme/picker accent (rgba)
-//   pageIndex, tiltAngle, tiltVelocity
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 
@@ -6025,14 +5971,11 @@ void main() {
     vec2 uv = qt_TexCoord0;
     vec2 pixel = uv * resolution;
 
-    // Soft diagonal wash from near-black to the theme accent.
     vec3 base = mix(vec3(0.02, 0.02, 0.03), accentColor.rgb * 0.55, uv.y);
 
-    // Slowly drifting ripple bands.
     float bands = sin((uv.x * 6.0 + uv.y * 2.0) - time * 0.6) * 0.5 + 0.5;
     vec3 color = base + bands * accentColor.rgb * 0.08;
 
-    // Cursor glow.
     float glow = exp(-distance(pixel, mousePosition) / max(resolution.y, 1.0) * 5.0);
     color += glow * accentColor.rgb * 0.12;
 

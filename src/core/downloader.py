@@ -41,7 +41,7 @@ def get_libtorrent():
         return importlib.import_module("libtorrent")
     except ImportError as exc:
         raise ImportError(
-            "python-libtorrent is not installed. Install it with 'pip install libtorrent==2.1.1'."
+            "python-libtorrent is not installed. Install it with 'pip install -U libtorrent'."
         ) from exc
 
 
@@ -50,8 +50,8 @@ try:
 except ImportError:
     lt = None
 else:
-    if tuple(map(int, lt.__version__.split(".")[:3])) < (2, 1, 2):
-        logger.info("libtorrent %s: 2.1.2 fixes lost file-priority updates and a disk I/O race; upgrade once a wheel is published", lt.__version__)
+    if tuple(map(int, lt.__version__.split(".")[:3])) < (2, 1, 3):
+        logger.warning("libtorrent %s is outdated: 2.1.3 fixes pread disk I/O races and stalls, run 'pip install -U libtorrent'", lt.__version__)
 
 _QUEUE_FILE = os.path.join(paths.config_dir, "pirachest_downloads.json")
 _DHT_FILE = os.path.join(paths.config_dir, "bt_dht_state.dat")
@@ -63,13 +63,13 @@ _DHT_NODES = "router.bittorrent.com:6881,dht.transmissionbt.com:6881,router.utor
 
 _TUNED_SESSION_SETTINGS = {
     "connection_speed": 100,
-    "peer_connect_timeout": 6,
+    "peer_connect_timeout": 15,
     "min_reconnect_time": 10,
-    "handshake_timeout": 8,
-    "peer_timeout": 75,
+    "handshake_timeout": 10,
+    "peer_timeout": 120,
     "request_timeout": 45,
     "piece_timeout": 15,
-    "max_failcount": 2,
+    "max_failcount": 3,
     "connect_seed_every_n_download": 5,
     "allowed_fast_set_size": 32,
 }
@@ -91,6 +91,14 @@ _STALL_RETRY = 75
 _MAGIC = b"GHD2"
 _HIST = 3600
 _VALID: Optional[frozenset] = None
+
+
+def _clamp_port(value: Any, low: int = 1024) -> int:
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return 0 if port <= 0 else min(max(port, low), 65535)
 
 
 def _tag(source: str) -> str:
@@ -153,7 +161,7 @@ def _peer_flags(f: int) -> str:
 
 def _peer_fingerprint() -> str:
     return f"-PC{uuid.uuid4().hex[:4].upper()}-"
-_SETTING_KEYS = frozenset({"seed_after", "max_down_kbps", "max_up_kbps", "max_peers", "ratio_limit", "seed_time_limit_min"})
+_SETTING_KEYS = frozenset({"seed_after", "max_down_kbps", "max_up_kbps", "max_peers", "ratio_limit", "seed_time_limit_min", "torrent_port"})
 _TORRENT_HREF = re.compile(r'href="([^"]+\.torrent)"')
 _NAME_HDR = re.compile(r"filename\*=(?:UTF-8'')?([^;]+)|filename=\"?([^\";]+)\"?", re.I)
 _BAD_NAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
@@ -209,7 +217,7 @@ class DLState(str, Enum):
 
 _RUNNING = (DLState.downloading, DLState.verifying)
 _LIVE = (DLState.queued, *_RUNNING)
-_TRANSIENT = ("speed_down_kbps", "speed_up_kbps", "eta", "peers", "seeds", "seed_seconds", "ratio")
+_TRANSIENT = ("speed_down_kbps", "speed_up_kbps", "eta", "peers", "seeds", "seed_seconds", "ratio", "note")
 
 
 @dataclass
@@ -923,6 +931,7 @@ class DownloadItem:
     max_peers: int = libtorrent_defaults.max_connections_per_torrent
     ratio_limit: float = 0.0
     seed_time_limit_min: int = 0
+    torrent_port: int = 0
     state: DLState = DLState.queued
     error: str = ""
     download_path: str = ""
@@ -937,6 +946,7 @@ class DownloadItem:
     seeds: int = 0
     seed_seconds: int = 0
     ratio: float = 0.0
+    note: str = ""
 
     def to_persist_dict(self) -> dict[str, Any]:
         data = {k: v for k, v in asdict(self).items() if k not in _TRANSIENT}
@@ -952,6 +962,7 @@ class DownloadItem:
         self.speed_down_kbps = self.speed_up_kbps = 0.0
         self.eta = -1
         self.peers = self.seeds = 0
+        self.note = ""
 
 
 _PERSISTED = frozenset(DownloadItem.__dataclass_fields__) - frozenset(_TRANSIENT)
@@ -1237,6 +1248,11 @@ class DownloadManager(QObject):
         self.global_down_kbps = int(getattr(settings, "speed_limit", 0))
         self.global_up_kbps = int(getattr(settings, "upload_speed_limit", 0))
         self._ses = None
+        self._extra: dict[int, Any] = {}
+        self._retiring: list[Any] = []
+        self._owner: dict[Any, Any] = {}
+        self._rebind: set[str] = set()
+        self._port = self._want = _clamp_port(getattr(settings, "torrent_port", 6881), 1)
         self._closed = False
         self._lock = threading.Lock()
         self._items: dict[str, DownloadItem] = {}
@@ -1259,7 +1275,6 @@ class DownloadManager(QObject):
         self._stats = {"dht_nodes": 0, "incoming": False}
         self._hist: dict[str, deque] = {}
         self._pieces_cache: dict[str, tuple[float, Any]] = {}
-        self._cap, self._best, self._peak = 0, 0.0, 0.0
         self._tick, self._was_working = 0, False
         self._bind_ok = True
         self._limiter = RateLimiter(self.global_down_kbps * 1024)
@@ -1272,6 +1287,8 @@ class DownloadManager(QObject):
         self._http.failed.connect(self._fail)
         self._wake.connect(self._drain, Qt.ConnectionType.QueuedConnection)
         self._external_op.connect(self._run_external_op, Qt.ConnectionType.QueuedConnection)
+        self._port_timer = QTimer(self, singleShot=True, interval=800)
+        self._port_timer.timeout.connect(self._apply_port)
         self._save_timer = QTimer(self, singleShot=True, interval=500)
         self._save_timer.timeout.connect(self._write_state)
         self._state_lock = threading.Lock()
@@ -1291,34 +1308,104 @@ class DownloadManager(QObject):
         self._try_start_next()
 
 
-    def _bt(self):
+    def _all(self) -> list[Any]:
+        return [s for s in (self._ses, *self._extra.values()) if s is not None]
+
+    def _each(self):
+        if self._ses is not None:
+            yield self._ses, self._port
+        yield from ((s, p) for p, s in self._extra.items())
+
+    def _make(self, port: int, primary: bool):
+        if lt is None:
+            raise RuntimeError("python-libtorrent is not installed. Install it with 'pip install libtorrent'.")
+        if msg := NET.leak_guard():
+            raise RuntimeError(msg)
+        params = lt.session_params()
+        if primary:
+            with suppress(Exception), open(_DHT_FILE, "rb") as fh:
+                params = lt.read_session_params(fh.read(), lt.save_state_flags_t.save_dht_state)
+        params.settings = _known({**self._perf_pack(), **self._net_pack(port=port)})
+        ses = lt.session(params)
+        ses.set_alert_notify(self._wake.emit)
+        self._apply_ipv6_block(ses)
+        return ses
+
+    def _bt(self, port: int = 0):
         with self._lock:
             if self._ses is None:
-                if lt is None:
-                    raise RuntimeError("python-libtorrent is not installed. Install it with 'pip install libtorrent'.")
-                if msg := NET.leak_guard():
-                    raise RuntimeError(msg)
-                try:
-                    with open(_DHT_FILE, "rb") as fh:
-                        params = lt.read_session_params(fh.read(), lt.save_state_flags_t.save_dht_state)
-                except Exception:
-                    params = lt.session_params()
-                params.settings = _known({**self._perf_pack(), **self._net_pack()})
-                self._ses = lt.session(params)
-                self._ses.set_alert_notify(self._wake.emit)
-                self._apply_ipv6_block()
-        return self._ses
+                self._ses = self._make(self._port, True)
+            if port and port != self._port:
+                if (ses := self._extra.get(port)) is None:
+                    ses = self._extra[port] = self._make(port, False)
+                return ses
+            return self._ses
 
-    def _apply_ipv6_block(self) -> None:
-        if lt is None or self._ses is None:
+    def _session_for(self, item: DownloadItem):
+        port = item.torrent_port
+        return self._extra.get(port) if port and port != self._port else self._ses
+
+    def _apply_ipv6_block(self, only=None) -> None:
+        if lt is None:
             return
         try:
             block = lt.ip_filter()
             if NET.block_ipv6:
                 block.add_rule("::", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", 1)
-            self._ses.set_ip_filter(block)
         except Exception:
             logger.warning("Could not apply the IPv6 block filter", exc_info=True)
+            return
+        for ses in [only] if only is not None else self._all():
+            with suppress(Exception):
+                ses.set_ip_filter(block)
+
+    def _prune_sessions(self) -> None:
+        used = {id(s) for s in self._owner.values()}
+        for port in [p for p, s in self._extra.items() if id(s) not in used]:
+            del self._extra[port]
+        self._retiring = [s for s in self._retiring if id(s) in used]
+
+    def set_global_port(self, port: int) -> None:
+        self._want = _clamp_port(port, 1)
+        self._port_timer.start()
+
+    def _apply_port(self) -> None:
+        port = self._want
+        if self._closed or port == self._port:
+            return
+        self._port = port
+        retired = self._extra.pop(port, None) if port else None
+        if retired is not None:
+            self._retiring.append(retired)
+        for iid, handle in list(self._handles.items()):
+            item = self._items.get(iid)
+            if item is not None and self._owner.get(handle, self._ses) is not self._session_for(item):
+                self._rebind_item(item)
+
+        def push() -> None:
+            if self._ses is None or self._closed:
+                return
+            pack = self._net_pack(session_start=False, port=port)
+            self._ses.apply_settings(_known({k: pack[k] for k in ("listen_interfaces", "outgoing_interfaces")}))
+
+        if retired is None:
+            push()
+        else:
+            QTimer.singleShot(3500, push)
+
+    def _rebind_item(self, item: DownloadItem) -> None:
+        handle = self._handles.pop(item.id, None)
+        if handle is None:
+            return
+        self._sync_fast_timer()
+        self._sel.pop(item.id, None)
+        self._rebind.add(item.id)
+        self._closing.add(item.id)
+        with suppress(Exception):
+            handle.save_resume_data(lt.save_resume_flags_t.flush_disk_cache | lt.save_resume_flags_t.save_info_dict)
+        item.state = DLState.paused if item.state == DLState.paused else DLState.queued
+        item.clear_live()
+        QTimer.singleShot(3000, lambda iid=item.id: self._release(iid, handle) if iid in self._closing else None)
 
     def _perf_pack(self) -> dict[str, Any]:
         cat = lt.alert.category_t
@@ -1354,8 +1441,9 @@ class DownloadManager(QObject):
             "alert_mask": int(cat.error_notification | cat.status_notification | cat.storage_notification | cat.stats_notification),
         }
 
-    def _net_pack(self, *, session_start: bool = True) -> dict[str, Any]:
-        quiet, forced, port = NET.anonymous or bool(NET.leak_guard()), NET.require_encryption, int(getattr(settings, "torrent_port", 6881))
+    def _net_pack(self, *, session_start: bool = True, port: Optional[int] = None) -> dict[str, Any]:
+        quiet, forced = NET.anonymous or bool(NET.leak_guard()), NET.require_encryption
+        port = self._port if port is None else port
         host = NET.bind_ip()
         host = f"[{host}]" if ":" in host else host
         enc = int(lt.enc_policy.forced if forced else lt.enc_policy.enabled)
@@ -1395,9 +1483,9 @@ class DownloadManager(QObject):
                 setattr(NET, key, type(getattr(NET, key))(value))
         settings.net = asdict(NET)
         save_settings(settings)
-        if self._ses is not None:
-            self._ses.apply_settings(_known(self._net_pack(session_start=False)))
-            self._apply_ipv6_block()
+        for ses, port in self._each():
+            ses.apply_settings(_known(self._net_pack(session_start=False, port=port)))
+        self._apply_ipv6_block()
         if NET.leak_guard():
             self.pause_all()
         with suppress(Exception):
@@ -1407,7 +1495,7 @@ class DownloadManager(QObject):
     def _drain(self) -> None:
         if self._closed or self._ses is None:
             return
-        for alert in self._ses.pop_alerts():
+        for alert in [a for s in self._all() for a in s.pop_alerts()]:
             if isinstance(alert, lt.session_stats_alert):
                 v = alert.values
                 self._stats = {"dht_nodes": v.get("dht.dht_nodes", 0), "incoming": bool(v.get("net.has_incoming_connections", 0))}
@@ -1437,7 +1525,7 @@ class DownloadManager(QObject):
 
     def _drop(self, handle, files: bool = False) -> None:
         try:
-            self._ses.remove_torrent(handle, lt.session.delete_files if files else 0)
+            (self._owner.pop(handle, None) or self._ses).remove_torrent(handle, lt.session.delete_files if files else 0)
         except Exception:
             pass
 
@@ -1445,6 +1533,9 @@ class DownloadManager(QObject):
         self._closing.discard(iid)
         self._ids.pop(handle, None)
         self._drop(handle)
+        if iid in self._rebind:
+            self._rebind.discard(iid)
+            self._try_start_next()
 
     def _resume_path(self, iid: str) -> str:
         return os.path.join(_RESUME_DIR, iid + ".fastresume")
@@ -1495,7 +1586,7 @@ class DownloadManager(QObject):
 
     def add(self, torrent_file: str, file_id: int, game_name: str, console: str, source: str = "Minerva",
             file_ids: Optional[list[int]] = None, category: Optional[str] = None, *, backend: str = "",
-            debrid_provider: str = "", info_hash: str = "", save_dir: str = "") -> str:
+            debrid_provider: str = "", info_hash: str = "", save_dir: str = "", port: int = 0) -> str:
         source = source or "Minerva"
         resolved_category = category or ("repacks" if _is_remote_source(torrent_file) else "minerva")
         ids = sorted({int(f) for f in file_ids or ()})
@@ -1508,7 +1599,7 @@ class DownloadManager(QObject):
             torrent_file=torrent_file, file_id=int(file_id or 1), file_ids=ids,
             game_name=game_name or "Unknown", console=console or "", source=source, category=resolved_category,
             backend=chosen, debrid_provider=debrid_provider or (getattr(settings, "debrid_provider", "") if chosen == "debrid" else ""),
-            info_hash=info_hash, save_dir=os.path.abspath(save_dir) if save_dir else "",
+            info_hash=info_hash, save_dir=os.path.abspath(save_dir) if save_dir else "", torrent_port=_clamp_port(port),
         )
 
     def add_http(self, url: str, title: str = "", file_name: str = "", source: str = "Direct", category: str = "direct", checksum: str = "") -> str:
@@ -1574,13 +1665,13 @@ class DownloadManager(QObject):
         item = self._items.get(item_id)
         return item if item is not None and item.backend == "external" else None
 
-    def update_external(self, item_id: str, *, downloaded_bytes: Optional[int] = None, total_bytes: Optional[int] = None, progress: Optional[float] = None, speed_down_kbps: Optional[float] = None) -> None:
+    def update_external(self, item_id: str, *, downloaded_bytes: Optional[int] = None, total_bytes: Optional[int] = None, progress: Optional[float] = None, speed_down_kbps: Optional[float] = None, note: Optional[str] = None) -> None:
         self._dispatch_external(lambda: self._update_external(
             item_id, downloaded_bytes=downloaded_bytes, total_bytes=total_bytes,
-            progress=progress, speed_down_kbps=speed_down_kbps))
+            progress=progress, speed_down_kbps=speed_down_kbps, note=note))
 
-    def _update_external(self, item_id: str, *, downloaded_bytes: Optional[int], total_bytes: Optional[int], progress: Optional[float], speed_down_kbps: Optional[float]) -> None:
-        if (item := self._ext(item_id)) is None:
+    def _update_external(self, item_id: str, *, downloaded_bytes: Optional[int], total_bytes: Optional[int], progress: Optional[float], speed_down_kbps: Optional[float], note: Optional[str]) -> None:
+        if (item := self._ext(item_id)) is None or item.state != DLState.downloading:
             return
         if downloaded_bytes is not None:
             item.downloaded_bytes = downloaded_bytes
@@ -1592,6 +1683,11 @@ class DownloadManager(QObject):
             item.progress = min(100.0, item.downloaded_bytes / item.total_bytes * 100)
         if speed_down_kbps is not None:
             item.speed_down_kbps = speed_down_kbps
+            left, rate = item.total_bytes - item.downloaded_bytes, speed_down_kbps * 1024
+            item.eta = int(left / rate) if rate > 0 and left > 0 else -1
+        if note is not None and note != item.note:
+            item.note = note
+            self._last_emit.pop(item_id, None)
         self._emit_throttled(item_id)
 
     def complete_external(self, item_id: str, download_path: str = "") -> None:
@@ -1634,6 +1730,7 @@ class DownloadManager(QObject):
         return {
             "dht_nodes": self._stats["dht_nodes"], "has_incoming_connections": self._stats["incoming"],
             "listen_port": self._ses.listen_port() if self._ses is not None else 0,
+            "extra_listen_ports": {p: s.listen_port() for p, s in self._extra.items()},
             "dht_enabled": NET.dht and not NET.anonymous,
         }
 
@@ -1654,7 +1751,7 @@ class DownloadManager(QObject):
         running = sum(i.backend != "external" and i.state in _RUNNING and not seed(i) for i in self._items.values())
         queued = sorted((i for i in self.items_in_order() if i.state == DLState.queued and i.backend != "external"), key=lambda i: i.category != "repacks")
         for item in queued:
-            if item.state != DLState.queued:
+            if item.state != DLState.queued or item.id in self._rebind:
                 continue
             resumed = seed(item)
             if resumed or running < limit + (item.category == "repacks"):
@@ -1703,6 +1800,7 @@ class DownloadManager(QObject):
             handle.resume()
             item.state = DLState.seeding if handle.status().is_finished else DLState.downloading
         elif item.backend == "torrent" or item.state == DLState.paused:
+            item.seed_after = item.seed_after or item.state == DLState.completed
             item.state = DLState.queued
         else:
             return
@@ -1749,6 +1847,8 @@ class DownloadManager(QObject):
         item = self._items.get(item_id)
         if item is None:
             return
+        if item.category == "youtube" and item.game_name.startswith("Required components") and item.state not in _RUNNING:
+            return
         callback = self._external.pop(item_id, (None, None))[0]
         if callback is not None and item.state in _RUNNING:
             callback()
@@ -1780,19 +1880,25 @@ class DownloadManager(QObject):
         item = self._items.get(item_id)
         if item is None:
             return
+        if values.get("torrent_port") is not None:
+            values["torrent_port"] = port = _clamp_port(values["torrent_port"])
+            if port != item.torrent_port:
+                item.torrent_port = port
+                self._rebind_item(item)
         for key, value in values.items():
             if key in _SETTING_KEYS and value is not None:
                 setattr(item, key, value)
         if (handle := self._handles.get(item_id)) is not None:
             self._apply_limits(handle, item)
+        elif item.state == DLState.completed and item.backend == "torrent" and item.seed_after and not self._seed_done(item):
+            return self.resume(item_id)
         self._changed(item_id)
 
     def set_global_limits(self, down_kbps: int, up_kbps: int) -> None:
         self.global_down_kbps, self.global_up_kbps = int(down_kbps), int(up_kbps)
         self._limiter.set_rate(self.global_down_kbps * 1024)
-        self._cap = 0
-        if self._ses is not None:
-            self._ses.apply_settings({"download_rate_limit": self.global_down_kbps * 1024, "upload_rate_limit": self.global_up_kbps * 1024})
+        for ses in self._all():
+            ses.apply_settings({"download_rate_limit": self.global_down_kbps * 1024, "upload_rate_limit": self.global_up_kbps * 1024})
 
     def _changed(self, item_id: str) -> None:
         if item_id in self._items:
@@ -1915,7 +2021,7 @@ class DownloadManager(QObject):
         if item is None or item.state != DLState.downloading or iid in self._handles:
             return
         try:
-            ses = self._bt()
+            ses = self._bt(item.torrent_port)
             atp, resumed = self._params(item, source)
             sel = self._select(item, atp.ti) if atp.ti is not None else []
             if atp.ti is not None:
@@ -1928,6 +2034,7 @@ class DownloadManager(QObject):
             if (probe := self._probes.pop(item.torrent_file, None)) is not None:
                 self._drop(probe)
             handle = ses.add_torrent(atp)
+            self._owner[handle] = ses
             if self._ids.get(handle, iid) != iid:
                 raise RuntimeError("This torrent is already in the download queue")
         except Exception as exc:
@@ -2029,17 +2136,13 @@ class DownloadManager(QObject):
             pass
 
     def _enforce_bind(self) -> None:
-        ses = self._ses
-        if ses is None:
-            return
         alive = NET.bind_alive()
-        if alive == self._bind_ok:
+        if self._ses is None or alive == self._bind_ok:
             return
         self._bind_ok = alive
-        try:
-            ses.resume() if alive else ses.pause()
-        except Exception:
-            pass
+        for ses in self._all():
+            with suppress(Exception):
+                ses.resume() if alive else ses.pause()
         if not alive:
             logger.warning("Bound interface %s is down - torrent traffic blocked", NET.bind.strip())
 
@@ -2059,11 +2162,8 @@ class DownloadManager(QObject):
                 self._was_working = False
                 self.all_downloads_finished.emit()
             return
-        if self._ses is not None and self._tick % 5 == 0:
-            if self._handles or self._probes:
-                self._ses.post_session_stats()
-            live = [i for i in self._items.values() if i.state in (*_RUNNING, DLState.seeding)]
-            self._adapt(sum(i.speed_down_kbps for i in live) * 1024, sum(i.speed_up_kbps for i in live) * 1024)
+        if self._ses is not None and self._tick % 5 == 0 and (self._handles or self._probes):
+            self._ses.post_session_stats()
         if self._tick % 60 == 0:
             for handle in self._handles.values():
                 self._request_resume(handle)
@@ -2073,6 +2173,7 @@ class DownloadManager(QObject):
             self._guard_disk()
         if self._tick % 30 == 0:
             self._prune_missing()
+            self._prune_sessions()
         if self._tick % 30 == 0:
             self._save_state()
         self.stats_changed.emit()
@@ -2094,21 +2195,6 @@ class DownloadManager(QObject):
                 self._fast.start()
         elif self._fast.isActive():
             self._fast.stop()
-
-    def _adapt(self, down: float, up: float) -> None:
-        if self.global_up_kbps or down < 32 * 1024:
-            self._best = self._peak = 0.0
-            return self._set_cap(0)
-        self._best, self._peak = max(down, self._best * 0.98), max(up, self._peak * 0.98)
-        if down < 0.6 * self._best and up > 0.8 * (self._cap or self._peak):
-            self._set_cap(max(up * 0.8, self._peak * 0.5, 32 * 1024))
-        elif self._cap and up > 0.9 * self._cap:
-            self._set_cap(self._cap * 1.15)
-
-    def _set_cap(self, cap: float) -> None:
-        if int(cap) != self._cap:
-            self._cap = int(cap)
-            self._ses.apply_settings({"upload_rate_limit": self._cap})
 
     def _poll_one(self, iid: str, handle, s=None) -> None:
         item = self._items.get(iid)
@@ -2852,23 +2938,28 @@ class DownloadManager(QObject):
         for job in self._jobs.values():
             job.cancel()
         self._pool.waitForDone(3000)
-        if (ses := self._ses) is not None:
-            ses.set_alert_notify(lambda: None)
-            ses.pause()
+        if sessions := self._all():
+            for ses in sessions:
+                ses.set_alert_notify(lambda: None)
+                ses.pause()
             pending = len(self._handles)
             for handle in self._handles.values():
                 self._request_resume(handle)
             end = time.monotonic() + 5
             while pending and time.monotonic() < end:
-                ses.wait_for_alert(200)
-                for alert in ses.pop_alerts():
-                    if isinstance(alert, lt.save_resume_data_alert) and (iid := self._ids.get(alert.handle)):
-                        self._write_resume(iid, alert.params)
-                        pending -= 1
-                    elif isinstance(alert, lt.save_resume_data_failed_alert):
-                        pending -= 1
+                for ses in sessions:
+                    ses.wait_for_alert(200 // len(sessions))
+                    for alert in ses.pop_alerts():
+                        if isinstance(alert, lt.save_resume_data_alert) and (iid := self._ids.get(alert.handle)):
+                            self._write_resume(iid, alert.params)
+                            pending -= 1
+                        elif isinstance(alert, lt.save_resume_data_failed_alert):
+                            pending -= 1
             self._save_dht()
             self._ses = None
+            self._extra.clear()
+            self._retiring.clear()
+            self._owner.clear()
         self._write_state(force=True, sync=True)
 
 

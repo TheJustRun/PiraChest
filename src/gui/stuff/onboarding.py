@@ -8,11 +8,11 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from PySide6.QtCore import (
-    Property, QEasingCurve, QEvent, QObject, QPointF, QPropertyAnimation, QRect, QRectF, QRunnable, QSize, Qt,
+    Property, QEasingCurve, QEvent, QObject, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QRunnable, QSize, Qt,
     QThreadPool, QTimer, QVariantAnimation, Signal,
 )
 from PySide6.QtGui import (
-    QBrush, QColor, QFont, QFontMetrics, QIcon, QImage, QImageReader, QLinearGradient, QPainter, QPainterPath,
+    QBrush, QColor, QFont, QFontMetrics, QIcon, QImage, QImageReader, QPainter, QPainterPath,
     QPen, QPixmap,
 )
 from PySide6.QtWidgets import (
@@ -26,12 +26,14 @@ from src.core.config import (
     free_space_bytes, get_launch_at_startup, save_settings, set_launch_at_startup, settings,
 )
 from src.core.theme import (
+    dialog_gradient,
     activate_theme, all_preset_ids, animations_enabled, palette, preset_label, preset_meta,
     register_theme_refresh, resolve_font_families, themed_icon, to_color,
 )
 from src.core.translations import current_language, register_locale_refresh, set_language, tr, tr_for
 
 from ..settings_page import apply_theme_font_families, get_sound_manager
+from .shader_preview import STILL_TIME, ShaderPreviews
 
 
 LANGUAGES = (
@@ -71,6 +73,24 @@ def _mix(a: QColor, b: QColor, t: float) -> QColor:
         round(a.blue() + (b.blue() - a.blue()) * t),
         round(a.alpha() + (b.alpha() - a.alpha()) * t),
     )
+
+
+def _opaque(color) -> QColor:
+    c = QColor(to_color(color))
+    c.setAlpha(255)
+    return c
+
+
+def _dialog_fill() -> QColor:
+    pal = palette()
+    base = _opaque(pal.get('dialog_bg', pal.get('page_bg', '#1b1b1b')))
+    return base
+
+
+def _card_fill(hover: float = 0.0, selected: float = 0.0) -> QColor:
+    pal = palette()
+    amount = 0.07 + 0.05 * hover + 0.1 * selected
+    return _mix(_dialog_fill(), _opaque(pal.get('primary_text', '#eaeaea')), amount)
 
 
 def _css(color) -> str:
@@ -359,8 +379,6 @@ class _Button(_Tweens, QAbstractButton):
         accent = to_color(pal.get('accent', '#0078d4'))
         on_accent = to_color(pal.get('on_accent', '#ffffff'))
         primary = to_color(pal.get('primary_text', '#eaeaea'))
-        border = to_color(pal.get('card_border', '#444444'))
-        surface = to_color(pal.get('card_bg', '#1b1b1b'))
         radius = max(7, self.height() / 2.2)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         p = QPainter(self)
@@ -376,24 +394,18 @@ class _Button(_Tweens, QAbstractButton):
             text_color = on_accent
         elif self._kind == 'ghost':
             if hover > 0:
-                tint = QColor(accent)
+                tint = QColor(primary)
                 tint.setAlphaF(0.08 * hover)
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(tint)
                 p.drawRoundedRect(rect, radius, radius)
-            text_color = to_color(pal.get('accent_text', pal.get('accent', '#0078d4')))
+            text_color = primary
         else:
-            fill = _mix(surface, to_color(pal.get('card_hover', '#242424')), 0.8 * hover)
-            p.setPen(QPen(border, 1))
+            fill = _card_fill(0.8 * hover)
+            p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(fill)
             p.drawRoundedRect(rect, radius, radius)
             text_color = primary
-        if self.hasFocus():
-            ring = QColor(accent)
-            ring.setAlpha(170)
-            p.setPen(QPen(ring, 1.4, Qt.PenStyle.DashLine))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRoundedRect(rect.adjusted(2.5, 2.5, -2.5, -2.5), radius - 2, radius - 2)
         p.setPen(text_color)
         p.setFont(self.font())
         p.drawText(self.rect(), int(Qt.AlignmentFlag.AlignCenter), self.text())
@@ -485,7 +497,6 @@ class _ToggleCard(_Tweens, QAbstractButton):
         accent = to_color(pal.get('accent', '#0078d4'))
         on_accent = to_color(pal.get('on_accent', '#111111'))
         bg = to_color(pal.get('card_bg', '#1b1b1b'))
-        border = to_color(pal.get('card_border', '#444444'))
         position = self._position
         hover = 1.0 if self.isDown() else self._vals['hover']
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
@@ -494,24 +505,12 @@ class _ToggleCard(_Tweens, QAbstractButton):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(_mix(bg, to_color(pal.get('card_hover', '#242424')), 0.7 * hover))
+        p.setBrush(_card_fill(hover, position))
         p.drawRoundedRect(rect, radius, radius)
-        if position > 0:
-            tint = QColor(accent)
-            tint.setAlphaF(0.08 * position)
-            p.setBrush(tint)
-            p.drawRoundedRect(rect, radius, radius)
-        pen_color = _mix(border, accent, 0.55 * max(hover, position))
-        p.setPen(QPen(pen_color, 1.0 + 0.4 * position))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(rect, radius, radius)
-        if self.hasFocus():
-            p.setPen(QPen(accent, 1, Qt.PenStyle.DashLine))
-            p.drawRoundedRect(rect.adjusted(3, 3, -3, -3), radius - 2, radius - 2)
 
         pad = m.card_pad
         icon_rect = QRectF(pad, (self.height() - m.icon_px) / 2, m.icon_px, m.icon_px)
-        _paint_icon_tile(p, self._icon, icon_rect, accent, 0.09 + 0.09 * position)
+        _paint_icon_tile(p, self._icon, icon_rect, to_color(pal.get('primary_text', '#eaeaea')), 0.08 + 0.06 * position)
 
         text_x = pad + m.icon_px + m.gap
         text_w = self._text_width(self.width())
@@ -648,9 +647,6 @@ class _VolumeCard(_Tweens, QWidget):
     def paintEvent(self, _event) -> None:
         m = self._metrics
         pal = palette()
-        accent = to_color(pal.get('accent', '#0078d4'))
-        bg = to_color(pal.get('card_bg', '#1b1b1b'))
-        border = to_color(pal.get('card_border', '#444444'))
         muted = to_color(pal.get('muted', '#9a9a9a'))
         active = self.value() > 0
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
@@ -659,10 +655,7 @@ class _VolumeCard(_Tweens, QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(_mix(bg, to_color(pal.get('card_hover', '#242424')), 0.7 * self._vals['hover']))
-        p.drawRoundedRect(rect, radius, radius)
-        p.setPen(QPen(border, 1))
-        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setBrush(_card_fill(self._vals['hover']))
         p.drawRoundedRect(rect, radius, radius)
 
         pad = m.card_pad
@@ -670,7 +663,7 @@ class _VolumeCard(_Tweens, QWidget):
         title_h, desc_h = self._text_heights(self.width())
         text_h = title_h + (4 + desc_h if desc_h else 0)
         icon_rect = QRectF(pad, pad + (top_h - m.icon_px) / 2, m.icon_px, m.icon_px)
-        _paint_icon_tile(p, self._icon, icon_rect, accent, 0.09 + (0.09 if active else 0.0))
+        _paint_icon_tile(p, self._icon, icon_rect, to_color(pal.get('primary_text', '#eaeaea')), 0.14 if active else 0.08)
 
         text_x = pad + m.icon_px + m.gap
         text_w = self._text_width(self.width())
@@ -689,13 +682,13 @@ class _VolumeCard(_Tweens, QWidget):
         pill_h = QFontMetrics(value_font).height() + 6
         line_h = QFontMetrics(title_font).height()
         pill = QRectF(self.width() - pad - pill_w, text_y + (line_h - pill_h) / 2, pill_w, pill_h)
-        fill = QColor(accent if active else muted)
+        fill = QColor(muted)
         fill.setAlphaF(0.16 if active else 0.12)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(fill)
         p.drawRoundedRect(pill, pill_h / 2, pill_h / 2)
         p.setFont(value_font)
-        p.setPen(accent if active else muted)
+        p.setPen(to_color(pal.get('primary_text', '#eaeaea')) if active else muted)
         p.drawText(pill, int(Qt.AlignmentFlag.AlignCenter), self._value_text())
 
 
@@ -737,8 +730,6 @@ class _ChoiceCard(_Tweens, QAbstractButton):
         pal = palette()
         accent = to_color(pal.get('accent', '#0078d4'))
         on_accent = to_color(pal.get('on_accent', '#111111'))
-        bg = to_color(pal.get('card_bg', '#1b1b1b'))
-        border = to_color(pal.get('card_border', '#444444'))
         sel = self._vals['sel']
         hover = self._vals['hover']
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
@@ -746,19 +737,8 @@ class _ChoiceCard(_Tweens, QAbstractButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(_mix(bg, to_color(pal.get('card_hover', '#242424')), 0.7 * self._vals['hover']))
+        p.setBrush(_card_fill(hover, sel))
         p.drawRoundedRect(rect, radius, radius)
-        if sel > 0:
-            tint = QColor(accent)
-            tint.setAlphaF(0.10 * sel)
-            p.setBrush(tint)
-            p.drawRoundedRect(rect, radius, radius)
-        p.setPen(QPen(_mix(border, accent, max(0.85 * sel, 0.35 * hover)), 1.0 + 0.8 * sel))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(rect, radius, radius)
-        if self.hasFocus():
-            p.setPen(QPen(accent, 1, Qt.PenStyle.DashLine))
-            p.drawRoundedRect(rect.adjusted(3, 3, -3, -3), radius - 2, radius - 2)
 
         pad = max(14, self._metrics.card_pad + 2)
         check_d = 18.0
@@ -771,7 +751,7 @@ class _ChoiceCard(_Tweens, QAbstractButton):
         center = QPointF(self.width() - pad - check_d / 2, self.height() / 2)
         if sel < 1:
             p.setOpacity(1.0 - sel)
-            p.setPen(QPen(_mix(border, to_color(pal.get('primary_text', '#eaeaea')), 0.25), 1))
+            p.setPen(QPen(to_color(pal.get('muted', '#9a9a9a')), 1.4))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawEllipse(center, check_d / 2 - 0.5, check_d / 2 - 0.5)
         if sel > 0:
@@ -800,7 +780,12 @@ class _ThemeCard(_Tweens, QAbstractButton):
         self._kind = kind
         self._metrics = metrics
         self._init_tweens(hover=0.0, sel=0.0)
-        self._requested = not media or kind == 'video'
+        self._requested = not media or kind in ('video', 'shader')
+        self._live_frame: QPixmap | None = None
+        self._live_time = STILL_TIME
+        self._live_timer: QTimer | None = None
+        if kind == 'shader':
+            ShaderPreviews.get().ready.connect(self._on_thumb)
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
@@ -842,8 +827,43 @@ class _ThemeCard(_Tweens, QAbstractButton):
         return QSize(0, self.heightForWidth(self._metrics.theme_min_col))
 
     def _on_thumb(self, path: str) -> None:
-        if path == self._media:
+        if path == (self.option_id if self._kind == 'shader' else self._media):
             self.update()
+
+    def enterEvent(self, event) -> None:
+        super().enterEvent(event)
+        if self._kind != 'shader' or not animations_enabled():
+            return
+        if self._live_timer is None:
+            self._live_timer = QTimer(self)
+            self._live_timer.setInterval(33)
+            self._live_timer.timeout.connect(self._advance_live)
+        self._live_time = STILL_TIME
+        self._live_timer.start()
+
+    def leaveEvent(self, event) -> None:
+        super().leaveEvent(event)
+        self._stop_live()
+
+    def hideEvent(self, event) -> None:
+        self._stop_live()
+        super().hideEvent(event)
+
+    def _stop_live(self) -> None:
+        if self._live_timer is not None:
+            self._live_timer.stop()
+        if self._live_frame is not None:
+            self._live_frame = None
+            self.update()
+
+    def _advance_live(self) -> None:
+        if not self.window().isActiveWindow():
+            return
+        self._live_time += self._live_timer.interval() / 1000.0
+        self._live_frame = ShaderPreviews.get().frame(self.option_id, self._live_time)
+        if self._live_frame is None:
+            self._live_timer.stop()
+        self.update()
 
     def _paint_mock(self, p: QPainter, rect: QRectF) -> None:
         p.fillRect(rect, self._bg)
@@ -893,8 +913,6 @@ class _ThemeCard(_Tweens, QAbstractButton):
         pal = palette()
         accent = to_color(pal.get('accent', '#0078d4'))
         on_accent = to_color(pal.get('on_accent', '#111111'))
-        bg = to_color(pal.get('card_bg', '#1b1b1b'))
-        border = to_color(pal.get('card_border', '#444444'))
         sel = self._vals['sel']
         hover = self._vals['hover']
         pad = m.theme_pad
@@ -904,19 +922,8 @@ class _ThemeCard(_Tweens, QAbstractButton):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(_mix(bg, to_color(pal.get('card_hover', '#242424')), 0.7 * self._vals['hover']))
+        p.setBrush(_card_fill(hover, sel))
         p.drawRoundedRect(rect, radius, radius)
-        if sel > 0:
-            tint = QColor(accent)
-            tint.setAlphaF(0.09 * sel)
-            p.setBrush(tint)
-            p.drawRoundedRect(rect, radius, radius)
-        p.setPen(QPen(_mix(border, accent, max(0.88 * sel, 0.35 * hover)), 1.0 + 0.9 * sel))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(rect, radius, radius)
-        if self.hasFocus():
-            p.setPen(QPen(accent, 1, Qt.PenStyle.DashLine))
-            p.drawRoundedRect(rect.adjusted(3, 3, -3, -3), radius - 2, radius - 2)
 
         label_h = self._label_height(self.width())
         preview = QRectF(pad, pad, max(1, self.width() - pad * 2),
@@ -925,9 +932,13 @@ class _ThemeCard(_Tweens, QAbstractButton):
         clip.addRoundedRect(preview, 7, 7)
         p.save()
         p.setClipPath(clip)
-        pixmap = _THUMBS.get(self._media)
+        if self._kind == 'shader':
+            pixmap = self._live_frame or ShaderPreviews.get().still(self.option_id)
+        else:
+            pixmap = _THUMBS.get(self._media)
         if pixmap is not None and not pixmap.isNull():
             scale = max(preview.width() / pixmap.width(), preview.height() / pixmap.height())
+            scale *= 1.0 + 0.06 * hover
             w, h = preview.width() / scale, preview.height() / scale
             p.drawPixmap(preview, pixmap,
                          QRectF((pixmap.width() - w) / 2, (pixmap.height() - h) / 2, w, h))
@@ -936,14 +947,11 @@ class _ThemeCard(_Tweens, QAbstractButton):
             if self._kind == 'video':
                 self._paint_play(p, preview)
         p.restore()
-        p.setPen(QPen(QColor(255, 255, 255, 30), 1))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(preview, 7, 7)
         self._paint_badge(p, preview)
 
         label_font = self._label_font()
         p.setFont(label_font)
-        p.setPen(_mix(to_color(pal.get('primary_text', '#eaeaea')), accent, sel))
+        p.setPen(to_color(pal.get('primary_text', '#eaeaea')))
         flags = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap)
         p.drawText(QRectF(pad, preview.bottom() + 5, max(1, self.width() - pad * 2), label_h),
                    flags, self._label)
@@ -1124,9 +1132,9 @@ class _PathRow(QWidget):
         pal = palette()
         self.edit.setStyleSheet(
             'QLineEdit {'
-            f'background: {_css(pal.get("input_bg", "#1b1b1b"))};'
+            f'background: {_css(_card_fill())};'
             f'color: {_css(pal.get("primary_text", "#eaeaea"))};'
-            f'border: 1px solid {_css(pal.get("input_border", "#444444"))};'
+            'border: none;'
             'border-radius: 8px; padding: 0 10px;'
             '}'
         )
@@ -1252,14 +1260,12 @@ class _FolderList(QWidget):
             return
         pal = palette()
         accent = to_color(pal.get('accent', '#0078d4'))
-        bg = to_color(pal.get('card_bg', '#1b1b1b'))
-        border = to_color(pal.get('card_border', '#444444'))
         text = to_color(pal.get('body_text', pal.get('primary_text', '#eaeaea')))
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        p.setPen(QPen(border, 1))
-        p.setBrush(bg)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_card_fill())
         p.drawRoundedRect(rect, 10, 10)
         cols = self._columns(self.width())
         rows = max(1, math.ceil(len(self._folders) / cols))
@@ -1430,7 +1436,7 @@ class _Greeting(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
         for i, width in enumerate(widths):
             active = i == self._index
-            p.setBrush(accent if active else _mix(muted, accent, 0.15))
+            p.setBrush(accent if active else muted)
             p.drawRoundedRect(QRectF(x, dot_y - 2, width, 4), 2, 2)
             x += width + gap
 
@@ -1477,7 +1483,7 @@ class _Progress(QWidget):
     def paintEvent(self, _event) -> None:
         pal = palette()
         accent = to_color(pal.get('accent', '#0078d4'))
-        track = to_color(pal.get('surface_border', pal.get('card_border', '#444444')))
+        track = _card_fill(1.0)
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         gap = 5
@@ -1617,22 +1623,12 @@ class _Surface(QFrame):
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
     def paintEvent(self, _event) -> None:
-        pal = palette()
-        bg = to_color(pal.get('dialog_bg', pal.get('card_bg', '#1b1b1b')))
-        border = to_color(pal.get('dialog_border', pal.get('card_border', '#444444')))
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         path = QPainterPath()
         path.addRoundedRect(rect, self._radius, self._radius)
-        gradient = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-        gradient.setColorAt(0.0, bg.lighter(107))
-        gradient.setColorAt(0.42, bg)
-        gradient.setColorAt(1.0, bg.darker(106))
-        p.fillPath(path, QBrush(gradient))
-        p.setPen(QPen(border, 1))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawPath(path)
+        p.fillPath(path, QBrush(dialog_gradient(rect)))
 
 
 class _OverlayDialog(QDialog):
@@ -1711,26 +1707,10 @@ class _OverlayDialog(QDialog):
         owner = self._owner
         if self._EMBEDDED:
             return owner.rect() if owner.width() > 80 and owner.height() > 80 else QRect(0, 0, 900, 600)
-        rect = QRect()
         if owner is not None and owner.width() > 80 and owner.height() > 80:
-            rect = owner.frameGeometry() if owner.isVisible() else owner.geometry()
-        screen = None
-        if owner is not None:
-            with suppress(Exception):
-                screen = owner.screen()
-        if screen is None and not rect.isNull():
-            screen = QApplication.screenAt(rect.center())
-        if screen is None:
-            screen = QApplication.primaryScreen()
-        if screen is not None:
-            available = screen.availableGeometry()
-            if rect.width() > 80 and rect.height() > 80:
-                rect = rect.intersected(available)
-            else:
-                rect = available
-        if rect.width() <= 80 or rect.height() <= 80:
-            rect = QRect(0, 0, 900, 600)
-        return rect
+            return QRect(owner.mapToGlobal(QPoint(0, 0)), owner.size())
+        screen = QApplication.primaryScreen()
+        return screen.availableGeometry() if screen is not None else QRect(0, 0, 900, 600)
 
     def _apply_bounds(self) -> None:
         rect = self._owner_rect()
@@ -2060,8 +2040,6 @@ class OnboardingWizard(_OverlayDialog):
             self._theme_cards = {}
         elif index == 2:
             self._feature_cards = {}
-        elif index == 3:
-            self._downloads_page = None
         elif index == 4:
             self._pref_cards = {}
             self._volume_cards = {}
@@ -2128,13 +2106,6 @@ class OnboardingWizard(_OverlayDialog):
     def _back(self) -> None:
         if self._index > 0:
             self._go(self._index - 1, animate=True)
-
-    def _show(self, index: int, animate: bool = False) -> None:
-        self._go(index, animate)
-
-    def _retranslate(self) -> None:
-        self._apply_texts()
-        self._refit()
 
     def keyPressEvent(self, event) -> None:
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -2213,7 +2184,7 @@ class OnboardingWizard(_OverlayDialog):
 
     def _build_theme_page(self) -> QWidget:
         page = _Page(self._metrics)
-        self._theme_cards, self._theme_custom_header = _build_theme_sections(
+        self._theme_cards, _header = _build_theme_sections(
             page, self._metrics, self._state.theme, self._pick_theme)
         return page
 
@@ -2259,7 +2230,6 @@ class OnboardingWizard(_OverlayDialog):
 
     def _build_downloads_page(self) -> QWidget:
         page = _DownloadsPage(self._state, self._metrics)
-        self._downloads_page = page
         page.reset_requested.connect(self._reset_downloads)
         page.browse_requested.connect(self._browse_downloads)
         page.subfolders_changed.connect(self._set_subfolders)
@@ -2478,9 +2448,6 @@ class _PrefsPage(_Page):
             desc = t(f'onboarding.pref_{volume_id}_desc')
             card.set_texts(title, desc)
         self.updateGeometry()
-
-    def refresh_theme(self) -> None:
-        super().refresh_theme()
 
 
 def _feature_icon(slot: str):

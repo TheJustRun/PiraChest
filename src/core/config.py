@@ -12,7 +12,7 @@ import time
 from contextlib import suppress
 from dataclasses import dataclass, field, fields
 from datetime import datetime, timezone
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 from src.core import system as host
 logger = logging.getLogger(__name__)
 
@@ -363,6 +363,7 @@ class Settings:
     tv_stream_clear_on_exit: bool = False
     tv_external_enabled: bool = True
     tv_vyla_enabled: bool = True
+    tv_vyla_auto_update: bool = True
     tv_external_auto_setup: bool = True
     tv_external_timeout: int = 30
     tv_node_path: str = ''
@@ -370,6 +371,7 @@ class Settings:
     tv_skip_credits: bool = False
     tv_autonext: bool = False
     tv_pip_always_on_top: bool = True
+    tv_player: str = ''
     debrid_enabled: bool = False
     debrid_provider: str = 'realdebrid'
     debrid_auto_repacks: bool = True
@@ -659,9 +661,7 @@ def wipe_targets(categories) -> dict[str, list[str]]:
     result: dict[str, list[str]] = {c: [] for c in chosen}
     if 'settings' in chosen:
         result['settings'] += [p for p in _listdir(paths.config_dir) if _is_settings_name(os.path.basename(p))]
-        legacy = globals().get('_LEGACY_ROOT_SETTINGS_FILE')
-        if legacy:
-            result['settings'] += [legacy, legacy + '.corrupt']
+        result['settings'] += [_LEGACY_ROOT_SETTINGS_FILE, _LEGACY_ROOT_SETTINGS_FILE + '.corrupt']
     if 'themes' in chosen:
         result['themes'] += [p for p in _listdir(paths.config_dir) + _listdir(root)
                              if _is_theme_name(os.path.basename(p))]
@@ -823,6 +823,129 @@ def save_settings(s: Settings) -> None:
             logger.error('Failed to save settings: %s', exc)
             with suppress(OSError):
                 os.remove(tmp)
+
+
+_CONTINUE_LIMIT = 30
+_CONTINUE_COMPLETE_SLACK_MS = 5000
+
+
+class ContinueStore(QObject):
+    changed = Signal()
+
+    def __init__(self, path: str | None = None) -> None:
+        super().__init__()
+        self._path = path or os.path.join(paths.config_dir, 'pirachest_continue.json')
+        self._items: dict[str, dict] = {}
+        self._loaded = False
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(2000)
+        self._timer.timeout.connect(self._save)
+
+    def _load(self) -> None:
+        if self._loaded:
+            return
+        self._loaded = True
+        try:
+            with open(self._path, 'r', encoding='utf-8') as fh:
+                data = json.load(fh)
+        except FileNotFoundError:
+            return
+        except Exception:
+            logger.exception('Failed to read the continue list')
+            return
+        if not isinstance(data, list):
+            return
+        for entry in data:
+            if isinstance(entry, dict) and entry.get('id') and entry.get('kind'):
+                self._items[str(entry['id'])] = entry
+
+    def _save(self) -> None:
+        self._load()
+        self._timer.stop()
+        try:
+            os.makedirs(os.path.dirname(self._path), exist_ok=True)
+            tmp = self._path + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as fh:
+                json.dump(list(self._items.values()), fh, ensure_ascii=False, indent=1)
+            os.replace(tmp, self._path)
+        except Exception:
+            logger.exception('Failed to save the continue list')
+
+    def _save_soon(self) -> None:
+        self._timer.start()
+
+    def flush(self) -> None:
+        self._save()
+
+    def items(self, kinds=None) -> list[dict]:
+        self._load()
+        allowed = set(kinds) if kinds else None
+        rows = [dict(entry) for entry in self._items.values()
+                if (entry.get('position_ms') or 0) > 0
+                and (allowed is None or entry.get('kind') in allowed)]
+        rows.sort(key=lambda entry: entry.get('updated_at') or 0, reverse=True)
+        return rows
+
+    def position(self, item_id: str) -> int:
+        self._load()
+        entry = self._items.get(item_id) or {}
+        try:
+            return max(0, int(entry.get('position_ms') or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def record(self, kind: str, key, title: str, subtitle: str = '', poster: str = '',
+               position_ms: int = 0, duration_ms: int = 0, payload: dict | None = None) -> None:
+        if not kind or key is None or key == '':
+            return
+        item_id = f'{kind}:{key}'
+        try:
+            position = max(0, int(position_ms or 0))
+            duration = max(0, int(duration_ms or 0))
+        except (TypeError, ValueError):
+            return
+        if position <= 0:
+            return
+        if duration and position >= duration - _CONTINUE_COMPLETE_SLACK_MS:
+            self.remove(item_id)
+            return
+        entry = {
+            'id': item_id, 'kind': kind, 'key': str(key), 'title': title or '',
+            'subtitle': subtitle or '', 'poster': poster or '',
+            'position_ms': position, 'duration_ms': duration,
+            'payload': payload or {}, 'updated_at': time.time(),
+        }
+        self._load()
+        previous = self._items.get(item_id) or {}
+        if all(previous.get(field) == entry[field] for field in
+               ('title', 'subtitle', 'poster', 'position_ms', 'duration_ms')):
+            return
+        self._items[item_id] = entry
+        if len(self._items) > _CONTINUE_LIMIT:
+            keep = sorted(self._items.values(), key=lambda row: row.get('updated_at') or 0,
+                          reverse=True)[:_CONTINUE_LIMIT]
+            self._items = {row['id']: row for row in keep}
+        self._save_soon()
+        self.changed.emit()
+
+    def remove(self, item_id: str) -> bool:
+        self._load()
+        if self._items.pop(item_id, None) is None:
+            return False
+        self._save_soon()
+        self.changed.emit()
+        return True
+
+
+_continue_store: ContinueStore | None = None
+
+
+def continue_store() -> ContinueStore:
+    global _continue_store
+    if _continue_store is None:
+        _continue_store = ContinueStore()
+    return _continue_store
 
 
 _SETTINGS_BACKUP_FORMAT = 'pirachest-settings-backup'

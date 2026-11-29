@@ -1,21 +1,16 @@
-// PiraChest <-> Vyla SDK bridge.
-//
-// Long-lived line-delimited JSON process. The Python side owns discovery,
-// provisioning and caching; this process only loads the vendored SDK and
-// executes stream/subtitle requests with bounded concurrency.
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 
 let sdk = null;
 let sdkPromise = null;
-let sdkPath = process.env.VYLA_SDK_PATH || '';
+const sdkPath = process.env.VYLA_SDK_PATH || '';
 
 const send = (payload) => {
-  try { process.stdout.write(JSON.stringify(payload) + '\n'); } catch { /* parent gone */ }
+  try { process.stdout.write(JSON.stringify(payload) + '\n'); } catch {}
 };
 const log = (...args) => {
-  try { process.stderr.write('[vyla] ' + args.map(String).join(' ') + '\n'); } catch { /* ignore */ }
+  try { process.stderr.write('[vyla] ' + args.map(String).join(' ') + '\n'); } catch {}
 };
 
 function withTimeout(promise, ms, label) {
@@ -56,7 +51,6 @@ async function streams(params) {
   const concurrency = Math.max(1, Math.min(16, Number(params.concurrency) || 8));
   const sources = instance.getSources(true) || [];
   const urls = [];
-  const failures = [];
   let cursor = 0;
 
   async function worker() {
@@ -85,13 +79,13 @@ async function streams(params) {
           });
         }
       } catch (err) {
-        failures.push({ key: cfg.key, error: err && err.message ? err.message : String(err) });
+        log(cfg.key, 'failed:', err?.message ?? err);
       }
     }
   }
 
   await Promise.all(Array.from({ length: Math.min(concurrency, sources.length) }, worker));
-  return { urls, failures, total: sources.length, elapsedMs: 0 };
+  return { urls };
 }
 
 async function subtitles(params) {
@@ -108,12 +102,7 @@ async function subtitles(params) {
   return Array.isArray(result) ? result : [];
 }
 
-async function probe(params) {
-  const instance = await loadSdk();
-  return withTimeout(instance.probeAllSources(), Math.max(6000, Number(params.timeoutMs) || 20000), 'probe');
-}
-
-const handlers = { streams, subtitles, probe };
+const handlers = { streams, subtitles };
 
 async function main() {
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -130,15 +119,6 @@ async function main() {
     if (method === 'shutdown') {
       send({ id, ok: true, result: true });
       process.exit(0);
-    }
-    if (method === 'configure') {
-      if (params.sdkPath) {
-        sdkPath = params.sdkPath;
-        sdk = null;
-        sdkPromise = null;
-      }
-      send({ id, ok: true, result: true });
-      continue;
     }
     const handler = handlers[method];
     if (!handler) {

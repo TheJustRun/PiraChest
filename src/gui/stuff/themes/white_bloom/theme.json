@@ -1,0 +1,43 @@
+{
+  "id": "white_bloom",
+  "label": "Bloom",
+  "order": 100,
+  "base_dark": false,
+  "locked_accent": true,
+  "palette": {
+    "page_bg": "#F4E9ED",
+    "card_bg": "rgba(255,250,252, 0.93)",
+    "primary_text": "#2A1A22",
+    "muted": "#55414B",
+    "accent": "#B81E46",
+    "state_queued": "#55414B",
+    "state_downloading": "#0067B8",
+    "state_verifying": "#A84E08",
+    "state_seeding": "#0E7A3A",
+    "state_error": "#B3162B",
+    "card_hover": "rgba(255,238,244, 0.96)",
+    "card_border": "rgba(150, 60, 90, 0.18)",
+    "nav_bg": "rgba(255,246,249, 0.92)",
+    "section_card_bg": "rgba(255,250,252, 0.93)",
+    "input_bg": "rgba(255,238,244, 0.96)",
+    "input_border_focus": "@accent_text",
+    "nav_selected_bg": "mix(@card_bg,@accent,.22)",
+    "nav_selected_text": "@accent_text",
+    "nav_selected_icon": "@accent_text",
+    "dialog_bg": "#F4E9ED",
+    "dialog_accent_text": "@accent_text",
+    "detail_subtitle": "@accent_text",
+    "list_bg": "rgba(255,250,252, 0.93)",
+    "detail_box_bg": "rgba(255,250,252, 0.93)",
+    "btn_bg": "rgba(255,238,244, 0.96)",
+    "btn_hover": "rgba(255,238,244, 0.96)",
+    "surface_tint": "rgba(255,250,252, 0.93)",
+    "surface_tint_strong": "rgba(255,238,244, 0.96)"
+  },
+  "background": {
+    "type": "shader",
+    "file": "background.frag",
+    "fps": 60,
+    "scale": 0.75
+  }
+}

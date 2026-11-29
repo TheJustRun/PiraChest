@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 )
 from qfluentwidgets import (
     Pivot, FluentIcon, IconWidget, BodyLabel, CaptionLabel, SearchLineEdit, ComboBox, PrimaryPushButton,
-    PushButton, TransparentToolButton, StrongBodyLabel, TitleLabel, PillPushButton, ImageLabel, InfoBar,
+    PushButton, TransparentToolButton, StrongBodyLabel, TitleLabel, PillPushButton, InfoBar,
     ListWidget, CardWidget, SmoothScrollArea, CheckBox, IndeterminateProgressRing, isDarkTheme,
     MessageBoxBase, SubtitleLabel, TableWidget, TreeWidget, LineEdit,
 )
@@ -41,11 +41,12 @@ from .repacks_page import _tm_contains, _tm_variants
 
 
 _LOGO_SIZE = (48, 48)
+from src.core.tv import external_player
 from src.core.tv import channels as channels_backend
 from src.core.tv import streams as stream_backend
 from src.core.tv import tmdb
 from src.core.tv.anime import anime_backend
-from src.core.config import settings
+from src.core.config import continue_store, settings
 from src.core.system import clean_env as _clean_env, release_input_state
 
 import zlib
@@ -62,6 +63,7 @@ from .repacks_page import ToolCluster, bind_back_keys, _fade_in_widget, make_tag
 from .stuff.video import (
     AnimePlayerWidget, _Spinner, _UA, _accent, _ad_hoc_client, _play_icon, _wicon, close_ad_hoc_client,
 )
+from .stuff.image_view import TiltCover
 from .stuff.grid import PosterGrid, PosterStrip, ViewModeButton, attrs_subtitle, grid_colors as _grid_colors, slim_scroll_bar
 
 
@@ -1843,12 +1845,23 @@ class _ChannelsTab(QWidget):
         self._apply_mode(w < self._COMPACT_W)
         if self._compact:
             self._player_panel.setMaximumHeight(max(240, int(h * 0.5)))
-        else:
-            self._list_panel.setFixedWidth(max(320, min(440, int(w * 0.36))))
+        self._sync_panels()
         self._logo_timer.start()
+
+    def _sync_panels(self) -> None:
+        external = external_player.is_enabled()
+        self._player_panel.setVisible(not external)
+        full = external or self._compact
+        self._root.setStretchFactor(self._list_panel, 1 if full else 0)
+        if full:
+            self._list_panel.setMinimumWidth(0)
+            self._list_panel.setMaximumWidth(_MAXW)
+        else:
+            self._list_panel.setFixedWidth(max(320, min(440, int(self.width() * 0.36))))
 
     def showEvent(self, e) -> None:
         super().showEvent(e)
+        self._sync_panels()
         if not self._loaded:
             self.activate()
 
@@ -2135,7 +2148,9 @@ class _ChannelsTab(QWidget):
         url = ch.get("logo")
         self._info.set_channel(ch, self._logos.get(url) if url else None)
         self._info.show()
-        self._ensure_player().play_stream(ch["url"], referer=None, headers=None, title=ch.get("name") or "")
+        player = self._ensure_player()
+        player.show()
+        player.play_stream(ch["url"], referer=None, headers=None, title=ch.get("name") or "")
 
 
     def _show_sources_menu(self) -> None:
@@ -2238,8 +2253,10 @@ def _fade_banner(pix, width: int):
     from PySide6.QtGui import QImage, QLinearGradient
     pix = QPixmap(pix)
     pix.setDevicePixelRatio(1.0)
-    scaled = pix.scaledToWidth(width, Qt.TransformationMode.SmoothTransformation)
-    img = scaled.copy(0, 0, width, min(scaled.height(), 900)).toImage()
+    target = min(width * 9 // 16, 900)
+    scaled = pix.scaled(width, target, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                        Qt.TransformationMode.SmoothTransformation)
+    img = scaled.copy((scaled.width() - width) // 2, 0, width, target).toImage()
     img = img.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
     fade = QLinearGradient(0, 0, 0, img.height())
     for pos, alpha in ((0.0, 215), (0.16, 130), (0.38, 45), (0.6, 0)):
@@ -2266,11 +2283,6 @@ class _TmdbItem:
 
 
 def _pad_grid_edges(grid: QWidget, pad: int = 24) -> None:
-    """Keep poster cards from touching the far left/right edges of the page.
-
-    Works whether the grid is a scroll area (pad its content widget) or a
-    plain widget with a layout (pad the layout itself).
-    """
     target = grid.widget() if isinstance(grid, QScrollArea) else grid
     lay = target.layout() if target is not None else None
     if lay is not None:
@@ -2559,10 +2571,10 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         cover_col.setContentsMargins(0, 0, 0, 0)
         cover_col.setSpacing(8)
 
-        self._poster_lbl = ImageLabel(cover)
+        self._poster_lbl = TiltCover(cover, placeholder=True)
         self._poster_lbl.setBorderRadius(10, 10, 10, 10)
         self._poster_lbl.setFixedSize(self.POSTER_WIDTH, self.POSTER_HEIGHT)
-        self._poster_lbl.setStyleSheet(f"background: {palette()['poster_fallback_bg']};")
+        self._poster_lbl.clicked.connect(lambda: self._poster_lbl.view(self._pending_poster_url, self._title_lbl.text()))
         cover_col.addWidget(self._poster_lbl)
 
         self._watch_btn = _SplitPlayButton(_play_icon(follow=True), tr("tv.watch", default="Watch"), cover)
@@ -2713,7 +2725,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
                 self._banner_pix = pix
                 self.banner_changed.emit()
 
-        images.get(src, (1920, 1080), _apply, mode=FIT, owner=self)
+        images.get(src, (1600, 900), _apply, mode=FIT, owner=self)
 
     def _set_logo(self, src: str) -> None:
         if src == self._logo_src:
@@ -2766,7 +2778,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         poster = tmdb.image_url(raw.get("poster_path"), "w342")
         if poster:
             self._pending_poster_url = poster
-            images.get(poster, (self.POSTER_WIDTH, self.POSTER_HEIGHT), partial(self._on_thumb_ready, poster), owner=self)
+            images.get(poster, (self.POSTER_WIDTH, self.POSTER_HEIGHT), partial(self._on_thumb_ready, poster), owner=self, hq=True)
 
     def _open_related(self, raw: dict, media_type: str) -> None:
         tab = self.parent()
@@ -2879,7 +2891,17 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         if media_type == "tv":
             self._imdb_task_id = tmdb.external_ids_async(
                 "tv", media_id, on_done=self._safe(self._on_external_ids), on_error=self._safe(self._on_error))
+            self._task_ids.append(tmdb.tv_images_async(
+                media_id, on_done=self._guard(gen, self._on_tv_images),
+                on_error=self._guard(gen, lambda msg: logger.warning("TV artwork failed: %s", msg))))
             self._load_season(1)
+
+    def _on_tv_images(self, data: dict) -> None:
+        if not isinstance(data, dict):
+            return
+        if not self._banner_src:
+            self._set_banner(_tmdb_img(_pick_art(data.get("backdrops"), (None, "en"), 1000), "w1280"))
+        self._set_logo(_tmdb_img(_pick_art(data.get("logos"), ("en", None)), "w500"))
 
     def _on_external_ids(self, data: dict) -> None:
         self._imdb_task_id = None
@@ -2985,12 +3007,14 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             self._season_combo.blockSignals(False)
 
         if self._media_type == "tv":
-            self._set_banner(_tmdb_img(data.get("backdrop_path"), "w1280"))
+            backdrop = _tmdb_img(data.get("backdrop_path"), "w1280")
+            if backdrop:
+                self._set_banner(backdrop)
 
         poster = tmdb.image_url(data.get("poster_path"), "w342")
         if poster:
             self._pending_poster_url = poster
-            images.get(poster, (self.POSTER_WIDTH, self.POSTER_HEIGHT), partial(self._on_thumb_ready, poster), owner=self)
+            images.get(poster, (self.POSTER_WIDTH, self.POSTER_HEIGHT), partial(self._on_thumb_ready, poster), owner=self, hq=True)
             images.dominant(poster, partial(self._on_poster_accent, poster), owner=self)
 
     def _on_poster_accent(self, url: str, colors) -> None:
@@ -3012,6 +3036,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             return
         self._poster_lbl.setImage(pixmap)
         self._poster_lbl.setFixedSize(self.POSTER_WIDTH, self.POSTER_HEIGHT)
+        self._poster_lbl.set_interactive(True)
 
 
     def _on_season_changed(self, _idx: int) -> None:
@@ -3521,8 +3546,13 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             self._set_streaming(False)
             self._active_source = source
             self._debrid_playback = False
+            needs_subs = getattr(source, "source", "") == "vyla" and not getattr(source, "subtitles", None)
+            if needs_subs and external_player.is_enabled():
+                self._set_streaming(True, tr("tv.stream.subtitles", default="Loading subtitles..."))
+                self._prefetch_vyla_subtitles(source, start=True)
+                return
             self._start_player(source.url, source=source)
-            if getattr(source, "source", "") == "vyla" and not getattr(source, "subtitles", None):
+            if needs_subs:
                 self._prefetch_vyla_subtitles(source)
             return
 
@@ -3695,33 +3725,57 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         return f"{self._media_type}:{self._media_id}:{ep[0]}:{ep[1]}"
 
     def _save_resume(self) -> None:
-        if self._media_id is None or not self._player_widget.has_media() or not getattr(settings, "tv_stream_resume", True):
+        if self._media_id is None or not self._player_widget.has_media():
             return
         qs = QSettings("PiraChest", "TVResume")
         pos = self._player_widget.position_ms()
         dur = self._player_widget._player.duration()
+        key = self._resume_key()
+        self._record_continue(key, pos, dur)
+        if not getattr(settings, "tv_stream_resume", True):
+            return
         if pos > 30_000 and (dur <= 0 or pos < dur - 90_000):
-            qs.setValue(self._resume_key(), int(pos))
+            qs.setValue(key, int(pos))
         else:
-            qs.remove(self._resume_key())
+            qs.remove(key)
 
-    def _prefetch_vyla_subtitles(self, source: Any) -> None:
+    def _record_continue(self, key: str, pos: int, dur: int) -> None:
+        if self._media_type not in ("movie", "tv"):
+            return
+        try:
+            entry = self._watch_later_entry()
+            season, episode = self._stream_episode or (None, None)
+            entry.update({"season": season, "episode": episode})
+            continue_store().record(
+                "tv", key, entry.get("title") or self._title_lbl.text(),
+                subtitle=f"S{season}E{episode}" if episode else "",
+                poster=self._pending_poster_url or entry.get("poster_url") or "",
+                position_ms=pos, duration_ms=dur, payload=entry)
+        except Exception:
+            logger.debug("Could not record continue progress", exc_info=True)
+
+    def _prefetch_vyla_subtitles(self, source: Any, start: bool = False) -> None:
         from src.core.tv import external as external_backend
         season, episode = self._stream_episode or (None, None)
+        gen = self._play_gen
 
         def _done(subtitles: list) -> None:
-            if not subtitles:
+            if gen != self._play_gen or self._active_source is not source:
                 return
             try:
-                if self._active_source is source:
+                if start:
+                    source.subtitles = subtitles or []
+                    self._set_streaming(False)
+                    self._start_player(source.url, source=source)
+                elif subtitles:
                     self._player_widget._on_manifest_subs_ready(subtitles)
             except Exception:
-                pass
+                logger.debug("Could not apply the subtitles", exc_info=True)
 
         _worker_module.submit(
             external_backend.vyla_subtitles,
             args=(self._imdb_id or "", self._media_id, season, episode),
-            on_done=_done, on_error=lambda _message: None,
+            on_done=_done, on_error=lambda _message: _done([]),
         )
 
     def _start_player(self, url: str, source: Any = None) -> None:
@@ -3731,8 +3785,15 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         if self._stream_episode:
             title = tr("tv.stream.pick_for", default="{title} (S{season}E{episode})",
                        title=title, season=self._stream_episode[0], episode=self._stream_episode[1])
-        start = int(QSettings("PiraChest", "TVResume").value(self._resume_key(), 0) or 0) \
-            if getattr(settings, "tv_stream_resume", True) else 0
+        start = 0
+        explicit = getattr(self, "_resume_explicit", False)
+        self._resume_explicit = False
+        if getattr(settings, "tv_stream_resume", True) or explicit:
+            start = int(QSettings("PiraChest", "TVResume").value(self._resume_key(), 0) or 0)
+            try:
+                start = max(start, continue_store().position(f"tv:{self._resume_key()}"))
+            except Exception:
+                pass
         start = max(0, start - 3000) if start > 30_000 else 0
         self._player_widget.play_stream(
             url, referer=getattr(source, "referer", "") or None,
@@ -5740,9 +5801,10 @@ class AnimeDetailView(_DetailsChrome, QWidget):
         header = QHBoxLayout()
         header.setSpacing(20)
 
-        self._poster = ImageLabel()
+        self._poster = TiltCover(placeholder=True)
         self._poster.setFixedSize(200, 300)
         self._poster.setBorderRadius(8, 8, 8, 8)
+        self._poster.clicked.connect(lambda: self._poster.view(self._cover_url, self._title_lbl.text()))
         header.addWidget(self._poster, 0)
 
         info_col = QVBoxLayout()
@@ -5866,6 +5928,7 @@ class AnimeDetailView(_DetailsChrome, QWidget):
         pix.fill(_placeholder_color())
         self._poster.setImage(pix)
         self._poster.setFixedSize(200, 300)
+        self._poster.set_interactive(False)
 
     def show_loading(self, entry: AnimeItem) -> None:
         self.banner_active = True
@@ -5901,7 +5964,7 @@ class AnimeDetailView(_DetailsChrome, QWidget):
         self._cover_url = entry.artwork_url or ""
         self._set_poster_placeholder()
         if self._cover_url:
-            images.get(self._cover_url, (200, 300), partial(self._on_cover_ready, self._cover_url), owner=self)
+            images.get(self._cover_url, (200, 300), partial(self._on_cover_ready, self._cover_url), owner=self, hq=True)
 
     def _make_player(self, parent: QWidget) -> AnimePlayerWidget:
         player = AnimePlayerWidget(parent)
@@ -5993,10 +6056,14 @@ class AnimeDetailView(_DetailsChrome, QWidget):
     def show_detail(self, media: dict, episodes_by_provider: dict) -> None:
         self.banner_active = True
         banner = str(media.get("bannerImage") or "")
-        self._set_banner(banner)
-        if not banner and media.get("id"):
+        self._set_banner("")
+        if media.get("id"):
             aid = media["id"]
-            tmdb.anime_banner_async(aid, on_done=lambda url, a=aid: self._on_anime_banner(a, url))
+            tmdb.anime_banner_async(
+                aid, on_done=lambda url, a=aid, f=banner: self._on_anime_banner(a, url or f),
+                on_error=lambda _m, a=aid, f=banner: self._on_anime_banner(a, f))
+        else:
+            self._set_banner(banner)
         self._now_episode = None
         if _is_movie(media.get('format')):
             self._set_movie(True)
@@ -6026,7 +6093,7 @@ class AnimeDetailView(_DetailsChrome, QWidget):
         self._cover_url = media.get("coverImage") or ""
         if self._cover_url:
             self._set_poster_placeholder()
-            images.get(self._cover_url, (200, 300), partial(self._on_cover_ready, self._cover_url), owner=self)
+            images.get(self._cover_url, (200, 300), partial(self._on_cover_ready, self._cover_url), owner=self, hq=True)
         else:
             self._set_poster_placeholder()
 
@@ -6137,6 +6204,7 @@ class AnimeDetailView(_DetailsChrome, QWidget):
             return
         self._poster.setImage(pixmap)
         self._poster.setFixedSize(200, 300)
+        self._poster.set_interactive(True)
 
     def _update_audio_options(self) -> None:
         provider_data = self._episodes_by_provider.get(self._current_provider) or {}
@@ -6964,6 +7032,8 @@ class TV_page(MediaPageBase):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        from src.core.tv import external as external_backend
+        QTimer.singleShot(2000, external_backend.start_background_setup)
         self.setObjectName('tvPage')
         self.setStyleSheet('background: transparent;')
         self._download_manager: Any = None
@@ -7168,6 +7238,24 @@ class TV_page(MediaPageBase):
                 details = getattr(self._tabs.get('series'), '_details', None)
                 if details is not None:
                     details.open_episode(season or 1, episode)
+
+    def resume_continue(self, entry: dict) -> None:
+        raw = (entry or {}).get('raw') or {}
+        kind = (entry or {}).get('media_type')
+        if not raw or kind not in ('movie', 'tv'):
+            return
+        season, episode = (entry or {}).get('season'), (entry or {}).get('episode')
+        self.open_detail(raw, 'movie' if kind == 'movie' else 'show')
+        details = getattr(self._tabs.get('movies' if kind == 'movie' else 'series'), '_details', None)
+        if details is None:
+            return
+        details._auto_pick = True
+        details._autoplay_episode = True
+        details._resume_explicit = True
+        if episode is not None:
+            details.open_episode(season or 1, episode)
+        else:
+            details._run_deferred_actions()
 
     def show_tab(self, key: str) -> bool:
         from src.core.config import is_tab_enabled

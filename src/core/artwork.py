@@ -31,6 +31,8 @@ _MISS_TTL = 6.0
 _COOLDOWN = 5.0
 _TOUCH_AFTER = 6 * 3600.0
 _SWATCH = 40
+_THUMB = 640
+_LQ_DPR = 1.25
 _COLOR_LIMIT = 512
 _AVIF_MAX_PIXELS = 20_000_000
 _AVIF_ANIM_WIDTH = 480
@@ -82,7 +84,7 @@ def _http_client():
                 from .net import LazyHttpClient, shared_ssl_context
                 _client = LazyHttpClient(
                     headers={'User-Agent': _UA, 'Accept': 'image/*,*/*;q=0.8', 'Accept-Encoding': 'gzip, deflate'},
-                    follow_redirects=True, trust_env=False, timeout=httpx.Timeout(8.0, connect=3.0),
+                    follow_redirects=True, trust_env=False, timeout=httpx.Timeout(25.0, connect=12.0),
                     limits=httpx.Limits(max_connections=16, max_keepalive_connections=16),
                     verify=shared_ssl_context(),
                 )
@@ -143,18 +145,19 @@ def _host_sem(host: str):
 def _download(url: str, dest: str) -> None:
     import httpx
     host = urlsplit(url).netloc.lower()
-    with _host_sem(host):
-        for attempt in (0, 1):
-            with _cooldown_lock:
-                wait = _cooldown.get(host, 0.0) - time.monotonic()
-            if wait > 0:
-                time.sleep(min(wait, _COOLDOWN))
-            try:
+    for attempt in range(3):
+        with _cooldown_lock:
+            wait = _cooldown.get(host, 0.0) - time.monotonic()
+        if wait > 0:
+            time.sleep(min(wait, _COOLDOWN))
+        try:
+            with _host_sem(host):
                 _download_once(url, dest)
-                return
-            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout):
-                if attempt:
-                    raise
+            return
+        except (httpx.ConnectError, httpx.TimeoutException):
+            if attempt == 2:
+                raise
+            time.sleep(0.4 * (attempt + 1))
 
 
 def _download_once(url: str, dest: str) -> None:
@@ -174,11 +177,16 @@ def _download_once(url: str, dest: str) -> None:
                     fh.write(chunk)
         if not size:
             raise ValueError('empty image response')
-        os.replace(tmp, dest)
+        try:
+            os.replace(tmp, dest)
+        except PermissionError:
+            if not os.path.exists(dest):
+                raise
+            return
         _note_store_growth(size)
     except httpx.HTTPError as exc:
         exc.quiet = True
-        if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+        if isinstance(exc, httpx.ConnectError):
             with _cooldown_lock:
                 _cooldown[host] = time.monotonic() + _COOLDOWN
         raise
@@ -281,8 +289,49 @@ def _dims(size) -> tuple[int, int]:
     return value, value
 
 
-def _decode(path: str, width: int, height: int, mode: int, dpr: float, src: str = "") -> QImage:
+def _thumb(path: str, pw: int, ph: int) -> str:
+    if max(pw, ph) > _THUMB:
+        return path
+    try:
+        stamp = os.stat(path).st_mtime_ns
+    except OSError:
+        return path
+    out = _slot(f'{path}|{stamp}') + '.t'
+    if os.path.isfile(out):
+        return out
+    reader = QImageReader(path)
+    reader.setDecideFormatFromContent(True)
+    reader.setAutoTransform(True)
+    size = reader.size()
+    big = max(size.width(), size.height())
+    if big <= _THUMB:
+        return path
+    reader.setScaledSize(QSize(max(1, size.width() * _THUMB // big), max(1, size.height() * _THUMB // big)))
+    image = reader.read()
+    if image.isNull():
+        return path
+    tmp = f'{out}.{threading.get_ident()}.part'
+    try:
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        if image.save(tmp, 'PNG' if image.hasAlphaChannel() else 'JPEG', 85):
+            os.replace(tmp, out)
+            return out
+    except OSError:
+        pass
+    _rm(tmp)
+    return path
+
+
+def _key(src, size, mode: int, hq: bool) -> tuple:
+    width, height = _dims(size)
+    hq = hq or mode == FIT
+    return str(src), width, height, mode, _dpr() if hq else min(_dpr(), _LQ_DPR), hq
+
+
+def _decode(path: str, width: int, height: int, mode: int, dpr: float, hq: bool, src: str = "") -> QImage:
     pw, ph = round(width * dpr), round(height * dpr)
+    if not hq:
+        path = _thumb(path, pw, ph)
     reader = QImageReader(path)
     reader.setDecideFormatFromContent(True)
     reader.setAutoTransform(True)
@@ -528,11 +577,10 @@ class _Images:
         self._trimmed = False
 
 
-    def get(self, src, size, callback, mode: int = COVER, owner=None, priority: int = Priority.VISIBLE) -> int:
+    def get(self, src, size, callback, mode: int = COVER, owner=None, priority: int = Priority.VISIBLE, hq: bool = False) -> int:
         if self._closed or not src or not callable(callback):
             return 0
-        width, height = _dims(size)
-        key = (str(src), width, height, mode, _dpr())
+        key = _key(src, size, mode, hq)
         hit = self._pix.get(key)
         if hit is not None:
             self._pix.move_to_end(key)
@@ -562,11 +610,10 @@ class _Images:
                     engine().reprioritize(req.job, req.prio)
         return token
 
-    def peek(self, src, size, mode: int = COVER):
+    def peek(self, src, size, mode: int = COVER, hq: bool = False):
         if not src:
             return None
-        width, height = _dims(size)
-        key = (str(src), width, height, mode, _dpr())
+        key = _key(src, size, mode, hq)
         hit = self._pix.get(key)
         if hit is not None:
             self._pix.move_to_end(key)
@@ -650,7 +697,7 @@ class _Images:
             self._decode_stage(key, req, path)
             return
         req.job = engine().submit(_resolve, (src,), on_done=lambda path, k=key: self._on_resolved(k, path),
-                                  on_error=lambda _e, k=key: self._fail(k), key=('src', src),
+                                  on_error=lambda e, k=key: self._fail(k, e), key=('src', src),
                                   priority=req.prio, pool=IO)
 
     def _on_resolved(self, key: tuple, path: str) -> None:
@@ -659,7 +706,7 @@ class _Images:
             self._decode_stage(key, req, path)
 
     def _decode_stage(self, key: tuple, req: _Req, path: str) -> None:
-        req.job = engine().submit(_decode, (path, key[1], key[2], key[3], key[4], key[0]),
+        req.job = engine().submit(_decode, (path, key[1], key[2], key[3], key[4], key[5], key[0]),
                                   on_done=lambda img, k=key, p=path: self._on_decoded(k, p, img),
                                   on_error=lambda _e, k=key: self._fail(k), key=('dec',) + key,
                                   priority=req.prio, pool=CPU)
@@ -671,7 +718,7 @@ class _Images:
         if image is None or image.isNull():
             if not _is_local(key[0]):
                 engine().submit(_rm, (path,), priority=Priority.PREFETCH, pool=IO)
-            self._fail(key)
+            self._fail(key, ValueError('image could not be decoded'))
             return
         del self._reqs[key]
         pixmap = QPixmap.fromImage(image)
@@ -679,7 +726,9 @@ class _Images:
             self._remember(key, pixmap)
         self._notify(req.waiters, pixmap)
 
-    def _fail(self, key: tuple) -> None:
+    def _fail(self, key: tuple, exc: Exception | None = None) -> None:
+        if exc is not None:
+            logger.warning('image failed: %s -> %s: %s', key[0], type(exc).__name__, exc)
         req = self._reqs.pop(key, None)
         now = time.monotonic()
         if len(self._misses) > 1024:

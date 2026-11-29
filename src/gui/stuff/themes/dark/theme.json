@@ -1,0 +1,22 @@
+{
+  "id": "dark",
+  "mode": true,
+  "base_dark": true,
+  "palette": {
+    "page_bg": "#121212",
+    "primary_text": "#eaeaea",
+    "muted": "#9a9a9a",
+    "accent": "#c9c9c9",
+    "state_queued": "#7a7a7a",
+    "state_downloading": "#3B9DF3",
+    "state_verifying": "#E08838",
+    "state_seeding": "#3FC240",
+    "state_error": "#E5484D",
+    "card_hover": "mix(@card_bg,@primary_text,.045)",
+    "btn_hover": "mix(@card_bg,@primary_text,.07)",
+    "section_card_bg": "mix(@card_bg,@primary_text,.03)",
+    "list_bg": "rgba(0, 0, 0, 0.30)",
+    "nav_selected_text": "@primary_text",
+    "dialog_bg": "@card_bg"
+  }
+}

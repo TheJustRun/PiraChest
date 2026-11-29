@@ -88,7 +88,7 @@ class YtPage(QWidget):
         lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.setSpacing(14)
         icon = QLabel()
-        icon.setPixmap(themed_icon("yt.ffmpeg_gate", FluentIcon.DOWNLOAD, size=40, color=palette()["muted"]).pixmap(40, 40))
+        icon.setPixmap(themed_icon("yt.ffmpeg_gate", FluentIcon.DOWNLOAD, size=48).pixmap(48, 48))
         icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._gate_title = StrongBodyLabel(tr("yt.ffmpeg_required_title"))
         self._gate_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -145,7 +145,7 @@ class YtPage(QWidget):
 
         self._empty_lbl = BodyLabel(tr("yt.empty_state"))
         self._empty_lbl.setStyleSheet(self._muted())
-        self._empty = self._status_card(160, themed_icon("yt.empty_state", FluentIcon.LINK, size=36, color=palette()["muted"]).pixmap(36, 36), self._empty_lbl)
+        self._empty = self._status_card(160, themed_icon("yt.empty_state", FluentIcon.LINK, size=36).pixmap(36, 36), self._empty_lbl)
         self._spinner = IndeterminateProgressRing()
         self._spinner.setFixedSize(32, 32)
         self._loading_lbl = CaptionLabel(tr("yt.fetching"))
