@@ -1,8 +1,4 @@
 name: Build libmpv
-
-# Called by build.yml before the app builds. The result lives in the Actions cache
-# (key = hash of this file + the deps script), so libmpv is rebuilt only when it
-# changes, not on every release. The weekly run keeps the cache from being evicted.
 on:
   workflow_call:
   workflow_dispatch:
@@ -15,7 +11,6 @@ permissions:
 env:
   FF: >-
     --prefix=/opt/min --enable-shared --disable-static --enable-small --enable-lto --disable-debug --disable-autodetect --disable-everything --disable-programs --disable-doc --disable-avdevice --enable-network --enable-zlib --enable-libdav1d --enable-protocol=file,http,https,httpproxy,tcp,tls,crypto,data --enable-demuxer=avi,dts,truehd,sup,mov,matroska,mp3,flac,ogg,wav,aac,hls,mpegts,ac3,eac3,srt,ass,webvtt --enable-decoder=dca,truehd,mlp,mp2float,pgssub,dvdsub,movtext,aac,aac_latm,mp3float,flac,alac,vorbis,opus,ac3,eac3,pcm_s16le,pcm_s24le,pcm_f32le,h264,hevc,vp9,av1,libdav1d,mpeg4,subrip,ass,webvtt,mjpeg,png --enable-parser=dca,mlp,dvdsub,aac,aac_latm,mpegaudio,flac,vorbis,opus,ac3,h264,hevc,vp9,av1,mpeg4video,mjpeg,png --enable-bsf=mpeg4_unpack_bframes,aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe_split,av1_frame_split,extract_extradata --enable-filter=aresample,aformat,anull,atempo,asetrate,alimiter,equalizer,astats,format,scale,null
-  # mpv: -O2 (not -O3) is smaller and just as fast, the hot paths are asm/GPU
   MPV: >-
     --buildtype=release -Doptimization=2 --strip -Db_lto=true -Db_ndebug=true -Dauto_features=disabled -Dlibmpv=true -Dcplayer=false -Dgl=enabled -Dplain-gl=enabled -Drubberband=enabled -Dzlib=enabled
   HASH_FILES: .github/workflows/build-libmpv.yml, .github/scripts/build-libmpv-deps.sh
@@ -24,13 +19,13 @@ jobs:
   windows:
     name: libmpv (Windows x64)
     runs-on: windows-latest
+    continue-on-error: true
     timeout-minutes: 90
     env:
       PREFIX: /opt/min
       CFLAGS: -ffunction-sections -fdata-sections
       CXXFLAGS: -ffunction-sections -fdata-sections
       LDFLAGS: -Wl,--gc-sections
-      # one self-contained libmpv-2.dll: every dependency is linked in statically
       DEFAULT_LIBRARY: static
       LTO: "false"
     steps:
@@ -77,7 +72,6 @@ jobs:
           mkdir -p src/vendor/mpv/win-x64
           cp mpv/build/libmpv-2.dll src/vendor/mpv/win-x64/
           collect_dlls() {
-            # copy every non-system DLL that libmpv needs, transitively (objdump, no ldd)
             local out="$1" f n l d seen=" " todo=("$1/libmpv-2.dll")
             while [ "${#todo[@]}" -gt 0 ]; do
               f="${todo[0]}"; todo=("${todo[@]:1}")
@@ -115,10 +109,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Same runners as build-linux.yml, so the glibc floor check still passes
           - { id: x64,   runner: ubuntu-22.04 }
           - { id: arm64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
+    continue-on-error: true
     timeout-minutes: 90
     env:
       PREFIX: /opt/min
@@ -169,12 +163,12 @@ jobs:
           mkdir -p $out
           cp -L mpv/build/libmpv.so.2 $out/
           export LD_LIBRARY_PATH=/opt/min/lib
-          # Bundle everything except what every desktop already ships (and GPU/audio/X11 stacks)
           ldd $out/libmpv.so.2 | awk '$3 ~ /^\// {print $3}' \
             | grep -Ev '/(libc|libm|libdl|libpthread|librt|libresolv|libstdc\+\+|libgcc_s|libGL[A-Za-z_]*|libEGL|libdrm|libva[-a-z0-9]*|libvulkan|libX[A-Za-z0-9]*|libxcb[-a-z0-9]*|libwayland[-a-z]*|libasound|libpulse[-a-z0-9.]*)\.so' \
             | xargs -I{} cp -Ln {} $out/ || true
           strip --strip-unneeded $out/*.so*
           for f in $out/*.so*; do patchelf --set-rpath '$ORIGIN' "$f"; done
+          LD_LIBRARY_PATH= python -c 'import ctypes,sys; ctypes.CDLL(sys.argv[1])' "$PWD/$out/libmpv.so.2"
           du -sh $out
 
       - name: Size
@@ -195,17 +189,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Same runners and deployment targets as build-macos.yml
           - { id: arm64, runner: macos-15,       target: "14.0" }
           - { id: x64,   runner: macos-15-intel, target: "15.0" }
     runs-on: ${{ matrix.runner }}
+    continue-on-error: true
     timeout-minutes: 90
     env:
       PREFIX: /opt/min
       MACOSX_DEPLOYMENT_TARGET: ${{ matrix.target }}
+      PKG_CONFIG_LIBDIR: /opt/min/lib/pkgconfig
       CFLAGS: -ffunction-sections -fdata-sections
       CXXFLAGS: -ffunction-sections -fdata-sections
       LDFLAGS: -Wl,-dead_strip
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+      GIT_TERMINAL_PROMPT: "0"
     steps:
       - uses: actions/checkout@v5
         with:
@@ -226,30 +225,53 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          brew install nasm pkgconf zlib libass little-cms2 dylibbundler
+          retry() { local i; for i in 1 2 3 4; do "$@" && return 0; sleep $((i * 15)); done; return 1; }
+          gclone() { retry bash -c 'rm -rf "${@: -1}"; exec git clone "$@"' _ "$@"; }
+          retry brew install nasm pkgconf dylibbundler
           python -m pip install meson ninja jinja2
           sudo mkdir -p /opt/min && sudo chown $USER /opt/min
           bash .github/scripts/build-libmpv-deps.sh
-          export PKG_CONFIG_PATH=/opt/min/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig:$(brew --prefix zlib)/lib/pkgconfig
 
-          git clone --depth 1 -b n8.0 https://github.com/FFmpeg/FFmpeg ff
+          gclone --depth 1 -b n8.0 https://github.com/FFmpeg/FFmpeg ff
           ( cd ff
-            # NOTE: securetransport is deprecated; if configure rejects it on n8.0, switch to --enable-openssl
-            ./configure $FF --enable-securetransport --enable-videotoolbox \
-              --enable-hwaccel=h264_videotoolbox,hevc_videotoolbox,vp9_videotoolbox,av1_videotoolbox
+            HW="--enable-videotoolbox --enable-hwaccel=h264_videotoolbox,hevc_videotoolbox,vp9_videotoolbox,av1_videotoolbox"
+            ./configure $FF --enable-securetransport $HW || {
+              retry brew install openssl@3
+              make distclean || true
+              PKG_CONFIG_LIBDIR="$PKG_CONFIG_LIBDIR:$(brew --prefix openssl@3)/lib/pkgconfig" \
+                ./configure $FF --enable-openssl --enable-version3 $HW
+            }
             make -j$(sysctl -n hw.ncpu) install )
 
-          git clone --depth 1 -b v0.41.0 https://github.com/mpv-player/mpv
+          gclone --depth 1 -b v0.41.0 https://github.com/mpv-player/mpv mpv
           ( cd mpv
-            PKG_CONFIG_PATH=/opt/min/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig:$(brew --prefix zlib)/lib/pkgconfig meson setup build $MPV \
+            SWIFT_OPTS="-Dswift-build=enabled"
+            for o in macos-cocoa-cb; do
+              grep -qs "'$o'" meson.options meson_options.txt && SWIFT_OPTS="$SWIFT_OPTS -D$o=enabled" || true
+            done
+            meson setup build $MPV $SWIFT_OPTS \
               -Dcoreaudio=enabled -Dcocoa=enabled -Dgl-cocoa=enabled -Dvideotoolbox-gl=enabled
             meson compile -C build )
 
-          mkdir -p stage src/vendor/mpv/mac-${{ matrix.id }}
+          out=src/vendor/mpv/mac-${{ matrix.id }}
+          mkdir -p stage "$out"
           cp -L mpv/build/libmpv.2.dylib stage/
-          dylibbundler -of -b -x stage/libmpv.2.dylib -d src/vendor/mpv/mac-${{ matrix.id }} -p @loader_path/ -s /opt/min/lib
-          cp stage/libmpv.2.dylib src/vendor/mpv/mac-${{ matrix.id }}/
-          du -sh src/vendor/mpv/mac-${{ matrix.id }}
+          dylibbundler -of -b -x stage/libmpv.2.dylib -d "$out" -p @loader_path/ -s /opt/min/lib
+          cp stage/libmpv.2.dylib "$out/"
+          ls "$out"/*.dylib | xargs -n1 strip -x
+
+          if otool -L "$out"/*.dylib | grep -E '/opt/min|/usr/local/(opt|Cellar)|/opt/homebrew'; then
+            echo "::error::bundle references non-relocatable paths"; exit 1
+          fi
+          for f in "$out"/*.dylib; do
+            v=$(otool -l "$f" | awk '/LC_BUILD_VERSION/{b=1} b&&$1=="minos"{print $2; exit}')
+            [ -n "$v" ] || continue
+            if [ "$(printf '%s\n%s\n' "$v" "$MACOSX_DEPLOYMENT_TARGET" | sort -V | tail -n1)" != "$MACOSX_DEPLOYMENT_TARGET" ]; then
+              echo "::error::$f targets macOS $v, above $MACOSX_DEPLOYMENT_TARGET"; exit 1
+            fi
+          done
+          python -c 'import ctypes,sys; ctypes.CDLL(sys.argv[1])' "$PWD/$out/libmpv.2.dylib"
+          du -sh "$out"
 
       - name: Size
         run: |

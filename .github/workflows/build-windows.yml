@@ -40,7 +40,7 @@ jobs:
       - name: Restore libmpv
         uses: actions/cache/restore@v4
         with:
-          path: src/vendor/mpv
+          path: src/vendor/mpv/win-x64
           key: libmpv-win-x64-${{ hashFiles('.github/workflows/build-libmpv.yml', '.github/scripts/build-libmpv-deps.sh') }}
           fail-on-cache-miss: true
 

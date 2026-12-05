@@ -1,16 +1,39 @@
 #!/usr/bin/env bash
-# Builds the libraries libmpv needs, from source, with only the backends we use.
-# Distro packages are either too old (Ubuntu 22.04) or drag in heavy extras
-# (MSYS2 libplacebo pulls shaderc + vulkan-loader, ~10 MB of DLLs we never call).
-# Expects meson, ninja, python3 + jinja2, git, nasm, pkg-config and lcms2 headers.
 set -euo pipefail
 
 PREFIX="${PREFIX:-/opt/min}"
 SRC="${SRC:-$PWD/_deps}"
+OS="$(uname -s)"
 export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+export GIT_TERMINAL_PROMPT=0
+[ "$OS" = Darwin ] && export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
+JOBS="$(getconf _NPROCESSORS_ONLN)"
 mkdir -p "$SRC"
 
-mbuild() { # <dir> <meson args...>
+retry() {
+  local i
+  for i in 1 2 3 4; do
+    "$@" && return 0
+    echo "attempt $i failed: $*" >&2
+    sleep $((i * 15))
+  done
+  return 1
+}
+
+gclone() {
+  retry bash -c 'rm -rf "${@: -1}"; exec git clone "$@"' _ "$@"
+}
+
+fetch() {
+  local url="$1" name="$2"
+  rm -rf "$SRC/$name"
+  mkdir -p "$SRC/$name"
+  retry curl -fsSL --retry 3 --retry-all-errors -o "$SRC/$name.tar" "$url"
+  tar -xf "$SRC/$name.tar" -C "$SRC/$name" --strip-components=1
+  rm -f "$SRC/$name.tar"
+}
+
+mbuild() {
   local dir="$1"; shift
   ( cd "$dir"
     meson setup build --prefix="$PREFIX" --libdir=lib --buildtype=release --strip \
@@ -18,30 +41,50 @@ mbuild() { # <dir> <meson args...>
     meson install -C build )
 }
 
-# AV1 decoder (FFmpeg 8 needs dav1d >= 1.0)
-git clone --depth 1 -b 1.5.1 https://code.videolan.org/videolan/dav1d "$SRC/dav1d"
+abuild() {
+  local dir="$1"; shift
+  ( cd "$dir"
+    ./configure --prefix="$PREFIX" --libdir="$PREFIX/lib" --disable-static --enable-shared "$@"
+    make -j"$JOBS"
+    make install-strip )
+}
+
+if [ "$OS" = Darwin ]; then
+  fetch https://github.com/mm2/Little-CMS/releases/download/lcms2.16/lcms2-2.16.tar.gz lcms2
+  abuild "$SRC/lcms2" --without-jpeg --without-tiff
+
+  fetch https://github.com/freetype/freetype/archive/refs/tags/VER-2-13-3.tar.gz freetype
+  mbuild "$SRC/freetype" -Dzlib=disabled -Dbzip2=disabled -Dpng=disabled -Dharfbuzz=disabled -Dbrotli=disabled
+
+  fetch https://github.com/harfbuzz/harfbuzz/releases/download/10.2.0/harfbuzz-10.2.0.tar.xz harfbuzz
+  mbuild "$SRC/harfbuzz" -Dglib=disabled -Dgobject=disabled -Dicu=disabled -Dgraphite=disabled \
+    -Dfreetype=enabled -Dcoretext=disabled -Dcairo=disabled -Dchafa=disabled \
+    -Dtests=disabled -Ddocs=disabled -Dbenchmark=disabled -Dutilities=disabled -Dintrospection=disabled
+
+  fetch https://github.com/fribidi/fribidi/releases/download/v1.0.16/fribidi-1.0.16.tar.xz fribidi
+  mbuild "$SRC/fribidi" -Ddocs=false -Dbin=false -Dtests=false
+
+  fetch https://github.com/libass/libass/releases/download/0.17.4/libass-0.17.4.tar.xz libass
+  abuild "$SRC/libass" --disable-fontconfig --disable-directwrite --enable-coretext \
+    --disable-require-system-font-provider --disable-libunibreak
+fi
+
+gclone --depth 1 -b 1.5.1 https://code.videolan.org/videolan/dav1d "$SRC/dav1d"
 mbuild "$SRC/dav1d" -Denable_tools=false -Denable_tests=false -Denable_examples=false
 
-# GPU renderer: OpenGL backend only (mpv is built without Vulkan/D3D11 here)
-git clone --depth 1 -b v7.351.0 --recurse-submodules --shallow-submodules \
+gclone --depth 1 -b v7.351.0 --recurse-submodules --shallow-submodules \
   https://github.com/haasn/libplacebo "$SRC/libplacebo"
 mbuild "$SRC/libplacebo" \
   -Dvulkan=disabled -Dd3d11=disabled -Dshaderc=disabled -Dglslang=disabled \
   -Dopengl=enabled -Dlcms=enabled -Dlibdovi=disabled -Dunwind=disabled \
   -Ddemos=false -Dtests=false -Dbench=false -Dfuzz=false
 
-# Pitch-preserving speed changes: built-in FFT/resampler, no extra deps
-if [ "$(uname -s)" = Darwin ]; then FFT=vdsp; else FFT=builtin; fi
-git clone --depth 1 -b v4.0.0 https://github.com/breakfastquay/rubberband "$SRC/rubberband"
+if [ "$OS" = Darwin ]; then FFT=vdsp; else FFT=builtin; fi
+gclone --depth 1 -b v4.0.0 https://github.com/breakfastquay/rubberband "$SRC/rubberband"
 mbuild "$SRC/rubberband" -Dfft="$FFT" -Dresampler=builtin \
   -Dcmdline=disabled -Dladspa=disabled -Dlv2=disabled -Dvamp=disabled -Djni=disabled
 
-# mpv's DRM/VAAPI path needs libdisplay-info, which Ubuntu 22.04 does not ship.
-# Build it from the Ubuntu source tarball so the 22.04 glibc floor is preserved.
-if [ "$(uname -s)" = Linux ]; then
-  curl -fsSL -o "$SRC/libdisplay-info.tar.gz" \
-    https://archive.ubuntu.com/ubuntu/pool/universe/libd/libdisplay-info/libdisplay-info_0.1.1.orig.tar.gz
-  mkdir -p "$SRC/libdisplay-info"
-  tar -xzf "$SRC/libdisplay-info.tar.gz" -C "$SRC/libdisplay-info" --strip-components=1
+if [ "$OS" = Linux ]; then
+  fetch https://archive.ubuntu.com/ubuntu/pool/universe/libd/libdisplay-info/libdisplay-info_0.1.1.orig.tar.gz libdisplay-info
   mbuild "$SRC/libdisplay-info"
 fi

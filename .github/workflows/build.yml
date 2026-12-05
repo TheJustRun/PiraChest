@@ -153,6 +153,11 @@ jobs:
 
       - name: Build update-manifest.json
         run: |
+          mkdir -p artifacts
+          if ! find artifacts -type f | grep -q .; then
+            echo "::error::No platform build produced artifacts (every build job failed). Fix the build jobs above."
+            exit 1
+          fi
           python - <<'PY'
           import hashlib
           import json

@@ -52,7 +52,7 @@ jobs:
       - name: Restore libmpv
         uses: actions/cache/restore@v4
         with:
-          path: src/vendor/mpv
+          path: src/vendor/mpv/linux-${{ matrix.arch }}
           key: libmpv-linux-${{ matrix.arch }}-${{ hashFiles('.github/workflows/build-libmpv.yml', '.github/scripts/build-libmpv-deps.sh') }}
           fail-on-cache-miss: true
 
