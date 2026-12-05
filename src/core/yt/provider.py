@@ -40,6 +40,7 @@ _ERROR_HINTS = (
 )
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 _EXE = ".exe" if os.name == "nt" else ""
+_LOW = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 _MACHINE = platform.machine().lower()
 _ARM = _MACHINE in ("arm64", "aarch64")
 _ASSET_BASE = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/"
@@ -95,7 +96,7 @@ def safe_filename(name: str) -> str:
 
 
 def _run(cmd: list[str], is_cancelled: Optional[Callable[[], bool]] = None, on_line: Optional[Callable[[str], None]] = None) -> tuple[int, str, str]:
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", creationflags=_NO_WINDOW)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", creationflags=_NO_WINDOW | _LOW)
     err: list[str] = []
     out: list[str] = []
     finished = threading.Event()
@@ -135,13 +136,27 @@ def _fail(stderr: str, fallback: str) -> YtError:
     return YtError(lines[-1] if lines else fallback)
 
 
-def _ytdlp_args(*extra: str) -> list[str]:
+def _permanent(stderr: str) -> bool:
+    lowered = stderr.lower()
+    return any(needle in lowered for needle, _ in _ERROR_HINTS)
+
+
+def _rm(*paths: str) -> None:
+    for path in paths:
+        for leftover in (path, path + ".ghd", path + ".ghd.tmp"):
+            try:
+                os.remove(leftover)
+            except OSError:
+                pass
+
+
+def _ytdlp_args(*extra: str, js: bool = True) -> list[str]:
     args = [_tool("yt-dlp"), "--no-warnings", "--no-playlist", "--ffmpeg-location", _dir()]
     if NET.has_proxy:
         args += ["--proxy", NET.proxy_url()]
     if NET.bind_ip():
         args += ["--source-address", NET.bind_ip()]
-    if has_runtime():
+    if js and has_runtime():
         args += ["--js-runtimes", f"quickjs:{_tool('qjs')}", "--remote-components", "ejs:github"]
     return args + list(extra)
 
@@ -269,7 +284,10 @@ def fetch_info(url: str, use_cache: bool = True, is_cancelled: Optional[Callable
         cached = cache.load(_NS, url, ttl_seconds=_TTL)
         if cached is not None:
             return cached
-    code, out, err = _run(_ytdlp_args("--dump-single-json", "--skip-download", url), is_cancelled)
+    for attempt in (0, 1):
+        code, out, err = _run(_ytdlp_args("--dump-single-json", "--skip-download", url), is_cancelled)
+        if code == 0 or attempt or _permanent(err):
+            break
     if code != 0:
         raise _fail(err, "Failed to fetch video information")
     try:
@@ -286,207 +304,34 @@ def fetch_info(url: str, use_cache: bool = True, is_cancelled: Optional[Callable
     return info
 
 
-def is_playlist_url(url: str) -> bool:
-    parts = urlsplit(url.strip())
-    query = parse_qs(parts.query)
-    return "list" in query or parts.path.rstrip("/").endswith("/playlist")
-
-
-def fetch_playlist(url: str, is_cancelled: Optional[Callable[[], bool]] = None) -> dict:
-    if not has_ytdlp():
-        raise YtError("yt-dlp not found")
-    code, out, err = _run(_ytdlp_args("--yes-playlist", "--flat-playlist", "--dump-single-json", url), is_cancelled)
+def _fetch_audio(url: str, key: str, args: list[str], js: bool, use_cache: bool, is_cancelled) -> dict:
+    cached = cache.load(_NS, key, ttl_seconds=_TTL) if use_cache else None
+    if cached is not None:
+        return cached
+    code, out, err = _run(_ytdlp_args("--dump-single-json", "--skip-download", "--no-check-formats", "--socket-timeout", "8",
+                                      *args, url, js=js), is_cancelled)
     if code != 0:
-        raise _fail(err, "Failed to fetch playlist")
+        raise _fail(err, "Failed to fetch video information")
     try:
-        raw = json.loads(out)
+        info = _build_info(json.loads(out), url)
     except json.JSONDecodeError as exc:
-        raise YtError("Failed to parse playlist") from exc
-    entries = []
-    for e in raw.get("entries") or []:
-        link = e.get("url") or e.get("webpage_url") or ""
-        if link and not link.startswith("http") and e.get("id"):
-            link = f"https://www.youtube.com/watch?v={e['id']}"
-        if link:
-            entries.append({"url": link, "title": e.get("title") or e.get("id") or "Video", "duration": _fmt_duration(e.get("duration"))})
-    if not entries:
-        raise YtError("Playlist has no playable entries")
-    return {"title": raw.get("title") or "Playlist", "entries": entries}
+        raise YtError("Failed to parse video information") from exc
+    if not best_audio(info):
+        raise YtError("No direct audio stream")
+    cache.save(_NS, key, info)
+    return info
 
 
-def parse_time(text: str) -> float:
-    parts = text.strip().split(":")
-    try:
-        values = [float(p) for p in parts]
-    except ValueError as exc:
-        raise YtError(f"Invalid time: {text}") from exc
-    if not 1 <= len(values) <= 3 or any(v < 0 for v in values):
-        raise YtError(f"Invalid time: {text}")
-    total = 0.0
-    for v in values:
-        total = total * 60 + v
-    return total
+def fetch_fast(url: str, is_cancelled: Optional[Callable[[], bool]] = None) -> dict:
+    return _fetch_audio(url, url + "#fast", ["-f", "bestaudio[ext=m4a]/bestaudio", "--extractor-args",
+                                             "youtube:player_client=android_vr;player_skip=webpage,configs"], False, True, is_cancelled)
 
 
-def _is_direct(f: dict) -> bool:
-    return f.get("protocol") in ("https", "http") and bool(f.get("url"))
-
-
-def _by_id(info: dict, fid: str) -> Optional[dict]:
-    return next((f for f in info["formats"] if f.get("format_id") == fid), None)
-
-
-def _pick_video(info: dict, fid: str, max_height: int) -> Optional[dict]:
-    chosen = _by_id(info, fid) if fid else None
-    if chosen:
-        return chosen
-    candidates = [_by_id(info, t["id"]) for t in info["video_tiers"]]
-    candidates = [f for f in candidates if f]
-    if max_height:
-        fitting = [f for f in candidates if f["height"] <= max_height]
-        candidates = fitting or candidates[-1:]
-    return candidates[0] if candidates else None
-
-
-def _pick_audio(info: dict, fid: str, prefer_m4a: bool) -> Optional[dict]:
-    chosen = _by_id(info, fid) if fid else None
-    if chosen:
-        return chosen
-    candidates = _audio_candidates(info["formats"])
-    if prefer_m4a:
-        m4a = [f for f in candidates if f.get("ext") == "m4a"]
-        candidates = m4a or candidates
-    originals = [f for f in candidates if (f.get("language_preference") or 0) >= 10]
-    candidates = originals or candidates
-    return max(candidates, key=_rate, default=None)
-
-
-def _unique_path(dest_dir: str, base: str, ext: str) -> str:
-    path = os.path.join(dest_dir, f"{base}.{ext}")
-    n = 1
-    while os.path.exists(path):
-        path = os.path.join(dest_dir, f"{base} ({n}).{ext}")
-        n += 1
-    return path
-
-
-_PATH_LOCK = threading.Lock()
-_RESERVED_BASES: set[str] = set()
-
-
-def _base_taken(dest_dir: str, base: str) -> bool:
-    if base in _RESERVED_BASES:
-        return True
-    prefix = base + "."
-    try:
-        return any(name.startswith(prefix) for name in os.listdir(dest_dir))
-    except OSError:
-        return False
-
-
-def _unique_base(dest_dir: str, base: str) -> str:
-    with _PATH_LOCK:
-        candidate = base
-        n = 1
-        while _base_taken(dest_dir, candidate):
-            candidate = f"{base} ({n})"
-            n += 1
-        _RESERVED_BASES.add(candidate)
-        return candidate
-
-
-def _release_base(base: str) -> None:
-    with _PATH_LOCK:
-        _RESERVED_BASES.discard(base)
-
-
-def _download_streams(streams: list[tuple[dict, str]], on_progress: Callable[[int, int, float], None], is_cancelled: Optional[Callable[[], bool]]) -> None:
-    state: dict[int, tuple[int, int, float]] = {}
-    lock = threading.Lock()
-    estimate = sum(_size(f) for f, _ in streams)
-    jobs: list[SegmentedDownload] = []
-    errors: list[BaseException] = []
-
-    def reporter(index: int) -> Callable[[int, int, float], None]:
-        def report(n: int, total: int, speed: float) -> None:
-            with lock:
-                state[index] = (n, total, speed)
-                known = sum(t for _, t, _ in state.values())
-                total_all = known if len(state) == len(streams) and known else max(known, estimate)
-                on_progress(sum(v[0] for v in state.values()), total_all, sum(v[2] for v in state.values()))
-        return report
-
-    def run(job: SegmentedDownload) -> None:
-        try:
-            job.run()
-        except BaseException as exc:
-            errors.append(exc)
-            for other in jobs:
-                other.cancel()
-
-    for i, (f, path) in enumerate(streams):
-        jobs.append(SegmentedDownload(f["url"], path, headers=f.get("http_headers"), connections=_CONNECTIONS, window=_WINDOW, on_progress=reporter(i)))
-    threads = [threading.Thread(target=run, args=(j,), daemon=True) for j in jobs]
-    for t in threads:
-        t.start()
-    while any(t.is_alive() for t in threads):
-        if is_cancelled and is_cancelled():
-            for j in jobs:
-                j.cancel()
-        for t in threads:
-            t.join(0.2)
-    real = [e for e in errors if not isinstance(e, Cancelled)]
-    if real:
-        raise real[0]
-    if errors or (is_cancelled and is_cancelled()):
-        raise Cancelled()
-
-
-def _mux(inputs: list[str], out: str, audio_only: bool, title: str, is_cancelled: Optional[Callable[[], bool]]) -> None:
-    cmd = [_tool("ffmpeg"), "-y", "-hide_banner", "-loglevel", "error"]
-    for path in inputs:
-        cmd += ["-i", path]
-    if audio_only:
-        cmd += ["-vn", "-c:a", "libmp3lame", "-q:a", "2"]
-    else:
-        cmd += ["-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-movflags", "+faststart"] if len(inputs) == 2 else ["-c", "copy", "-movflags", "+faststart"]
-    cmd += ["-metadata", f"title={title}", out]
-    code, _, err = _run(cmd, is_cancelled)
-    if code != 0:
-        raise _fail(err, "ffmpeg failed")
-
-
-def _download_direct(info: dict, video: Optional[dict], audio: Optional[dict], dest_dir: str, base: str, on_progress, is_cancelled) -> str:
-    streams = []
-    for role, f in (("v", video), ("a", audio)):
-        if f:
-            streams.append((f, os.path.join(dest_dir, f".{base}.{role}.{f.get('ext', 'bin')}")))
-    try:
-        _download_streams(streams, on_progress, is_cancelled)
-    except Cancelled:
-        raise YtError("Cancelled") from None
-    except HttpError as exc:
-        raise YtError(str(exc)) from exc
-    if video:
-        mp4 = video.get("ext") == "mp4" and (audio is None or audio.get("ext") in ("m4a", "mp4"))
-        ext = "mp4" if mp4 else "mkv"
-    else:
-        ext = "mp3"
-    out = _unique_path(dest_dir, base, ext)
-    try:
-        _mux([p for _, p in streams], out, video is None, info["title"], is_cancelled)
-    finally:
-        for _, p in streams:
-            for leftover in (p, p + ".ghd", p + ".ghd.tmp"):
-                try:
-                    os.remove(leftover)
-                except OSError:
-                    pass
-    return out
+def fetch_audio(url: str, use_cache: bool = True, is_cancelled: Optional[Callable[[], bool]] = None) -> dict:
+    return _fetch_audio(url, url + "#audio", ["--extractor-args", "youtube:skip=dash,hls,translated_subs"], True, use_cache, is_cancelled)
 
 
 def best_audio(info: dict) -> Optional[dict]:
-    """Return the best audio-only format, preferring m4a for compatibility."""
     candidates = _audio_candidates(info.get("formats") or [])
     m4a = [f for f in candidates if f.get("ext") == "m4a"]
     return max(m4a or candidates, key=_rate, default=None)
@@ -496,28 +341,25 @@ def download_audio(
     info: dict, dest_dir: str, base: str, on_progress: Callable[[int, int, float], None],
     is_cancelled: Optional[Callable[[], bool]] = None,
 ) -> str:
-    """Download audio without converting it, preserving the source codec.
-
-    Unlike :func:`download` with ``mode='audio'`` this never re-encodes to MP3,
-    so lossy sources stay lossy and genuine lossless sources stay lossless.
-    """
     if not has_yt_tools():
         raise YtError("yt-dlp/ffmpeg not found")
     os.makedirs(dest_dir, exist_ok=True)
-    if time.time() - info.get("fetched_at", 0) > _STALE_AFTER:
-        info = fetch_info(info["url"], use_cache=False, is_cancelled=is_cancelled)
-    audio = best_audio(info)
-    if audio and _is_direct(audio):
-        ext = audio.get("ext") or "m4a"
-        out = _unique_path(dest_dir, base, ext)
+    for attempt in range(3):
+        if attempt or time.time() - info.get("fetched_at", 0) > _STALE_AFTER:
+            info = fetch_info(info["url"], use_cache=False, is_cancelled=is_cancelled)
+        audio = best_audio(info)
+        if not audio or not _is_direct(audio):
+            break
+        out = _unique_path(dest_dir, base, audio.get("ext") or "m4a")
         job = SegmentedDownload(audio["url"], out, headers=audio.get("http_headers"), connections=_CONNECTIONS, window=_WINDOW, on_progress=on_progress)
         try:
             job.run()
-        except Cancelled:
-            raise YtError("Cancelled") from None
-        except HttpError as exc:
-            raise YtError(str(exc)) from exc
-        return out
+            return out
+        except Exception as exc:
+            _rm(out)
+            if isinstance(exc, Cancelled) or (is_cancelled and is_cancelled()):
+                raise YtError("Cancelled") from None
+            logger.debug("Direct audio attempt %d failed: %s", attempt + 1, exc)
     out_base = _unique_base(dest_dir, base)
     args = ["--newline", "--no-simulate", "-f", "bestaudio/best", "--progress-template", _PROGRESS_TEMPLATE,
             "--print", "after_move:filepath", "-o", os.path.join(dest_dir, out_base.replace("%", "%%") + ".%(ext)s")]
@@ -542,7 +384,6 @@ def download_audio(
 
 
 def update_ytdlp_if_stale(days: int = 7) -> bool:
-    """Refresh the bundled yt-dlp executable when it is older than ``days``."""
     dest = _tool("yt-dlp")
     if not os.path.isfile(dest):
         return False
@@ -641,8 +482,8 @@ def download(
         raise YtError("yt-dlp/ffmpeg not found")
     os.makedirs(dest_dir, exist_ok=True)
     base = safe_filename(info["title"]) + (" [clip]" if clip else "")
-    for attempt in (0, 1):
-        if time.time() - info.get("fetched_at", 0) > _STALE_AFTER or attempt:
+    for attempt in range(3):
+        if attempt or time.time() - info.get("fetched_at", 0) > _STALE_AFTER:
             info = fetch_info(info["url"], use_cache=False, is_cancelled=is_cancelled)
         if mode == "audio":
             video, audio = None, _pick_audio(info, format_id, False)
@@ -651,17 +492,18 @@ def download(
             audio = None if video is None or _has(video, "acodec") else _pick_audio(info, "", video.get("ext") == "mp4")
         selected = [f for f in (video, audio) if f]
         if clip or not selected or not all(_is_direct(f) for f in selected):
-            return _download_fallback(info, dest_dir, base, mode, format_id, max_height, subtitle, clip, on_progress, is_cancelled)
+            break
         try:
             out = _download_direct(info, video, audio, dest_dir, base, on_progress, is_cancelled)
         except YtError as exc:
-            if attempt or "403" not in str(exc):
+            if is_cancelled and is_cancelled():
                 raise
+            logger.debug("Direct download attempt %d failed: %s", attempt + 1, exc)
             continue
         if subtitle:
             _fetch_subtitle(info, subtitle, os.path.splitext(out)[0], is_cancelled)
         return out
-    raise YtError("Download failed")
+    return _download_fallback(info, dest_dir, base, mode, format_id, max_height, subtitle, clip, on_progress, is_cancelled)
 
 
 def _install(url: str, dest: str, on_progress: Callable[[int, int], None], is_cancelled: Optional[Callable[[], bool]]) -> None:

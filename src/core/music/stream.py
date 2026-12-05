@@ -1,10 +1,10 @@
-"""Resolve YouTube Music sentinels into temporary, playable stream URLs."""
 from __future__ import annotations
 
 import logging
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -22,9 +22,10 @@ _NS = 'music_stream'
 _TTL = 25 * 60
 _MAX_TTL = 6 * 60 * 60
 _MARGIN = 10 * 60
-_CHUNK = 512 * 1024
-_KEEP = 4
-_ATTEMPTS = 5
+_CHUNK = 256 * 1024
+_KEEP = 3
+_IDLE = 15 * 60
+_ATTEMPTS = 8
 
 _lock = threading.Lock()
 _tools_lock = threading.Lock()
@@ -32,8 +33,19 @@ _memory: dict[str, dict] = {}
 _resolving: dict[str, threading.Lock] = {}
 _tracks: OrderedDict[str, _Track] = OrderedDict()
 _server = None
-_http = httpx.Client(timeout=httpx.Timeout(10, connect=5), follow_redirects=True,
-                     limits=httpx.Limits(max_connections=16, max_keepalive_connections=8))
+_warm_pool = ThreadPoolExecutor(3, thread_name_prefix='yt-warm')
+_inflight: set[str] = set()
+_bad: set[str] = set()
+_ytdlp = threading.Lock()
+_http = None
+
+
+def _client():
+    global _http
+    if _http is None:
+        from src.core.net import http_client
+        _http = http_client(15.0)
+    return _http
 
 
 def is_sentinel(url) -> bool:
@@ -64,7 +76,31 @@ def _apply(song: MusicItem, audio: dict) -> None:
         song.bitrate = int(rate)
 
 
+_VR = {'clientName': 'ANDROID_VR', 'clientVersion': '1.60.19', 'deviceMake': 'Oculus', 'deviceModel': 'Quest 3',
+       'osName': 'Android', 'osVersion': '12L', 'androidSdkVersion': 32, 'hl': 'en'}
+_VR_UA = 'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip'
+
+
+def _direct(vid: str) -> dict | None:
+    # one InnerTube call (~0.3s) instead of spawning yt-dlp (~1-2s); any failure -> yt-dlp path
+    try:
+        r = _client().post('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', timeout=5.0,
+                           headers={'User-Agent': _VR_UA, 'X-YouTube-Client-Name': '28', 'X-YouTube-Client-Version': _VR['clientVersion']},
+                           json={'videoId': vid, 'context': {'client': _VR}, 'contentCheckOk': True, 'racyCheckOk': True})
+        fmts = [f for f in r.json()['streamingData']['adaptiveFormats']
+                if f.get('url') and f.get('mimeType', '').startswith('audio/')]
+        fmts = [f for f in fmts if f.get('audioTrack', {}).get('audioIsDefault', True) and 'drmFamilies' not in f] or fmts
+        best = max(fmts, key=lambda f: ('mp4a.40.2' in f['mimeType'], 'mp4' in f['mimeType'], f.get('bitrate', 0)))
+        return {'url': best['url'], 'headers': {'User-Agent': _VR_UA}, 'ext': 'm4a' if 'mp4' in best['mimeType'] else 'webm',
+                'at': time.time()}
+    except Exception as exc:
+        logger.debug('Direct resolve failed: %s', exc)
+        return None
+
+
 def ensure_tools() -> None:
+    if provider.has_ytdlp():  # fast path needs only yt-dlp; ffmpeg/js download continues in background
+        return
     if provider.has_yt_tools():
         return
     with _tools_lock:
@@ -83,7 +119,7 @@ def _valid(result) -> bool:
     return expire - now > _MARGIN
 
 
-def resolve(song: MusicItem, fresh: bool = False) -> dict:
+def resolve(song: MusicItem, fresh: bool = False, cheap: bool = False) -> dict:
     url = str(getattr(song, 'download_url', '') or '')
     if url and not is_sentinel(url):
         if url.startswith('soulseek:'):
@@ -108,12 +144,26 @@ def resolve(song: MusicItem, fresh: bool = False) -> dict:
                     _memory[vid] = cached
                 return cached
 
+        if not fresh and vid not in _bad:
+            direct = _direct(vid)
+            if direct:
+                with _lock:
+                    _memory[vid] = direct
+                cache.save(_NS, vid, direct)
+                return direct
+        if cheap:
+            raise RuntimeError('No direct stream')
         ensure_tools()
-        info = provider.fetch_info(_watch_url(vid), use_cache=not fresh)
-        audio = provider.best_audio(info)
-        expired = audio and 'expire=' in str(audio.get('url')) and not _valid({'url': audio['url']})
-        if expired and not fresh:
-            audio = provider.best_audio(provider.fetch_info(_watch_url(vid), use_cache=False))
+        url = _watch_url(vid)
+        with _ytdlp:
+            try:
+                info = provider.fetch_audio(url, not fresh) if fresh or vid in _bad else provider.fetch_fast(url)
+            except Exception as exc:
+                logger.debug('Fast resolve failed, using full: %s', exc)
+                info = provider.fetch_audio(url, False)
+            audio = provider.best_audio(info)
+            if audio and 'expire=' in str(audio.get('url')) and not _valid({'url': audio['url']}) and not fresh:
+                audio = provider.best_audio(provider.fetch_audio(url, False))
         if not audio or not audio.get('url'):
             raise RuntimeError('No audio stream available for this track')
         _apply(song, audio)
@@ -135,6 +185,10 @@ class _Track:
         self.locks: dict[int, threading.Lock] = {}
         self.guard = threading.Lock()
         self.closed = threading.Event()
+        self.renewing = threading.Lock()
+        self.filling = False
+        self.active = 0
+        self.used = time.monotonic()
 
     def chunk(self, index: int) -> bytes:
         with self.guard:
@@ -144,6 +198,15 @@ class _Track:
             if data is None:
                 data = self._fetch(index)
             return data
+
+    def get(self, index: int) -> bytes:
+        for n in range(4):
+            try:
+                return self.chunk(index)
+            except Exception:
+                if n == 3 or self.closed.is_set():
+                    raise
+                self.closed.wait(1)
 
     def _fetch(self, index: int) -> bytes:
         start = index * _CHUNK
@@ -155,7 +218,7 @@ class _Track:
             try:
                 headers = {**source['headers'], 'Range': f'bytes={start}-{start + _CHUNK - 1}',
                            'Accept-Encoding': 'identity'}
-                response = _http.get(source['url'], headers=headers)
+                response = _client().get(source['url'], headers=headers, timeout=15.0)
                 response.raise_for_status()
                 body = response.content
                 if response.status_code == 206:
@@ -182,13 +245,13 @@ class _Track:
                 error = exc
                 logger.debug('Chunk %d attempt %d failed: %s', index, attempt + 1, exc)
                 status = getattr(getattr(exc, 'response', None), 'status_code', 0)
-                if status in (403, 404, 410) or attempt >= 2:
+                if status in (403, 404, 410) or attempt >= 1:
                     self._renew(source)
-                self.closed.wait(0.25 * (attempt + 1))
+                self.closed.wait(min(0.25 * (attempt + 1), 1.5))
         raise RuntimeError(f'Stream unavailable: {error}')
 
     def _renew(self, stale: dict) -> None:
-        with self.guard:
+        with self.renewing:
             if self.source is not stale or not is_sentinel(self.song.download_url):
                 return
             try:
@@ -197,6 +260,10 @@ class _Track:
                 logger.warning('Could not renew stream: %s', exc)
 
     def fill(self) -> None:
+        with self.guard:
+            if self.filling:
+                return
+            self.filling = True
         index = failures = 0
         while not self.closed.is_set() and index * _CHUNK < self.size:
             try:
@@ -227,8 +294,25 @@ class _Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         with _lock:
             track = _tracks.get(self.path.strip('/'))
+            if track is not None:
+                track.active += 1
+                _tracks.move_to_end(track.token)
         if track is None:
             self.send_error(404)
+            return
+        try:
+            self._respond(track, send_body)
+        finally:
+            with _lock:
+                track.active -= 1
+                track.used = time.monotonic()
+
+    def _respond(self, track: _Track, send_body: bool) -> None:
+        try:
+            track.get(0)
+        except Exception as exc:
+            logger.warning('Stream proxy failed: %s', exc)
+            self.send_error(502)
             return
         start, end = 0, track.size - 1
         ranged = self.headers.get('Range', '')
@@ -249,6 +333,12 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         try:
+            track.get(start // _CHUNK)
+        except Exception as exc:
+            logger.warning('Stream proxy failed: %s', exc)
+            self.send_error(502)
+            return
+        try:
             self.send_response(206 if ranged else 200)
             self.send_header('Content-Type', track.kind)
             self.send_header('Accept-Ranges', 'bytes')
@@ -259,7 +349,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             while send_body and start <= end:
                 index, offset = divmod(start, _CHUNK)
-                data = track.chunk(index)[offset:offset + end - start + 1]
+                data = track.get(index)[offset:offset + end - start + 1]
                 if not data:
                     return
                 self.wfile.write(data)
@@ -280,9 +370,11 @@ def _local_url(track: _Track) -> str:
         return f'http://127.0.0.1:{_server.server_address[1]}/{track.token}'
 
 
-def discard(song: MusicItem) -> None:
+def discard(song: MusicItem, bad: bool = False) -> None:
     vid = video_id(song)
     with _lock:
+        if bad:
+            _bad.add(vid)
         _memory.pop(vid, None)
         stale = [k for k, t in _tracks.items() if video_id(t.song) == vid]
         for key in stale:
@@ -290,18 +382,40 @@ def discard(song: MusicItem) -> None:
     cache.save(_NS, vid, {})
 
 
+def clear() -> None:
+    with _lock:
+        tracks = list(_tracks.values())
+        _tracks.clear()
+        _memory.clear()
+    for track in tracks:
+        track.closed.set()
+
+
 def shutdown() -> None:
+    global _http
     with _lock:
         tracks = list(_tracks.values())
         _tracks.clear()
     for track in tracks:
         track.closed.set()
-    _http.close()
+    _warm_pool.shutdown(wait=False, cancel_futures=True)
+    _http = None
     if _server is not None:
         threading.Thread(target=_server.shutdown, daemon=True).start()
 
 
-def prepare(song: MusicItem) -> str:
+def _evict() -> None:
+    now = time.monotonic()
+    for key, track in list(_tracks.items()):
+        if len(_tracks) <= _KEEP:
+            break
+        if track.active == 0:
+            t = _tracks.pop(key)
+            t.closed.set()
+            t.chunks.clear()
+
+
+def prepare(song: MusicItem, cheap: bool = False) -> str:
     vid = video_id(song)
     with _lock:
         for key, track in _tracks.items():
@@ -311,26 +425,37 @@ def prepare(song: MusicItem) -> str:
         else:
             track = None
     if track is None:
-        source = resolve(song)
+        source = resolve(song, cheap=cheap)
         if '.m3u8' in source['url'] or '/manifest/' in source['url']:
             return source['url']
         track = _Track(song, source)
         track.chunk(0)
         with _lock:
             _tracks[track.token] = track
-            while len(_tracks) > _KEEP:
-                _tracks.popitem(last=False)[1].closed.set()
+            _evict()
     threading.Thread(target=track.fill, daemon=True).start()
     return _local_url(track)
 
 
-def warm(songs: list) -> None:
-    for song in songs:
-        if is_sentinel(song.download_url):
-            try:
-                resolve(song)
-            except Exception as exc:
-                logger.debug('Warm-up failed: %s', exc)
+def _warm_one(song: MusicItem, vid: str) -> None:
+    try:
+        resolve(song, cheap=True)
+    except Exception as exc:
+        logger.debug('Warm-up failed: %s', exc)
+    finally:
+        _inflight.discard(vid)
+
+
+def warm(songs: list, limit: int = 6) -> None:
+    for song in songs[:limit]:
+        if not is_sentinel(song.download_url):
+            continue
+        vid = video_id(song)
+        with _lock:
+            if vid in _inflight or _valid(_memory.get(vid)):
+                continue
+            _inflight.add(vid)
+        _warm_pool.submit(_warm_one, song, vid)
 
 
 def download(song: MusicItem, dest_dir: str, on_progress, is_cancelled=None) -> str:
@@ -338,7 +463,13 @@ def download(song: MusicItem, dest_dir: str, on_progress, is_cancelled=None) -> 
     if not vid:
         raise RuntimeError('This track has no YouTube Music id')
     ensure_tools()
-    info = provider.fetch_info(_watch_url(vid), use_cache=False, is_cancelled=is_cancelled)
+    url = _watch_url(vid)
+    try:
+        info = provider.fetch_fast(url, is_cancelled)
+    except Exception:
+        if is_cancelled and is_cancelled():
+            raise
+        info = provider.fetch_info(url, use_cache=False, is_cancelled=is_cancelled)
     artist = (getattr(song, 'artist', '') or '').split(',')[0].strip()
     title = getattr(song, 'title', '') or 'Unknown'
     base = provider.safe_filename(f'{artist} - {title}' if artist else title)

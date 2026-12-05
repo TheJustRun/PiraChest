@@ -13,6 +13,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field, fields
 from datetime import datetime, timezone
 from PySide6.QtCore import QObject, QTimer, Signal
+from src.core import credentials
 from src.core import system as host
 logger = logging.getLogger(__name__)
 
@@ -265,6 +266,7 @@ DOWNLOAD_DIR_SUBFOLDERS: dict[str, str] = {
     'download_dir_anime': 'anime',
     'download_dir_youtube': 'youtube',
     'download_dir_manga': 'manga',
+    'download_dir_books': 'books',
     'download_dir_tbhb': 'tbhb',
 }
 
@@ -318,6 +320,7 @@ class Settings:
     download_dir_anime: str = _dir_field('download_dir_anime')
     download_dir_youtube: str = _dir_field('download_dir_youtube')
     download_dir_manga: str = _dir_field('download_dir_manga')
+    download_dir_books: str = _dir_field('download_dir_books')
     download_dir_tbhb: str = _dir_field('download_dir_tbhb')
     speed_limit: int = 0
     upload_speed_limit: int = 0
@@ -331,6 +334,18 @@ class Settings:
     theme_mode: str = ThemeMode.DARK
     theme_preset: str | None = None
     animations_enabled: bool = True
+    music_disc_because: bool = True
+    music_disc_mix: bool = True
+    music_disc_library: bool = True
+    music_disc_albums: bool = True
+    music_disc_artists: bool = True
+    music_disc_new_from: bool = True
+    music_disc_new_albums: bool = False
+    music_disc_popular: bool = False
+    music_disc_popular_artists: bool = False
+    music_synced_lyrics: bool = True
+    occasions_enabled: bool = True
+    occasions_ambient: bool = True
     hide_vpn_disclaimer: bool = False
     onboarding_completed: bool = False
     sync_prompt_shown: bool = False
@@ -345,6 +360,11 @@ class Settings:
     minerva_extract_roms: bool = False
     music_enabled: bool = False
     books_enabled: bool = False
+    books_languages: str = ''
+    books_formats: str = ''
+    annas_base_url: str = 'https://annas-archive.is'
+    annas_mirrors: str = ''
+    annas_libgen_mirrors: str = ''
     tv_enabled: bool = False
     tv_stream_enabled: bool = True
     tv_stream_addon_base: str = 'https://torrentio.strem.fun'
@@ -436,6 +456,23 @@ class Settings:
 
     keyboard_shortcuts: dict = field(default_factory=dict)
     nav_order: list = field(default_factory=list)
+    home_enabled: bool = True
+    home_show_welcome: bool = True
+    home_show_splash: bool = True
+    home_show_featured: bool = True
+    home_featured_rotate: bool = True
+    home_rotate_seconds: int = 9
+    home_continue_limit: int = 12
+    home_show_continue: bool = True
+    home_show_trending_games: bool = True
+    home_show_recent_games: bool = True
+    home_show_trending_tv: bool = True
+    home_show_trending_anime: bool = True
+    home_show_new_anime: bool = True
+    home_show_popular_manga: bool = True
+    home_show_new_manga: bool = True
+    home_show_playlists: bool = True
+    home_row_order: list = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -466,7 +503,7 @@ _INVALID = object()
 _NET_PROXY_TYPES = frozenset(('none', 'http', 'socks5'))
 _NET_BOOL_KEYS = ('proxy_peers', 'force_proxy', 'anonymous', 'require_encryption', 'dht', 'lsd', 'upnp',
                   'block_ipv6', 'private_history')
-_NET_TEXT_KEYS = ('proxy_host', 'proxy_user', 'proxy_pass', 'bind')
+_NET_TEXT_KEYS = ('proxy_host', 'proxy_user', 'proxy_pass', 'bind', 'dns', 'dns2')
 _MAX_NET_TEXT = 2048
 
 
@@ -507,6 +544,8 @@ _RANGES: dict[str, tuple[float, float]] = {
     'sailseek_max_results': (5, 100),
     'sailseek_delay_ms': (250, 2000),
     'debrid_timeout': (60, 7200),
+    'home_rotate_seconds': (3, 60),
+    'home_continue_limit': (3, 30),
 }
 
 
@@ -627,6 +666,7 @@ def _remove_path(path: str, attempts: int = 6) -> bool:
 
 WIPE_CATEGORIES: tuple[tuple[str, bool], ...] = (
     ('settings', True),
+    ('credentials', True),
     ('themes', True),
     ('cache', True),
     ('library', True),
@@ -640,6 +680,11 @@ ALL_WIPE_CATEGORIES = tuple(c[0] for c in WIPE_CATEGORIES)
 def _is_settings_name(name: str) -> bool:
     low = name.lower()
     return low.startswith(('pirachest_settings.json', 'minerva_settings.json'))
+
+
+def _is_credentials_name(name: str) -> bool:
+    low = name.lower()
+    return low.startswith('credentials.') or low == credentials.LEGACY_TOKEN_FILE
 
 
 def _is_theme_name(name: str) -> bool:
@@ -662,6 +707,8 @@ def wipe_targets(categories) -> dict[str, list[str]]:
     if 'settings' in chosen:
         result['settings'] += [p for p in _listdir(paths.config_dir) if _is_settings_name(os.path.basename(p))]
         result['settings'] += [_LEGACY_ROOT_SETTINGS_FILE, _LEGACY_ROOT_SETTINGS_FILE + '.corrupt']
+    if 'credentials' in chosen:
+        result['credentials'] += credentials.files()
     if 'themes' in chosen:
         result['themes'] += [p for p in _listdir(paths.config_dir) + _listdir(root)
                              if _is_theme_name(os.path.basename(p))]
@@ -679,14 +726,17 @@ def wipe_targets(categories) -> dict[str, list[str]]:
                 result['other'].append(p)
         for p in _listdir(paths.config_dir):
             name = os.path.basename(p)
-            if not _is_settings_name(name) and not _is_theme_name(name):
+            if not (_is_settings_name(name) or _is_theme_name(name) or _is_credentials_name(name)):
                 result['other'].append(p)
     return result
 
 
 def wipe_all_app_data(categories=None) -> list[str]:
     failures: list[str] = []
-    for targets in wipe_targets(ALL_WIPE_CATEGORIES if categories is None else categories).values():
+    by_category = wipe_targets(ALL_WIPE_CATEGORIES if categories is None else categories)
+    if by_category.pop('credentials', None) is not None:
+        failures += credentials.wipe()
+    for targets in by_category.values():
         for target in targets:
             if os.path.lexists(target) and not _remove_path(target):
                 failures.append(target)
@@ -751,6 +801,7 @@ _SETTINGS_FILE = os.path.join(_CONFIG_DIR, 'pirachest_settings.json')
 _LEGACY_SETTINGS_FILE = os.path.join(_CONFIG_DIR, 'minerva_settings.json')
 _LEGACY_ROOT_CONFIG_DIR = os.path.join(_PROJECT_ROOT, '.config')
 _LEGACY_ROOT_SETTINGS_FILE = os.path.join(_LEGACY_ROOT_CONFIG_DIR, 'pirachest_settings.json')
+credentials.configure(_CONFIG_DIR)
 _run_pending_wipe()
 paths.ensure_dirs()
 
@@ -951,13 +1002,17 @@ def continue_store() -> ContinueStore:
 _SETTINGS_BACKUP_FORMAT = 'pirachest-settings-backup'
 _SETTINGS_BACKUP_VERSION = 1
 _MAX_BACKUP_BYTES = 4 * 1024 * 1024
-_BACKUP_LOCAL_ONLY = frozenset({'experimental_acknowledged'})
+_BACKUP_LOCAL_ONLY = frozenset({
+    'experimental_acknowledged',
+})
 
 
 def settings_backup_payload() -> dict:
     data = settings.to_dict()
     for key in _BACKUP_LOCAL_ONLY:
         data.pop(key, None)
+    if isinstance(data.get('net'), dict):
+        data['net'] = {k: v for k, v in data['net'].items() if k not in ('proxy_user', 'proxy_pass')}
     return {
         'app': _APP_NAME,
         'format': _SETTINGS_BACKUP_FORMAT,
@@ -1086,15 +1141,22 @@ def set_tab_enabled(scope: str, key: str, value: bool) -> bool:
     return True
 
 NAV_SOURCE_KEYS = ('minerva', 'pc_games', 'music', 'books', 'youtube', 'tv', 'tbhb')
+HOME_ROW_KEYS = ('continue', 'trending_games', 'recent_games', 'trending_tv', 'trending_anime',
+                 'new_anime', 'popular_manga', 'new_manga', 'playlists')
+
+def _ordered(saved, keys: tuple[str, ...]) -> list[str]:
+    order: list[str] = []
+    for key in saved if isinstance(saved, list) else ():
+        if key in keys and key not in order:
+            order.append(key)
+    order.extend(key for key in keys if key not in order)
+    return order
 
 def nav_order() -> list[str]:
-    saved = settings.nav_order if isinstance(settings.nav_order, list) else []
-    order: list[str] = []
-    for key in saved:
-        if key in NAV_SOURCE_KEYS and key not in order:
-            order.append(key)
-    order.extend(key for key in NAV_SOURCE_KEYS if key not in order)
-    return order
+    return _ordered(settings.nav_order, NAV_SOURCE_KEYS)
+
+def home_row_order() -> list[str]:
+    return _ordered(settings.home_row_order, HOME_ROW_KEYS)
 
 def apply_settings(**kwargs) -> None:
     for key, value in kwargs.items():

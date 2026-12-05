@@ -596,7 +596,7 @@ class _PipWindow(QWidget):
         self._save_timer.setInterval(350)
         self._save_timer.timeout.connect(self.save_geometry)
         self.setMinimumSize(self._MIN_W, self._MIN_VH + self._player._BAR_H)
-        player._video_widget.videoSink().videoSizeChanged.connect(self._on_video_size)
+        player._video_widget.videoSizeChanged.connect(self._on_video_size)
 
     @property
     def resizing(self) -> bool:
@@ -631,7 +631,7 @@ class _PipWindow(QWidget):
             self.show()
 
     def _aspect(self) -> float:
-        size = self._player._video_widget.videoSink().videoSize()
+        size = self._player._video_widget.videoSize()
         return size.width() / size.height() if size.isValid() and size.height() > 0 else 16 / 9
 
     def _min_w(self, aspect: float) -> int:

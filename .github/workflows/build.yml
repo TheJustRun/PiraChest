@@ -97,9 +97,13 @@ jobs:
             echo "is_new=true" >> "$GITHUB_OUTPUT"
           fi
 
+  libmpv:
+    name: libmpv
+    uses: ./.github/workflows/build-libmpv.yml
+
   build-windows:
     name: Windows
-    needs: version
+    needs: [ version, libmpv ]
     uses: ./.github/workflows/build-windows.yml
     with:
       base_build: ${{ needs.version.outputs.base_build }}
@@ -112,7 +116,7 @@ jobs:
 
   build-linux:
     name: Linux
-    needs: version
+    needs: [ version, libmpv ]
     uses: ./.github/workflows/build-linux.yml
     with:
       base_build: ${{ needs.version.outputs.base_build }}
@@ -125,7 +129,7 @@ jobs:
 
   build-macos:
     name: macOS
-    needs: version
+    needs: [ version, libmpv ]
     uses: ./.github/workflows/build-macos.yml
     with:
       base_build: ${{ needs.version.outputs.base_build }}

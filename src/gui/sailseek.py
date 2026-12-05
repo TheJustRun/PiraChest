@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import sys
+import threading
 import time
 import difflib
 import unicodedata
@@ -1875,6 +1876,17 @@ class _SearchEdit(QLineEdit):
         super().keyPressEvent(event)
 
 
+class _EventHotKeyID(ctypes.Structure):
+    _fields_ = [('signature', ctypes.c_uint32), ('id', ctypes.c_uint32)]
+
+
+class _EventTypeSpec(ctypes.Structure):
+    _fields_ = [('event_class', ctypes.c_uint32), ('event_kind', ctypes.c_uint32)]
+
+
+_MAC_HANDLER = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+_X11_ERROR = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+
 if sys.platform == 'win32':
     import ctypes.wintypes as _wintypes
 
@@ -1885,9 +1897,67 @@ if sys.platform == 'win32':
     _user32.UnregisterHotKey.restype = _wintypes.BOOL
     _user32.VkKeyScanW.argtypes = [_wintypes.WCHAR]
     _user32.VkKeyScanW.restype = ctypes.c_short
+    _x11 = None
+    _carbon = None
+elif sys.platform.startswith('linux'):
+    _wintypes = None
+    _user32 = None
+    _carbon = None
+    _x11 = None
+    for _lib_name in ('libX11.so.6', 'libX11.so'):
+        try:
+            _x11 = ctypes.CDLL(_lib_name)
+            break
+        except OSError:
+            continue
+    if _x11 is not None:
+        _x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        _x11.XOpenDisplay.restype = ctypes.c_void_p
+        _x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        _x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        _x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        _x11.XGrabKey.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint, ctypes.c_ulong,
+                                  ctypes.c_int, ctypes.c_int, ctypes.c_int]
+        _x11.XGrabKey.restype = ctypes.c_int
+        _x11.XUngrabKey.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint, ctypes.c_ulong]
+        _x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        _x11.XStringToKeysym.argtypes = [ctypes.c_char_p]
+        _x11.XStringToKeysym.restype = ctypes.c_ulong
+        _x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        _x11.XKeysymToKeycode.restype = ctypes.c_uint
+        _x11.XPending.argtypes = [ctypes.c_void_p]
+        _x11.XPending.restype = ctypes.c_int
+        _x11.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        _x11.XNextEvent.restype = ctypes.c_int
+        _x11.XSetErrorHandler.argtypes = [ctypes.c_void_p]
+        _x11.XSetErrorHandler.restype = ctypes.c_void_p
+elif sys.platform == 'darwin':
+    _wintypes = None
+    _user32 = None
+    _x11 = None
+    _carbon = None
+    try:
+        _carbon = ctypes.CDLL('/System/Library/Frameworks/Carbon.framework/Carbon')
+    except OSError:
+        _carbon = None
+    if _carbon is not None:
+        _carbon.RegisterEventHotKey.argtypes = [ctypes.c_uint32, ctypes.c_uint32, _EventHotKeyID,
+                                                ctypes.c_void_p, ctypes.c_uint32,
+                                                ctypes.POINTER(ctypes.c_void_p)]
+        _carbon.RegisterEventHotKey.restype = ctypes.c_int32
+        _carbon.UnregisterEventHotKey.argtypes = [ctypes.c_void_p]
+        _carbon.GetApplicationEventTarget.argtypes = []
+        _carbon.GetApplicationEventTarget.restype = ctypes.c_void_p
+        _carbon.InstallEventHandler.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong,
+                                                ctypes.POINTER(_EventTypeSpec), ctypes.c_void_p,
+                                                ctypes.POINTER(ctypes.c_void_p)]
+        _carbon.InstallEventHandler.restype = ctypes.c_int32
+        _carbon.RemoveEventHandler.argtypes = [ctypes.c_void_p]
 else:
     _wintypes = None
     _user32 = None
+    _x11 = None
+    _carbon = None
 
 
 _VK_KEYS = {
@@ -1935,6 +2005,66 @@ def _vk_for_key(key: int, char: str) -> Optional[int]:
     return None
 
 
+_X11_KEYSYMS = {
+    Qt.Key.Key_Space: 'space', Qt.Key.Key_Escape: 'Escape', Qt.Key.Key_Tab: 'Tab',
+    Qt.Key.Key_Backtab: 'ISO_Left_Tab', Qt.Key.Key_Backspace: 'BackSpace',
+    Qt.Key.Key_Return: 'Return', Qt.Key.Key_Enter: 'Return', Qt.Key.Key_Insert: 'Insert',
+    Qt.Key.Key_Delete: 'Delete', Qt.Key.Key_Home: 'Home', Qt.Key.Key_End: 'End',
+    Qt.Key.Key_PageUp: 'Prior', Qt.Key.Key_PageDown: 'Next', Qt.Key.Key_Left: 'Left',
+    Qt.Key.Key_Up: 'Up', Qt.Key.Key_Right: 'Right', Qt.Key.Key_Down: 'Down',
+    Qt.Key.Key_CapsLock: 'Caps_Lock', Qt.Key.Key_NumLock: 'Num_Lock',
+    Qt.Key.Key_ScrollLock: 'Scroll_Lock', Qt.Key.Key_Print: 'Print', Qt.Key.Key_Pause: 'Pause',
+}
+
+_MAC_CHARS = {
+    'a': 0x00, 's': 0x01, 'd': 0x02, 'f': 0x03, 'h': 0x04, 'g': 0x05, 'z': 0x06, 'x': 0x07,
+    'c': 0x08, 'v': 0x09, 'b': 0x0B, 'q': 0x0C, 'w': 0x0D, 'e': 0x0E, 'r': 0x0F, 'y': 0x10,
+    't': 0x11, '1': 0x12, '2': 0x13, '3': 0x14, '4': 0x15, '6': 0x16, '5': 0x17, '=': 0x18,
+    '9': 0x19, '7': 0x1A, '-': 0x1B, '8': 0x1C, '0': 0x1D, ']': 0x1E, 'o': 0x1F, 'u': 0x20,
+    '[': 0x21, 'i': 0x22, 'p': 0x23, 'l': 0x25, 'j': 0x26, "'": 0x27, 'k': 0x28, ';': 0x29,
+    '\\': 0x2A, ',': 0x2B, '/': 0x2C, 'n': 0x2D, 'm': 0x2E, '.': 0x2F, '`': 0x32,
+}
+
+_MAC_KEYS = {
+    Qt.Key.Key_Space: 0x31, Qt.Key.Key_Return: 0x24, Qt.Key.Key_Enter: 0x24,
+    Qt.Key.Key_Tab: 0x30, Qt.Key.Key_Backspace: 0x33, Qt.Key.Key_Escape: 0x35,
+    Qt.Key.Key_Insert: 0x72, Qt.Key.Key_Delete: 0x75, Qt.Key.Key_Home: 0x73,
+    Qt.Key.Key_End: 0x77, Qt.Key.Key_PageUp: 0x74, Qt.Key.Key_PageDown: 0x79,
+    Qt.Key.Key_Left: 0x7B, Qt.Key.Key_Right: 0x7C, Qt.Key.Key_Up: 0x7E,
+    Qt.Key.Key_Down: 0x7D, Qt.Key.Key_CapsLock: 0x39, Qt.Key.Key_Print: 0x69,
+    Qt.Key.Key_Pause: 0x71,
+}
+_MAC_KEYS.update({
+    Qt.Key.Key_F1: 0x7A, Qt.Key.Key_F2: 0x78, Qt.Key.Key_F3: 0x63, Qt.Key.Key_F4: 0x76,
+    Qt.Key.Key_F5: 0x60, Qt.Key.Key_F6: 0x61, Qt.Key.Key_F7: 0x62, Qt.Key.Key_F8: 0x64,
+    Qt.Key.Key_F9: 0x65, Qt.Key.Key_F10: 0x6D, Qt.Key.Key_F11: 0x67, Qt.Key.Key_F12: 0x6F,
+})
+
+
+def _x11_keycode(display, key: int, char: str) -> int:
+    name = _X11_KEYSYMS.get(key)
+    if name is None:
+        if int(Qt.Key.Key_A) <= key <= int(Qt.Key.Key_Z) or int(Qt.Key.Key_0) <= key <= int(Qt.Key.Key_9):
+            name = chr(key).lower()
+        elif int(Qt.Key.Key_F1) <= key <= int(Qt.Key.Key_F24):
+            name = f'F{key - int(Qt.Key.Key_F1) + 1}'
+        elif char and len(char) == 1 and char.isprintable():
+            name = char.lower()
+    if not name:
+        return 0
+    sym = int(_x11.XStringToKeysym(name.encode()))
+    return int(_x11.XKeysymToKeycode(display, sym)) if sym else 0
+
+
+def _mac_keycode(key: int, char: str) -> Optional[int]:
+    code = _MAC_KEYS.get(key)
+    if code is not None:
+        return code
+    if char and len(char) == 1:
+        return _MAC_CHARS.get(char.lower())
+    return None
+
+
 def _global_safe(sequence_text: str) -> bool:
     try:
         sequence = QKeySequence(str(sequence_text or '').strip())
@@ -1971,13 +2101,21 @@ class _HotkeyFilter(QAbstractNativeEventFilter):
 
 class GlobalHotkey(QObject):
     triggered = Signal()
-    _FILTER_EVENTS = (b'windows_generic_MSG', b'windows_dispatcher_MSG')
 
     def __init__(self, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
         self.hotkey_id = _HOTKEY_ID
         self._registered = False
         self._filter: Optional[_HotkeyFilter] = None
+        self._x_display = None
+        self._x_thread: Optional[threading.Thread] = None
+        self._x_stop: Optional[threading.Event] = None
+        self._x_root = 0
+        self._x_keycode = 0
+        self._x_mods: tuple = ()
+        self._mac_ref = None
+        self._mac_handler = None
+        self._mac_handler_ref = None
         self.error = ''
 
     @property
@@ -1987,9 +2125,6 @@ class GlobalHotkey(QObject):
     def register(self, sequence_text: str) -> bool:
         self.unregister()
         self.error = ''
-        if sys.platform != 'win32' or _user32 is None:
-            self.error = tr('sailseek.hotkey_windows_only', 'Global shortcuts need Windows')
-            return False
         sequence = QKeySequence(str(sequence_text or '').strip())
         if sequence.count() != 1 or sequence.isEmpty():
             self.error = tr('sailseek.hotkey_invalid', 'Invalid shortcut')
@@ -1997,6 +2132,25 @@ class GlobalHotkey(QObject):
         combo = sequence[0]
         key = int(combo.key())
         modifiers = combo.keyboardModifiers()
+        char = ''
+        try:
+            if 0 < key < 0x110000:
+                char = chr(key)
+        except ValueError:
+            char = ''
+        if sys.platform == 'win32':
+            return self._register_windows(key, char, modifiers)
+        if sys.platform.startswith('linux'):
+            return self._register_x11(key, char, modifiers)
+        if sys.platform == 'darwin':
+            return self._register_mac(key, char, modifiers)
+        self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+        return False
+
+    def _register_windows(self, key: int, char: str, modifiers) -> bool:
+        if _user32 is None:
+            self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+            return False
         mods = 0
         if modifiers & Qt.KeyboardModifier.ControlModifier:
             mods |= MOD_CONTROL
@@ -2006,12 +2160,6 @@ class GlobalHotkey(QObject):
             mods |= MOD_SHIFT
         if modifiers & Qt.KeyboardModifier.MetaModifier:
             mods |= MOD_WIN
-        char = ''
-        try:
-            if 0 < key < 0x110000:
-                char = chr(key)
-        except ValueError:
-            char = ''
         vk = _vk_for_key(key, char)
         if vk is None:
             self.error = tr('sailseek.hotkey_unsupported', 'That key cannot be used as a global shortcut')
@@ -2036,6 +2184,134 @@ class GlobalHotkey(QObject):
         self._registered = True
         return True
 
+    def _register_x11(self, key: int, char: str, modifiers) -> bool:
+        if _x11 is None:
+            self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+            return False
+        if (os.environ.get('XDG_SESSION_TYPE', '').lower() == 'wayland'
+                or os.environ.get('QT_QPA_PLATFORM', '').lower().startswith('wayland')):
+            self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+            return False
+        try:
+            display = _x11.XOpenDisplay(None)
+        except Exception:
+            display = None
+        if not display:
+            self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+            return False
+        root = int(_x11.XDefaultRootWindow(display))
+        code = _x11_keycode(display, key, char)
+        if not code:
+            _x11.XCloseDisplay(display)
+            self.error = tr('sailseek.hotkey_unsupported', 'That key cannot be used as a global shortcut')
+            return False
+        mods = 0
+        if modifiers & Qt.KeyboardModifier.ShiftModifier:
+            mods |= 1 << 0
+        if modifiers & Qt.KeyboardModifier.ControlModifier:
+            mods |= 1 << 2
+        if modifiers & Qt.KeyboardModifier.AltModifier:
+            mods |= 1 << 3
+        if modifiers & Qt.KeyboardModifier.MetaModifier:
+            mods |= 1 << 6
+        grabs = tuple(dict.fromkeys(mods | extra for extra in (0, 2, 16, 18)))
+        errors: list = []
+
+        def _on_error(_d, _e):
+            errors.append(1)
+            return 0
+
+        callback = _X11_ERROR(_on_error)
+        previous = None
+        try:
+            previous = _x11.XSetErrorHandler(ctypes.cast(callback, ctypes.c_void_p))
+            for value in grabs:
+                _x11.XGrabKey(display, code, value, root, 1, 1, 1)
+            _x11.XSync(display, 0)
+        finally:
+            if previous is not None:
+                _x11.XSetErrorHandler(previous)
+        if errors:
+            for value in grabs:
+                _x11.XUngrabKey(display, code, value, root)
+            _x11.XSync(display, 0)
+            _x11.XCloseDisplay(display)
+            self.error = tr('sailseek.hotkey_conflict', 'Shortcut is already in use ({code})', code=1)
+            return False
+        self._x_display = display
+        self._x_root = root
+        self._x_keycode = code
+        self._x_mods = grabs
+        self._x_stop = threading.Event()
+        self._x_thread = threading.Thread(target=self._x11_loop, args=(display, self._x_stop),
+                                          name='sailseek-hotkey', daemon=True)
+        self._x_thread.start()
+        self._registered = True
+        return True
+
+    def _x11_loop(self, display, stop: threading.Event) -> None:
+        buf = ctypes.create_string_buffer(192)
+        try:
+            while not stop.is_set():
+                while _x11.XPending(display):
+                    _x11.XNextEvent(display, buf)
+                    if ctypes.cast(buf, ctypes.POINTER(ctypes.c_int))[0] == 2:
+                        self.fire()
+                stop.wait(0.05)
+        except Exception:
+            logger.debug('Global hotkey loop stopped', exc_info=True)
+
+    def _register_mac(self, key: int, char: str, modifiers) -> bool:
+        if _carbon is None:
+            self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+            return False
+        code = _mac_keycode(key, char)
+        if code is None:
+            self.error = tr('sailseek.hotkey_unsupported', 'That key cannot be used as a global shortcut')
+            return False
+        mods = 0
+        if modifiers & Qt.KeyboardModifier.ShiftModifier:
+            mods |= 0x0200
+        if modifiers & Qt.KeyboardModifier.AltModifier:
+            mods |= 0x0800
+        if modifiers & Qt.KeyboardModifier.MetaModifier:
+            mods |= 0x0100
+        if modifiers & Qt.KeyboardModifier.ControlModifier:
+            mods |= 0x1000
+        ref = ctypes.c_void_p()
+        try:
+            status = _carbon.RegisterEventHotKey(code, mods, _EventHotKeyID(0x50524348, 1),
+                                                 None, 0, ctypes.byref(ref))
+        except Exception:
+            logger.exception('RegisterEventHotKey failed')
+            status = -1
+        if status != 0:
+            self.error = tr('sailseek.hotkey_conflict', 'Shortcut is already in use ({code})', code=status)
+            return False
+        spec = _EventTypeSpec(0x6B657962, 5)
+        handler_ref = ctypes.c_void_p()
+        callback = _MAC_HANDLER(self._mac_fired)
+        try:
+            status = _carbon.InstallEventHandler(_carbon.GetApplicationEventTarget(),
+                                                 ctypes.cast(callback, ctypes.c_void_p), 1,
+                                                 ctypes.byref(spec), None, ctypes.byref(handler_ref))
+        except Exception:
+            logger.exception('InstallEventHandler failed')
+            status = -1
+        if status != 0:
+            _carbon.UnregisterEventHotKey(ref)
+            self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+            return False
+        self._mac_ref = ref
+        self._mac_handler = callback
+        self._mac_handler_ref = handler_ref
+        self._registered = True
+        return True
+
+    def _mac_fired(self, _call, _event, _user) -> int:
+        self.fire()
+        return 0
+
     def unregister(self) -> None:
         app = QApplication.instance()
         if self._filter is not None and app is not None:
@@ -2049,6 +2325,32 @@ class GlobalHotkey(QObject):
                 _user32.UnregisterHotKey(None, self.hotkey_id)
             except Exception:
                 logger.debug('Could not unregister the SailSeek hotkey', exc_info=True)
+        stop, self._x_stop = self._x_stop, None
+        if stop is not None:
+            stop.set()
+        thread, self._x_thread = self._x_thread, None
+        if thread is not None:
+            with suppress(Exception):
+                thread.join(0.3)
+        display, self._x_display = self._x_display, None
+        if display and _x11 is not None:
+            try:
+                for value in self._x_mods:
+                    _x11.XUngrabKey(display, self._x_keycode, value, self._x_root)
+                _x11.XSync(display, 0)
+                _x11.XCloseDisplay(display)
+            except Exception:
+                logger.debug('Could not release the X11 hotkey', exc_info=True)
+        self._x_mods = ()
+        if self._mac_handler_ref is not None and _carbon is not None:
+            with suppress(Exception):
+                _carbon.RemoveEventHandler(self._mac_handler_ref)
+        if self._mac_ref is not None and _carbon is not None:
+            with suppress(Exception):
+                _carbon.UnregisterEventHotKey(self._mac_ref)
+        self._mac_ref = None
+        self._mac_handler = None
+        self._mac_handler_ref = None
         self._registered = False
 
     def fire(self) -> None:
@@ -2106,7 +2408,6 @@ class SailSeekController(QObject):
         self._yt_info: Optional[dict] = None
         register_locale_refresh(self, self._on_locale_changed)
         self.register_shortcut()
-        QTimer.singleShot(1500, self._prewarm)
 
 
     @property
@@ -2114,14 +2415,6 @@ class SailSeekController(QObject):
         if self._window is None:
             self._window = SailSeekWindow(self)
         return self._window
-
-    def _prewarm(self) -> None:
-        if self._closed or self._window is not None:
-            return
-        try:
-            _ = self.window
-        except Exception:
-            logger.debug('SailSeek prewarm failed', exc_info=True)
 
     def status_text(self) -> str:
         return self._status

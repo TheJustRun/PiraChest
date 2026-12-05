@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from difflib import SequenceMatcher
 
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPropertyAnimation, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon
@@ -69,6 +70,32 @@ def enabled() -> bool:
 
 def entries(key: str) -> list[str]:
     return list(_load().get(key, ()))
+
+
+def _close(needle: str, value: str) -> bool:
+    if needle in value:
+        return True
+    if len(needle) < 3:
+        return False
+    for part in [value, *value.split()]:
+        head = part[:len(needle)]
+        if len(head) >= 3 and SequenceMatcher(None, needle, head).ratio() >= 0.75:
+            return True
+    return False
+
+
+def matches(key: str, text: str) -> list[str]:
+    values = entries(key)
+    needle = ' '.join((text or '').split()).casefold()
+    if not needle:
+        return values
+    found = []
+    for value in values:
+        folded = ' '.join(value.split()).casefold()
+        if folded != needle and _close(needle, folded):
+            found.append((0 if folded.startswith(needle) else 1, len(found), value))
+    found.sort()
+    return [value for _rank, _idx, value in found]
 
 
 def record(key: str, text: str) -> None:
@@ -189,7 +216,7 @@ class _HistoryView(FlyoutViewBase):
         row.addWidget(clear_btn)
         self._layout.addWidget(head)
 
-        values = entries(self._owner.key)
+        values = self._owner.current()
         if not values:
             empty = CaptionLabel(tr('search.no_history', default='No recent searches yet'), self)
             empty.setContentsMargins(10, 6, 10, 8)
@@ -242,7 +269,7 @@ class _HistoryView(FlyoutViewBase):
 
     def _remove(self, value: str) -> None:
         remove(self._owner.key, value)
-        if entries(self._owner.key):
+        if self._owner.current():
             self.reload()
             self._owner.popup.refresh()
         else:
@@ -391,6 +418,14 @@ class _HistoryPopup(QWidget):
     def refresh(self) -> None:
         self._resize(self._width)
 
+    def update_for(self, edit) -> None:
+        if not self.isVisible() or self._closing:
+            self.show_for(edit)
+            return
+        self.reload()
+        self._resize(max(240, edit.width()))
+        self.position_for(edit)
+
 
 class _Attacher(QObject):
     def __init__(self, edit, key: str, on_pick=None):
@@ -408,6 +443,7 @@ class _Attacher(QObject):
         self._record_timer.setInterval(1200)
         self._record_timer.timeout.connect(self._record_pending)
         self._pending = ''
+        self._suppress = False
         edit.installEventFilter(self)
         edit.textChanged.connect(self._on_text_changed)
         edit.returnPressed.connect(self._record_now)
@@ -428,9 +464,16 @@ class _Attacher(QObject):
             return
         self._record_now()
 
+    def current(self) -> list[str]:
+        return matches(self.key, self.edit.text())
+
     def pick(self, value: str) -> None:
         self.hide()
-        self.edit.setText(value)
+        self._suppress = True
+        try:
+            self.edit.setText(value)
+        finally:
+            self._suppress = False
         self._record_timer.stop()
         self.edit.setFocus(Qt.OtherFocusReason)
         if enabled():
@@ -449,22 +492,26 @@ class _Attacher(QObject):
             self.show_history()
 
     def show_history(self) -> None:
-        if (not enabled() or not entries(self.key) or not self.edit.isVisible()
-                or not self.edit.hasFocus() or self.edit.text().strip()):
+        if (not enabled() or not self.edit.isVisible() or not self.edit.hasFocus()
+                or not self.current()):
+            self.hide()
             return
-        self.popup.show_for(self.edit)
+        self.popup.update_for(self.edit)
 
     def _on_text_changed(self, text: str) -> None:
         text = text.strip()
         if text:
-            self.hide()
             self._pending = text
             self._record_timer.start()
         else:
             self._record_timer.stop()
             self._pending = ''
-            if enabled() and self.edit.hasFocus():
-                QTimer.singleShot(0, self.show_history)
+        if self._suppress:
+            return
+        if enabled() and self.edit.hasFocus():
+            QTimer.singleShot(0, self.show_history)
+        else:
+            self.hide()
 
     def eventFilter(self, obj, event) -> bool:
         kind = event.type()
@@ -473,8 +520,7 @@ class _Attacher(QObject):
                     and (obj is self.edit or obj is self.edit.window()
                          or obj.isAncestorOf(self.edit))):
                 self.hide()
-                if (enabled() and not self.edit.text().strip()
-                        and self.edit.hasFocus() and entries(self.key)):
+                if enabled() and self.edit.hasFocus() and self.current():
                     self._resettle.start()
         elif obj is self.edit:
             if kind == QEvent.Type.KeyPress:
@@ -484,7 +530,7 @@ class _Attacher(QObject):
                 elif event.key() == Qt.Key_Escape:
                     self.hide()
             elif kind == QEvent.Type.FocusIn:
-                if enabled() and not self.edit.text().strip():
+                if enabled():
                     QTimer.singleShot(100, self.show_history)
             elif kind in (QEvent.Type.FocusOut, QEvent.Type.Hide):
                 self.hide()

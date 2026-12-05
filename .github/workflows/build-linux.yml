@@ -49,6 +49,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Restore libmpv
+        uses: actions/cache/restore@v4
+        with:
+          path: src/vendor/mpv
+          key: libmpv-linux-${{ matrix.arch }}-${{ hashFiles('.github/workflows/build-libmpv.yml', '.github/scripts/build-libmpv-deps.sh') }}
+          fail-on-cache-miss: true
+
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"

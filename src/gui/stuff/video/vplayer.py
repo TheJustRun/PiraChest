@@ -19,7 +19,7 @@ from PySide6.QtGui import (
     QActionGroup, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QIconEngine, QPainter,
     QPainterPath, QPen, QPixmap,
 )
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from src.core.playback import MpvPlayer
 from PySide6.QtWidgets import (
     QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QMenu, QSizePolicy, QSlider, QStyle, QToolButton, QToolTip,
     QVBoxLayout, QWidget,
@@ -316,22 +316,17 @@ class AnimePlayerWidget(QWidget):
         self._external_failed.connect(self._on_external_failed)
         self._external_closed.connect(self._on_external_closed)
 
-        self._player = QMediaPlayer(self)
-        self._audio_output = QAudioOutput(self)
-        self._audio_output.setVolume(self._pre_mute_volume / 100)
-        self._player.setAudioOutput(self._audio_output)
+        self._player = MpvPlayer(self, video=True)
         self._video_widget = VideoSurface(self)
-        self._player.setVideoSink(self._video_widget.videoSink())
+        self._video_widget.attach(self._player)
+        self._player.set_volume(self._pre_mute_volume / 100)
 
-        self._player.playbackStateChanged.connect(self._on_state_changed)
-        self._player.positionChanged.connect(self._on_position_changed)
-        self._player.durationChanged.connect(self._on_duration_changed)
-        self._player.errorOccurred.connect(self._on_error)
-        self._player.mediaStatusChanged.connect(self._on_media_status_changed)
-        if hasattr(self._player, "tracksChanged"):
-            self._player.tracksChanged.connect(self._refresh_subtitle_tracks)
-        if hasattr(self._player, "activeSubtitleTrackChanged"):
-            self._player.activeSubtitleTrackChanged.connect(self._on_active_subtitle_track_changed)
+        self._player.state_changed.connect(self._on_state_changed)
+        self._player.position_changed.connect(self._on_position_changed)
+        self._player.duration_changed.connect(self._on_duration_changed)
+        self._player.error.connect(self._on_error)
+        self._player.status_changed.connect(self._on_media_status_changed)
+        self._player.tracks_changed.connect(self._refresh_subtitle_tracks)
 
         self._status_lbl = QLabel("", self)
         self._status_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -636,10 +631,10 @@ class AnimePlayerWidget(QWidget):
         self._master_url = url
         self._master_final_url = final_url
 
-        self._player.setVideoSink(self._video_widget.videoSink())
-        self._player.stop()
-        self._player.setSource(QUrl(final_url))
-        self._player.setPlaybackRate(self._speed)
+        self._player.load(final_url, headers=headers, referer=referer,
+                          start_ms=start_ms if start_ms > 1000 and not self._is_live else 0,
+                          live=self._is_live)
+        self._player.set_speed(self._speed)
         self._intended_embedded_track = -1
         self._set_active_sub(-1)
         if start_ms > 1000 and not self._is_live:
@@ -660,7 +655,7 @@ class AnimePlayerWidget(QWidget):
             self.exit_pip(restore=False)
         self._stall_timer.stop()
         self._player.stop()
-        self._player.setSource(QUrl())
+        self._player.stop()
         self._sub_gen += 1
         self._clear_cues()
         self._video_widget.clear()
@@ -726,7 +721,7 @@ class AnimePlayerWidget(QWidget):
         if self._pip_active:
             self.exit_pip(restore=False)
         self._player.stop()
-        self._player.setSource(QUrl())
+        self._player.stop()
         self._clear_cues()
         self.set_skip_segments()
 
@@ -734,7 +729,7 @@ class AnimePlayerWidget(QWidget):
         self.exit_pip() if self._pip_active else self.enter_pip()
 
     def enter_pip(self) -> None:
-        if self._pip_active or self._is_fullscreen or self._player.source().isEmpty():
+        if self._pip_active or self._is_fullscreen or not self._player.url:
             return
         parent = self.parentWidget()
         layout = parent.layout() if parent is not None else None
@@ -861,7 +856,7 @@ class AnimePlayerWidget(QWidget):
         return self._player.position()
 
     def has_media(self) -> bool:
-        return not self._player.source().isEmpty() and self._player.playbackState() != QMediaPlayer.PlaybackState.StoppedState
+        return bool(self._player.url) and self._player.state != 'stopped'
 
     def set_live_mode(self, live: bool) -> None:
         self._is_live = live
@@ -882,8 +877,8 @@ class AnimePlayerWidget(QWidget):
         if self._pip_active:
             self.exit_pip(restore=False)
         self._player.stop()
-        self._player.setSource(QUrl())
-        self._player.setVideoSink(None)
+        self._player.stop()
+        pass
         self._clear_cues()
         self.set_skip_segments()
         self._hide_overlays()
@@ -909,6 +904,8 @@ class AnimePlayerWidget(QWidget):
         main = self.window()
         cls = type(self)
         self.shutdown()
+        self._video_widget.detach()
+        self._player.close()
         for widget in (self._bubble, self._loader, self._subs, self._delay_popup):
             if widget is not None:
                 widget.hide()
@@ -946,7 +943,7 @@ class AnimePlayerWidget(QWidget):
 
 
     def _playing(self) -> bool:
-        return self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        return self._player.is_playing()
 
     def _schedule_reconnect(self, delay_ms: int) -> None:
         if self._reconnect_pending or not self._is_live:
@@ -955,7 +952,7 @@ class AnimePlayerWidget(QWidget):
         QTimer.singleShot(delay_ms + 500 * self._live_reconnect_attempts, self._reconnect_live)
 
     def _on_stall_timeout(self) -> None:
-        if not self._master_url or self._player.playbackState() == QMediaPlayer.PlaybackState.StoppedState:
+        if not self._master_url or self._player.state == 'stopped':
             return
         if self._is_live:
             self._schedule_reconnect(0)
@@ -964,9 +961,10 @@ class AnimePlayerWidget(QWidget):
             self._fail_vod(tr("anime.stream_stalled", default="Stream stalled"))
             return
         self._vod_retries += 1
-        src = self._player.source()
+        src = self._player.url or self._master_final_url or self._master_url
         self._pending_seek = (self._player.position(), True)
-        self._player.setSource(src)
+        self._player.load(src, headers=self._live_headers, referer=self._live_referer,
+                          start_ms=self._player.position(), live=self._is_live)
 
     def _fail_vod(self, msg: str) -> None:
         self._stall_timer.stop()
@@ -1007,7 +1005,7 @@ class AnimePlayerWidget(QWidget):
         ms = max(0, min(ms, dur) if dur else ms)
         self._seek_target = ms
         self._seek_until = time.monotonic() + 1.2
-        self._player.setPosition(ms)
+        self._player.seek(ms)
         self._seek_slider.setValue(ms)
         self._position_lbl.setText(_format_ms(ms))
         if self._cues:
@@ -1061,55 +1059,52 @@ class AnimePlayerWidget(QWidget):
         self._seeking = False
         self._seek_to(self._seek_slider.value())
 
-    def _on_media_status_changed(self, status) -> None:
-        S = QMediaPlayer.MediaStatus
-        if self._is_live and status in (S.StalledMedia, S.EndOfMedia):
+    def _on_media_status_changed(self, status: str) -> None:
+        if self._is_live and status in ('stalled', 'ended'):
             self._schedule_reconnect(1000)
             return
-        if status == S.EndOfMedia:
+        if status == 'ended':
             self._stall_timer.stop()
             self.ended.emit()
             return
-        if status in (S.LoadingMedia, S.StalledMedia, S.BufferingMedia):
+        if status in ('loading', 'stalled', 'buffering'):
             self._busy(True)
             if not self._stall_timer.isActive():
                 self._stall_timer.start()
-        elif status in (S.LoadedMedia, S.BufferedMedia):
+        elif status in ('loaded', 'playing'):
             self._busy(False)
             self._stall_timer.stop()
-        if status == S.LoadedMedia:
+        if status == 'loaded':
             self._refresh_subtitle_tracks()
             if self._pending_seek is not None:
                 pos, was_playing = self._pending_seek
                 self._pending_seek = None
-                self._player.setPosition(pos)
+                self._player.seek(pos)
                 self._player.play() if was_playing else self._player.pause()
 
-    def _retry_vod_error(self, error) -> bool:
-        if self._is_live or self._failed_sent or self._player.source().isEmpty():
-            return False
-        E = QMediaPlayer.Error
-        pos = self._player.position()
-        if not (error == E.NetworkError or (error == E.ResourceError and pos > 0)):
+    def _retry_vod_error(self) -> bool:
+        if self._is_live or self._failed_sent or not self._player.url:
             return False
         if self._vod_retries >= self._VOD_MAX_RETRIES:
             return False
         self._vod_retries += 1
-        gen, src = self._stream_gen, self._player.source()
+        gen, src = self._stream_gen, self._player.url
+        pos = self._player.position()
         self._pending_seek = (pos, True)
         self._busy(True)
 
         def _go() -> None:
             if _qt_is_valid(self) and gen == self._stream_gen and not self._failed_sent:
-                self._player.setSource(src)
+                self._player.load(src, headers=self._live_headers, referer=self._live_referer,
+                                  start_ms=pos, live=self._is_live)
                 self._player.play()
 
         QTimer.singleShot(700 * self._vod_retries, _go)
         return True
 
-    def _on_error(self, error, msg: str) -> None:
+    def _on_error(self, msg: str) -> None:
         logger.warning("Player error: %s", msg)
-        if self._retry_vod_error(error):
+        if self._retry_vod_error():
             return
         self._set_status(msg or tr("anime.playback_error", default="Playback error"))
         self.playback_error.emit(str(msg or ""))
@@ -1121,7 +1116,7 @@ class AnimePlayerWidget(QWidget):
 
 
     def _on_volume_changed(self, value: int) -> None:
-        self._audio_output.setVolume(value / 100)
+        self._player.set_volume(value / 100)
         self._muted = value == 0
         self._mute_btn.setIcon(_wicon("MUTE", FluentIcon.MUTE) if self._muted else _wicon("VOLUME", FluentIcon.VOLUME))
         if value > 0:
@@ -1140,7 +1135,7 @@ class AnimePlayerWidget(QWidget):
 
     def _set_speed(self, speed: float) -> None:
         self._speed = speed
-        self._player.setPlaybackRate(speed)
+        self._player.set_speed(speed)
         self._speed_btn.setText(f"{speed:g}x")
         self._fill_menu(self._speed_btn, [(f"{s:g}x", s) for s in _SPEEDS], _SPEEDS.index(speed), self._set_speed)
 
@@ -1213,7 +1208,8 @@ class AnimePlayerWidget(QWidget):
         if not src:
             return
         self._pending_seek = (self._player.position(), self._playing())
-        self._player.setSource(QUrl(src))
+        self._player.load(src, headers=self._live_headers, referer=self._live_referer,
+                          start_ms=self._player.position(), live=self._is_live)
 
     def _load_qualities_async(self, master_url, referer, headers, relay, gen: int) -> None:
         def _worker() -> None:
@@ -1360,11 +1356,10 @@ class AnimePlayerWidget(QWidget):
         threading.Thread(target=_worker, daemon=True).start()
 
     def _set_active_sub(self, idx: int) -> None:
-        if hasattr(self._player, "setActiveSubtitleTrack"):
-            try:
-                self._player.setActiveSubtitleTrack(idx)
-            except Exception:
-                pass
+        try:
+            self._player.set_subtitle_track(int(idx) if idx is not None else -1)
+        except Exception:
+            pass
 
     def _on_active_subtitle_track_changed(self, index: int) -> None:
         if index != self._intended_embedded_track:
@@ -1448,11 +1443,12 @@ class AnimePlayerWidget(QWidget):
     def _refresh_subtitle_tracks(self) -> None:
         self._sub_entries = [e for e in self._sub_entries if e[0] != "embedded"]
         try:
-            tracks = self._player.subtitleTracks() if hasattr(self._player, "subtitleTracks") else []
+            tracks = self._player.subtitle_tracks()
         except Exception:
             tracks = []
         for i, meta in enumerate(tracks):
-            self._sub_entries.append(("embedded", i, self._describe_subtitle_track(meta, i)))
+            track_id = meta.get('id') or str(i)
+            self._sub_entries.append(("embedded", track_id, self._describe_subtitle_track(meta, i)))
         self._sub_cur = min(self._sub_cur, len(self._sub_entries) - 1)
         self._rebuild_sub_menu()
         kind, idx, _l = self._sub_entries[self._sub_cur]
@@ -1460,22 +1456,17 @@ class AnimePlayerWidget(QWidget):
         self._set_active_sub(self._intended_embedded_track)
 
     @staticmethod
-    def _describe_subtitle_track(meta, index: int) -> str:
-        try:
-            from PySide6.QtMultimedia import QMediaMetaData
-            title = meta.stringValue(QMediaMetaData.Key.Title)
-            lang = meta.value(QMediaMetaData.Key.Language)
-            if lang is not None:
-                try:
-                    from PySide6.QtCore import QLocale
-                    name = QLocale.languageToString(QLocale.Language(lang))
-                except Exception:
-                    name = str(lang)
-                return title or name or f"Track {index + 1}"
-            if title:
-                return title
-        except Exception:
-            pass
+    def _describe_subtitle_track(meta: dict, index: int) -> str:
+        title = str(meta.get('title') or '').strip()
+        lang = str(meta.get('lang') or '').strip()
+        if title:
+            return title
+        if lang:
+            try:
+                from PySide6.QtCore import QLocale
+                return QLocale.languageToString(QLocale(lang).language()) or lang
+            except Exception:
+                return lang
         return f"Track {index + 1}"
 
     def _on_subtitle_picked(self, idx: int) -> None:
@@ -1673,8 +1664,8 @@ class AnimePlayerWidget(QWidget):
         QTimer.singleShot(0, refresh)
 
     def _nudge_frame(self) -> None:
-        if not self._playing() and not self._player.source().isEmpty():
-            self._player.setPosition(self._player.position())
+        if not self._playing() and bool(self._player.url):
+            self._player.seek(self._player.position())
 
     def _fs_bar_w(self) -> int:
         return max(320, min(900, int(self._fs_win.width() * 0.8)))

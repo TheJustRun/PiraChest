@@ -6,6 +6,7 @@ import threading
 import urllib.request
 from contextlib import suppress
 from PySide6.QtCore import Qt, QEvent, QUrl, QElapsedTimer, QEasingCurve, QPointF, QRectF, QTimer, QObject, Signal, QVariantAnimation, QAbstractAnimation
+from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
 from PySide6.QtGui import QColor, QFont, QCursor, QFontMetrics, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
 from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton, QWidget
 from qfluentwidgets import InfoBar, InfoBarPosition, isDarkTheme
@@ -741,16 +742,15 @@ class ImageViewer(TiltMixin, QWidget):
 class VideoViewer(ImageViewer):
     def __init__(self, video_url: str, downloader, parent=None, title: str = ''):
         super().__init__('', parent, title)
-        from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
         self._url, self._downloader, self._vf = video_url, downloader, None
         self._up = self._live = True
         self._dl._kind = 'pause'
         self._dl.setToolTip(tr('lightbox.pause', default='Pause'))
-        self._sink = QVideoSink(self)
-        self._sink.videoFrameChanged.connect(self._frame)
         self._player = QMediaPlayer(self)
-        self._player.setVideoSink(self._sink)
         self._player.setLoops(QMediaPlayer.Loops.Infinite)
+        self._sink = QVideoSink(self)
+        self._player.setVideoSink(self._sink)
+        self._sink.videoFrameChanged.connect(self._frame)
         downloader.video_ready.connect(self._on_video)
         downloader.request(video_url)
 
@@ -759,15 +759,18 @@ class VideoViewer(ImageViewer):
             self._player.setSource(QUrl.fromLocalFile(path))
             self._player.play()
 
-    def _frame(self, frame) -> None:
-        self._vf = frame
+    def _frame(self, frame=None) -> None:
+        image = frame.toImage() if frame is not None and frame.isValid() else None
+        if image is None or image.isNull():
+            return
+        self._vf = image
         if self._pix is None:
             self.update()
         else:
             self._tilt_update()
 
     def _action(self) -> None:
-        playing = self._player.playbackState() == self._player.PlaybackState.PlayingState
+        playing = self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
         (self._player.pause if playing else self._player.play)()
         self._dl._kind = 'play' if playing else 'pause'
         self._dl.setToolTip(tr('lightbox.play' if playing else 'lightbox.pause', default='Play' if playing else 'Pause'))
@@ -782,7 +785,7 @@ class VideoViewer(ImageViewer):
 
     def paintEvent(self, ev) -> None:
         if self._vf is not None:
-            img, self._vf = self._vf.toImage(), None
+            img, self._vf = self._vf, None
             if not img.isNull():
                 self._pix = QPixmap.fromImage(img)
         super().paintEvent(ev)
@@ -790,9 +793,10 @@ class VideoViewer(ImageViewer):
     def _end(self) -> None:
         with suppress(TypeError, RuntimeError):
             self._downloader.video_ready.disconnect(self._on_video)
+        with suppress(TypeError, RuntimeError):
+            self._sink.videoFrameChanged.disconnect(self._frame)
         self._player.stop()
         self._player.setSource(QUrl())
-        self._player.setVideoSink(None)
         super()._end()
 
 
@@ -810,4 +814,3 @@ def open_image(src, parent, title: str = '', pix: QPixmap | None = None) -> Imag
     v = ImageViewer(str(src), parent, title, pix)
     v.show()
     return v
-

@@ -6,57 +6,60 @@ import sqlite3
 from itertools import islice
 from typing import Optional
 
-logger = logging.getLogger(__name__)
-
 from ..config import paths as _paths
+
+logger = logging.getLogger(__name__)
 
 _DATA_DIR = _paths.data_dir
 _DB_PATH = _paths.db_path
+_SCHEMA_VERSION = 2
 
-
-_ROMS_SCHEMA = """
-            id              INTEGER PRIMARY KEY,
-            title           TEXT    NOT NULL,
-            console         TEXT    NOT NULL,
-            source          TEXT    NOT NULL,
-            torrent_id      INTEGER,
-            file_id         INTEGER,
-            variant         TEXT    NOT NULL DEFAULT '',
-            UNIQUE (title, console, source)
+_TABLES = (
+    "CREATE TABLE IF NOT EXISTS names (kind INTEGER NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL,"
+    " PRIMARY KEY (kind, id)) WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS torrents (tid INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS roms (id INTEGER PRIMARY KEY, title TEXT NOT NULL, console INTEGER NOT NULL,"
+    " source INTEGER NOT NULL, variant INTEGER NOT NULL, torrent_id INTEGER, file_id INTEGER)",
+    "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID",
+)
+_INDEX = "CREATE INDEX IF NOT EXISTS idx_roms_console_variant ON roms(console, variant)"
+_BUILD = """
+INSERT INTO roms (title, console, source, variant, torrent_id, file_id)
+SELECT title, ci, si, vi, t, f FROM (
+    SELECT x.title AS title, cm.new AS ci, sm.new AS si, vm.new AS vi, x.t AS t, x.f AS f, MIN(x.rowid)
+    FROM stage.s AS x
+    JOIN stage.m AS cm ON cm.k = 0 AND cm.old = x.c
+    JOIN stage.m AS sm ON sm.k = 1 AND sm.old = x.s
+    JOIN stage.m AS vm ON vm.k = 2 AND vm.old = x.v
+    GROUP BY x.title, cm.new, sm.new
+)
 """
-_TORRENTS_SCHEMA = "tid INTEGER PRIMARY KEY, name TEXT NOT NULL"
-
-
-_ROMS_INDEXES = ("CREATE INDEX IF NOT EXISTS idx_roms_console_variant ON roms(console, variant)",)
-_LEGACY_ROMS_INDEXES = ("idx_roms_title", "idx_roms_console", "idx_roms_source", "idx_roms_title_console")
+_SORT = {"title": ("id",), "console": ("console", "id"), "source": ("source", "id"), "variant": ("variant", "id")}
 
 _stats_cache: dict[str, dict] = {}
+_conn_cache: dict[str, sqlite3.Connection] = {}
 
 
 def _invalidate_stats_cache(db_path: Optional[str] = None) -> None:
     _stats_cache.pop(db_path or _DB_PATH, None)
 
-def _create_roms_indexes(conn: sqlite3.Connection) -> None:
-    for stmt in _ROMS_INDEXES:
-        conn.execute(stmt)
 
-def _migrate_schema(conn: sqlite3.Connection) -> None:
-    if not _table_exists(conn, "roms"):
-        return
-    if any(r["name"] == "torrent_id" for r in conn.execute("PRAGMA table_info(roms)")):
-        return
-    conn.execute("DROP TABLE IF EXISTS roms")
-    conn.commit()
+def _memo(db_path: Optional[str], key, make):
+    cache = _stats_cache.setdefault(db_path or _DB_PATH, {})
+    if key not in cache:
+        value = make()
+        if len(cache) >= 256:
+            del cache[next(iter(cache))]
+        cache[key] = value
+    return cache[key]
 
 
 def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
-_conn_cache: dict[str, sqlite3.Connection] = {}
 
 def get_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
-    if db_path is None:
-        db_path = _DB_PATH
+    db_path = db_path or _DB_PATH
     cached = _conn_cache.get(db_path)
     if cached is not None:
         try:
@@ -69,150 +72,93 @@ def get_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
-    conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA temp_store=MEMORY")
     conn.execute("PRAGMA cache_size=-16384")
     conn.execute("PRAGMA mmap_size=268435456")
     _conn_cache[db_path] = conn
     return conn
 
+
 def close_connection(db_path: Optional[str] = None) -> None:
-    key = db_path or _DB_PATH
-    conn = _conn_cache.pop(key, None)
+    conn = _conn_cache.pop(db_path or _DB_PATH, None)
     if conn is not None:
         try:
             conn.close()
         except sqlite3.Error:
             pass
 
-def _migrate_console_names(conn: sqlite3.Connection) -> None:
-    from . import console_mapper as _cm
-
-    if not _table_exists(conn, "roms"):
-        return
-
-    rows = conn.execute(
-        "SELECT DISTINCT console FROM roms WHERE console != ''"
-    ).fetchall()
-
-    updates = []
-    for r in rows:
-        raw = r["console"]
-        canonical = _cm._normalize_db_console(raw)
-        if canonical and canonical != raw:
-            updates.append((canonical, raw))
-
-    if not updates:
-        return
-
-    logger.info("Migrating %d stale console name(s) to canonical form", len(updates))
-    for canonical, raw in updates:
-        conn.execute(
-            """
-            DELETE FROM roms
-            WHERE console = ?
-              AND EXISTS (
-                  SELECT 1 FROM roms AS existing
-                  WHERE existing.console = ?
-                    AND existing.source = roms.source
-                    AND existing.title = roms.title
-              )
-            """,
-            (raw, canonical),
-        )
-        conn.execute(
-            "UPDATE roms SET console = ? WHERE console = ?",
-            (canonical, raw),
-        )
-        logger.info("  %r -> %r", raw, canonical)
-
-    conn.commit()
 
 def init_db(db_path: Optional[str] = None) -> None:
     conn = get_connection(db_path)
-
-    _migrate_schema(conn)
-    conn.execute(f"CREATE TABLE IF NOT EXISTS roms ({_ROMS_SCHEMA})")
-    conn.execute(f"CREATE TABLE IF NOT EXISTS torrents ({_TORRENTS_SCHEMA})")
-    conn.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
-    _migrate_console_names(conn)
-
-    _create_roms_indexes(conn)
-    conn.execute("DROP TABLE IF EXISTS roms_fts")
-    for name in _LEGACY_ROMS_INDEXES:
-        conn.execute(f"DROP INDEX IF EXISTS {name}")
-
+    if conn.execute("PRAGMA user_version").fetchone()[0] != _SCHEMA_VERSION:
+        for table in ("roms", "torrents", "names", "meta", "roms_fts"):
+            conn.execute(f"DROP TABLE IF EXISTS {table}")
+        conn.commit()
+        conn.execute("PRAGMA auto_vacuum=FULL")
+        conn.execute("VACUUM")
+        conn.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
+    for stmt in _TABLES:
+        conn.execute(stmt)
+    conn.execute(_INDEX)
     conn.commit()
     _invalidate_stats_cache(db_path)
     logger.info("Database initialised at %s", db_path)
 
-def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
-    row = conn.execute(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?",
-        (table,),
-    ).fetchone()
-    return row[0] > 0
 
-def replace_roms_streaming(
-    rom_iter,
-    db_path: Optional[str] = None,
-    batch_size: int = 2000,
-    on_batch=None,
-) -> int:
+def replace_roms_streaming(rom_iter, db_path: Optional[str] = None, batch_size: int = 20000, on_batch=None) -> int:
     path = db_path or _DB_PATH
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    conn = sqlite3.connect(path, timeout=30)
+    conn = sqlite3.connect(path, timeout=30, isolation_level=None)
+    kinds = ({}, {}, {}, {})
+    consoles, sources, variants, tids = kinds
     processed = 0
     try:
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=OFF")
-        conn.execute("PRAGMA cache_size=-131072")
-        conn.execute("PRAGMA temp_store=MEMORY")
-
-        conn.execute("DROP TABLE IF EXISTS roms_staging")
-        conn.execute("DROP TABLE IF EXISTS torrents_staging")
-        conn.execute(f"CREATE TABLE roms_staging ({_ROMS_SCHEMA})")
-        conn.execute(f"CREATE TABLE torrents_staging ({_TORRENTS_SCHEMA})")
-
-        tids: dict[str, int] = {}
-        rows_iter = (
-            (t, c, s, tids.setdefault(f, len(tids)), i, v)
+        conn.execute("PRAGMA temp_store=FILE")
+        conn.execute("ATTACH DATABASE '' AS stage")
+        conn.execute("PRAGMA stage.journal_mode=OFF")
+        conn.execute("PRAGMA stage.synchronous=OFF")
+        conn.execute("PRAGMA stage.cache_size=-131072")
+        conn.execute("CREATE TABLE stage.s (title TEXT, c INTEGER, s INTEGER, v INTEGER, t INTEGER, f INTEGER)")
+        rows = (
+            (t, consoles.setdefault(c, len(consoles)), sources.setdefault(s, len(sources)),
+             variants.setdefault(v, len(variants)), tids.setdefault(f, len(tids)), i)
             for t, c, s, f, i, v in rom_iter
         )
-        insert_sql = (
-            "INSERT OR IGNORE INTO roms_staging (title, console, source, torrent_id, file_id, variant)"
-            " VALUES (?, ?, ?, ?, ?, ?)"
-        )
-        while rows := list(islice(rows_iter, batch_size)):
-            conn.executemany(insert_sql, rows)
-            processed += len(rows)
+        conn.execute("BEGIN")
+        while batch := list(islice(rows, batch_size)):
+            conn.executemany("INSERT INTO stage.s VALUES (?, ?, ?, ?, ?, ?)", batch)
+            processed += len(batch)
             if on_batch is not None:
                 try:
                     on_batch(processed)
                 except Exception:
                     logger.exception("on_batch progress callback raised — continuing sync")
-
+        conn.execute("COMMIT")
         if not processed:
             raise RuntimeError("Index sync produced no records — keeping the existing index")
 
-        conn.executemany("INSERT INTO torrents_staging (tid, name) VALUES (?, ?)", ((i, n) for n, i in tids.items()))
-        conn.commit()
-        conn.execute("BEGIN")
-        conn.execute("DROP TABLE IF EXISTS roms")
-        conn.execute("DROP TABLE IF EXISTS torrents")
-        conn.execute("ALTER TABLE roms_staging RENAME TO roms")
-        conn.execute("ALTER TABLE torrents_staging RENAME TO torrents")
-        conn.execute("DROP TABLE IF EXISTS roms_fts")
-        _create_roms_indexes(conn)
-        conn.commit()
+        conn.execute("CREATE TABLE stage.m (k INTEGER, old INTEGER, new INTEGER, name TEXT,"
+                     " PRIMARY KEY (k, old)) WITHOUT ROWID")
+        conn.executemany(
+            "INSERT INTO stage.m VALUES (?, ?, ?, ?)",
+            ((k, kinds[k][name], new, name) for k in range(3) for new, name in enumerate(sorted(kinds[k]))),
+        )
+        conn.execute("BEGIN IMMEDIATE")
+        for table in ("roms", "torrents", "names"):
+            conn.execute(f"DROP TABLE IF EXISTS {table}")
+        for stmt in _TABLES:
+            conn.execute(stmt)
+        conn.execute("INSERT INTO names SELECT k, new, name FROM stage.m")
+        conn.executemany("INSERT INTO torrents VALUES (?, ?)", ((i, n) for n, i in tids.items()))
+        conn.execute(_BUILD)
+        conn.execute(_INDEX)
+        conn.execute("COMMIT")
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        conn.execute("PRAGMA optimize")
-        total = conn.execute("SELECT COUNT(*) FROM roms").fetchone()[0]
+        conn.execute("ANALYZE")
+        total = conn.execute("SELECT COALESCE(MAX(id), 0) FROM roms").fetchone()[0]
     except BaseException:
-        conn.rollback()
-        conn.execute("DROP TABLE IF EXISTS roms_staging")
-        conn.execute("DROP TABLE IF EXISTS torrents_staging")
-        conn.commit()
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
         raise
     finally:
         conn.close()
@@ -221,34 +167,25 @@ def replace_roms_streaming(
     logger.info("Rebuilt ROM index — %d rows in DB (%d records streamed)", total, processed)
     return total
 
-def _build_rom_filter(
-    conn: sqlite3.Connection,
-    query: str,
-    console: Optional[str],
-    sources: Optional[list[str]],
-    variant: Optional[str],
-) -> tuple[str, list[object]]:
-    clauses: list[str] = []
-    params: list[object] = []
 
+def _where(query: str, console: Optional[str], sources: Optional[list[str]], variant: Optional[str]) -> tuple[str, list]:
+    clauses: list[str] = []
+    params: list = []
     if console:
-        from . import console_mapper as _cm
-        clauses.append("console = ?")
-        params.append(_cm._normalize_db_console(console))
+        from .console_mapper import _normalize_db_console
+        clauses.append("console = (SELECT id FROM names WHERE kind = 0 AND name = ?)")
+        params.append(_normalize_db_console(console))
     if sources:
-        placeholders = ", ".join("?" for _ in sources)
-        clauses.append(f"source IN ({placeholders})")
+        clauses.append(f"source IN (SELECT id FROM names WHERE kind = 1 AND name IN ({', '.join('?' * len(sources))}))")
         params.extend(sources)
     if variant:
-        clauses.append("variant = ?")
+        clauses.append("variant = (SELECT id FROM names WHERE kind = 2 AND name = ?)")
         params.append(variant)
-    if query:
-        for word in query.split():
-            clauses.append("title LIKE ? ESCAPE '\\'")
-            params.append(f"%{_escape_like(word)}%")
+    for word in query.split():
+        clauses.append("title LIKE ? ESCAPE '\\'")
+        params.append(f"%{_escape_like(word)}%")
+    return ("WHERE " + " AND ".join(clauses) if clauses else ""), params
 
-    where = "WHERE " + " AND ".join(clauses) if clauses else ""
-    return where, params
 
 def count_roms(
     query: str = "",
@@ -257,32 +194,25 @@ def count_roms(
     variant: Optional[str] = None,
     db_path: Optional[str] = None,
 ) -> int:
+    where, params = _where(query, console, sources, variant)
     conn = get_connection(db_path)
-    if not _table_exists(conn, "roms"):
+    try:
+        return _memo(db_path, (query, console, tuple(sources or ()), variant),
+                     lambda: conn.execute(f"SELECT COUNT(*) FROM roms {where}", params).fetchone()[0])
+    except sqlite3.OperationalError:
         return 0
-    cache = _stats_cache.setdefault(db_path or _DB_PATH, {})
-    key = (query, console, tuple(sources or ()), variant)
-    if key in cache:
-        return cache[key]
-    where, params = _build_rom_filter(conn, query, console, sources, variant)
-    total = conn.execute(f"SELECT COUNT(*) FROM roms {where}", params).fetchone()[0]
-    if len(cache) > 256:
-        cache.clear()
-    cache[key] = total
-    return total
 
 
 def get_meta(key: str, db_path: Optional[str] = None) -> Optional[str]:
-    conn = get_connection(db_path)
-    if not _table_exists(conn, "meta"):
+    try:
+        row = get_connection(db_path).execute("SELECT v FROM meta WHERE k = ?", (key,)).fetchone()
+    except sqlite3.OperationalError:
         return None
-    row = conn.execute("SELECT v FROM meta WHERE k = ?", (key,)).fetchone()
     return row[0] if row else None
 
 
 def set_meta(key: str, value: str, db_path: Optional[str] = None) -> None:
     conn = get_connection(db_path)
-    conn.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
     conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)", (key, value))
     conn.commit()
 
@@ -298,75 +228,50 @@ def search_roms(
     sort_dir: str = "ASC",
     db_path: Optional[str] = None,
 ) -> list[dict]:
-    conn = get_connection(db_path)
-    if not _table_exists(conn, "roms"):
+    where, params = _where(query, console, sources, variant)
+    direction = "DESC" if sort_dir.upper() == "DESC" else "ASC"
+    cols = _SORT.get(sort_field, _SORT["title"])
+    inner = ", ".join(f"{c} {direction}" for c in cols)
+    outer = ", ".join(f"r.{c} {direction}" for c in cols)
+    try:
+        rows = get_connection(db_path).execute(
+            f"""
+            SELECT r.id, r.title, c.name AS console, s.name AS source, t.name AS torrent_file,
+                   r.file_id, v.name AS variant
+            FROM (SELECT * FROM roms {where} ORDER BY {inner} LIMIT ? OFFSET ?) AS r
+            JOIN names AS c ON c.kind = 0 AND c.id = r.console
+            JOIN names AS s ON s.kind = 1 AND s.id = r.source
+            JOIN names AS v ON v.kind = 2 AND v.id = r.variant
+            LEFT JOIN torrents AS t ON t.tid = r.torrent_id
+            ORDER BY {outer}
+            """,
+            params + [limit, offset],
+        ).fetchall()
+    except sqlite3.OperationalError:
         return []
-
-    where, params = _build_rom_filter(conn, query, console, sources, variant)
-
-    valid_fields = {"title", "console", "source", "variant"}
-    if sort_field not in valid_fields:
-        sort_field = "title"
-    sort_dir = "DESC" if sort_dir.upper() == "DESC" else "ASC"
-
-
-    order_by = (f"title {sort_dir}, console {sort_dir}, id {sort_dir}" if sort_field == "title"
-                else f"{sort_field} {sort_dir}, id {sort_dir}")
-
-    rows = conn.execute(
-        f"""
-        SELECT r.id, r.title, r.console, r.source, t.name AS torrent_file, r.file_id, r.variant
-        FROM roms r LEFT JOIN torrents t ON t.tid = r.torrent_id
-        {where}
-        ORDER BY {order_by}
-        LIMIT ? OFFSET ?
-        """,
-        params + [limit, offset],
-    ).fetchall()
-
     return [dict(r) for r in rows]
 
-def get_all_consoles(
-    db_path: Optional[str] = None,
-    sources: Optional[list[str]] = None,
-) -> list[str]:
-    from . import console_mapper as _cm
+
+def get_all_consoles(db_path: Optional[str] = None, sources: Optional[list[str]] = None) -> list[str]:
     from . import console_variants as _cv
 
     conn = get_connection(db_path)
-    if not _table_exists(conn, "roms"):
-        return []
-
     if sources:
-        placeholders = ", ".join("?" for _ in sources)
-        rows = conn.execute(
-            f"SELECT console, COUNT(*) as cnt FROM roms "
-            f"WHERE console != '' AND source IN ({placeholders}) GROUP BY console",
-            sources,
-        ).fetchall()
+        sql = ("SELECT name FROM names WHERE kind = 0 AND id IN (SELECT DISTINCT console FROM roms WHERE source IN"
+               f" (SELECT id FROM names WHERE kind = 1 AND name IN ({', '.join('?' * len(sources))})))")
     else:
-        rows = conn.execute(
-            "SELECT console, COUNT(*) as cnt FROM roms WHERE console != '' GROUP BY console"
-        ).fetchall()
+        sql = "SELECT name FROM names WHERE kind = 0"
+    try:
+        names = _memo(db_path, ("consoles", tuple(sources or ())), lambda: [r[0] for r in conn.execute(sql, sources or ())])
+    except sqlite3.OperationalError:
+        return []
+    return sorted(n for n in names if n in _cv.CONSOLE_VARIANT_CONFIG)
 
-    canonical_counts: dict[str, int] = {}
-    for r in rows:
-        canonical = _cm._normalize_db_console(r["console"])
-        canonical_counts[canonical] = canonical_counts.get(canonical, 0) + r["cnt"]
-
-    curated = set(_cv.CONSOLE_VARIANT_CONFIG.keys())
-    result = sorted(
-        name for name in canonical_counts
-        if name in curated
-    )
-
-    return result
 
 def get_all_sources(db_path: Optional[str] = None) -> list[str]:
-    conn = get_connection(db_path)
-    if not _table_exists(conn, "roms"):
+    try:
+        rows = get_connection(db_path).execute(
+            "SELECT name FROM names WHERE kind = 1 AND name != '' ORDER BY name").fetchall()
+    except sqlite3.OperationalError:
         return []
-    rows = conn.execute(
-        "SELECT DISTINCT source FROM roms WHERE source != '' ORDER BY source"
-    ).fetchall()
-    return [r["source"] for r in rows]
+    return [r[0] for r in rows]

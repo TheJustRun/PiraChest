@@ -7,167 +7,118 @@ import logging
 import os
 import sys
 import threading
-import time
 from contextlib import suppress
-from typing import Optional
+
+from src.core import credentials
 
 logger = logging.getLogger(__name__)
 
-_FILE_NAME = "debrid_tokens.json"
-_VERSION = 1
-_CRYPTPROTECT_UI_FORBIDDEN = 0x1
-
-if sys.platform == "win32":
+if sys.platform == 'win32':
     from ctypes import wintypes
 
     class _DataBlob(ctypes.Structure):
-        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
-
-
-def _dpapi_available() -> bool:
-    return sys.platform == "win32"
-
-
-def _blob(data: bytes) -> tuple[_DataBlob, ctypes.Array]:
-    buffer = ctypes.create_string_buffer(data, len(data))
-    return _DataBlob(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_char))), buffer
-
-
-def _protect(data: bytes) -> bytes:
-    if not _dpapi_available():
-        return b"plain:" + base64.b64encode(data)
-    source, source_buffer = _blob(data)
-    output = _DataBlob()
-    ok = ctypes.windll.crypt32.CryptProtectData(
-        ctypes.byref(source), None, None, None, None, _CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(output)
-    )
-    if not ok:
-        raise OSError(ctypes.get_last_error(), "Windows DPAPI encryption failed")
-    try:
-        return b"dpapi:" + ctypes.string_at(output.pbData, output.cbData)
-    finally:
-        ctypes.windll.kernel32.LocalFree(output.pbData)
+        _fields_ = [('cbData', wintypes.DWORD), ('pbData', ctypes.POINTER(ctypes.c_char))]
 
 
 def _unprotect(data: bytes) -> bytes:
-    if data.startswith(b"plain:"):
+    if data.startswith(b'plain:'):
         return base64.b64decode(data[6:])
-    if not data.startswith(b"dpapi:"):
-        raise ValueError("Unknown token protection scheme")
-    if not _dpapi_available():
-        raise OSError("This token store was encrypted with Windows DPAPI")
+    if not data.startswith(b'dpapi:') or sys.platform != 'win32':
+        raise ValueError('Unsupported token protection scheme')
     payload = data[6:]
-    source, source_buffer = _blob(payload)
+    buffer = ctypes.create_string_buffer(payload, len(payload))
+    source = _DataBlob(len(payload), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_char)))
     output = _DataBlob()
-    ok = ctypes.windll.crypt32.CryptUnprotectData(
-        ctypes.byref(source), None, None, None, None, _CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(output)
-    )
-    if not ok:
-        raise OSError(ctypes.get_last_error(), "Windows DPAPI decryption failed")
+    if not ctypes.windll.crypt32.CryptUnprotectData(ctypes.byref(source), None, None, None, None, 1, ctypes.byref(output)):
+        raise OSError(ctypes.get_last_error(), 'Windows DPAPI decryption failed')
     try:
         return ctypes.string_at(output.pbData, output.cbData)
     finally:
         ctypes.windll.kernel32.LocalFree(output.pbData)
 
 
+def _service(provider: str) -> str:
+    return f"debrid:{(provider or '').strip().lower()}"
+
+
 class TokenStore:
-    def __init__(self, path: str = "") -> None:
-        self._path = path or os.path.join(self._default_dir(), _FILE_NAME)
+    def __init__(self, path: str = '') -> None:
+        self._path = path or os.path.join(self._default_dir(), credentials.LEGACY_TOKEN_FILE)
         self._lock = threading.RLock()
-        self._cache: Optional[dict[str, dict]] = None
+        self._migrated = False
 
     @staticmethod
     def _default_dir() -> str:
         try:
             from src.core.config import paths
-
             return paths.config_dir
         except Exception:
-            return os.path.join(os.path.expanduser("~"), ".pirachest")
+            return os.path.join(os.path.expanduser('~'), '.pirachest')
 
     @property
     def path(self) -> str:
         return self._path
 
-    def _load(self) -> dict[str, dict]:
-        if self._cache is not None:
-            return self._cache
-        data: dict[str, dict] = {}
+    def _legacy(self) -> dict[str, dict]:
         try:
-            with open(self._path, encoding="utf-8") as handle:
-                raw = json.load(handle)
-            providers = raw.get("providers") if isinstance(raw, dict) else None
-            if isinstance(providers, dict):
-                data = {str(key): value for key, value in providers.items() if isinstance(value, dict)}
-        except FileNotFoundError:
-            pass
-        except (OSError, ValueError) as exc:
-            logger.warning("Could not read the debrid token store: %s", exc)
-        self._cache = data
-        return data
+            with open(self._path, encoding='utf-8') as fh:
+                providers = json.load(fh).get('providers')
+        except (OSError, ValueError, AttributeError):
+            return {}
+        return {str(k): v for k, v in providers.items() if isinstance(v, dict)} if isinstance(providers, dict) else {}
 
-    def _save(self, data: dict[str, dict]) -> None:
-        payload = {"version": _VERSION, "providers": data}
-        directory = os.path.dirname(self._path) or "."
-        os.makedirs(directory, exist_ok=True)
-        temporary = f"{self._path}.{os.getpid()}.tmp"
-        with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
-            json.dump(payload, handle, indent=2, sort_keys=True)
-            handle.flush()
-            os.fsync(handle.fileno())
-        with suppress(OSError):
-            os.chmod(temporary, 0o600)
-        os.replace(temporary, self._path)
-        with suppress(OSError):
-            os.chmod(self._path, 0o600)
-        self._cache = data
+    def _migrate(self) -> None:
+        if self._migrated:
+            return
+        data = self._legacy()
+        for key, entry in list(data.items()):
+            try:
+                token = _unprotect(base64.b64decode(entry['value'])).decode('utf-8')
+                credentials.save_secret(_service(key), token, float(entry.get('updated') or 0) or None)
+            except credentials.CredentialError:
+                return
+            except Exception:
+                logger.warning('Could not migrate the saved %s token', key, exc_info=True)
+                continue
+            del data[key]
+        if not data:
+            with suppress(OSError):
+                os.remove(self._path)
+        self._migrated = True
 
     def get(self, provider: str) -> str:
         with self._lock:
-            entry = self._load().get((provider or "").strip().lower())
-            if not entry:
-                return ""
-            value = entry.get("value")
-            if not isinstance(value, str) or not value:
-                return ""
-            try:
-                return _unprotect(base64.b64decode(value)).decode("utf-8")
-            except Exception:
-                logger.warning("Could not decrypt the saved %s token", provider, exc_info=True)
-                return ""
+            self._migrate()
+            return credentials.load_secret(_service(provider)) or ''
 
     def set(self, provider: str, token: str) -> None:
-        key = (provider or "").strip().lower()
-        if not key:
-            raise ValueError("A provider key is required")
-        token = (token or "").strip()
+        if not (provider or '').strip():
+            raise ValueError('A provider key is required')
+        token = (token or '').strip()
         with self._lock:
-            data = dict(self._load())
-            if not token:
-                data.pop(key, None)
+            self._migrate()
+            if token:
+                credentials.save_secret(_service(provider), token)
             else:
-                protected = _protect(token.encode("utf-8"))
-                data[key] = {
-                    "scheme": "dpapi" if protected.startswith(b"dpapi:") else "plain",
-                    "value": base64.b64encode(protected).decode("ascii"),
-                    "updated": int(time.time()),
-                }
-            self._save(data)
+                credentials.delete(_service(provider))
 
     def delete(self, provider: str) -> None:
-        self.set(provider, "")
+        self.set(provider, '')
 
     def has(self, provider: str) -> bool:
         return bool(self.get(provider))
 
     def providers(self) -> list[str]:
-        with self._lock:
-            return sorted(self._load())
+        try:
+            from src.core.debrid import PROVIDER_ORDER
+        except Exception:
+            return []
+        return sorted(p for p in PROVIDER_ORDER if self.has(p))
 
     def last_updated(self, provider: str) -> int:
         with self._lock:
-            entry = self._load().get((provider or "").strip().lower()) or {}
-            return int(entry.get("updated") or 0)
+            self._migrate()
+            return int(credentials.updated(_service(provider)))
 
 
 tokens = TokenStore()

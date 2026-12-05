@@ -15,7 +15,7 @@ from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QLinearGradient, 
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 from qfluentwidgets import FluentIcon, SmoothScrollArea, SubtitleLabel, TitleLabel, TransparentToolButton
 from .stuff.grid import PosterStrip, _LIFT, images
-from src.core.config import continue_store, paths as app_paths, settings as app_settings, is_tab_enabled, tab_visibility_bus
+from src.core.config import continue_store, home_row_order, paths as app_paths, settings as app_settings, is_tab_enabled, tab_visibility_bus
 from src.core.theme import palette, register_theme_refresh, apply_tool_button_theme, themed_icon, to_color, fade_in, animations_enabled
 from src.core.translations import current_language, register_locale_refresh, tr
 logger = logging.getLogger(__name__)
@@ -92,7 +92,6 @@ def _art_color(source: str, pixmap: QPixmap) -> Optional[QColor]:
 
 
 _LANG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lang')
-_splash_cache: dict = {}
 _KIND_META = {
     'repack': ('home.dashboard_popular_eyebrow', 'home.dashboard_popular_body', 'pc_games_enabled', ('repacks', 'fitgirl')),
     'movie': ('home.dashboard_popular_movie_eyebrow', 'home.dashboard_popular_movie_body', 'tv_enabled', ('tv', 'movies')),
@@ -126,24 +125,23 @@ def _saved_playlists() -> list:
     return playlists
 
 
-def _is_birthday() -> bool:
-    today = time.localtime()
-    return today.tm_mon == 9 and today.tm_mday == 16
+_splash_cache: dict = {}
 
 
-def _splash_keys(lang: str) -> list:
-    if lang not in _splash_cache:
-        keys = []
-        for code in (lang, 'en'):
-            try:
-                with open(os.path.join(_LANG_DIR, f'{code}.json'), encoding='utf-8') as fh:
-                    keys = sorted(k for k in json.load(fh).get('strings', {}) if k.startswith('home.splash.'))
-            except Exception:
-                continue
-            if keys:
-                break
-        _splash_cache[lang] = keys
-    return _splash_cache[lang]
+def _splash_lines(lang: str) -> list:
+    for code in (lang, 'en'):
+        path = os.path.join(_LANG_DIR, 'splash', f'sp_{code}.txt')
+        try:
+            stamp = os.stat(path).st_mtime_ns
+            hit = _splash_cache.get(path)
+            if hit is None or hit[0] != stamp:
+                with open(path, encoding='utf-8') as fh:
+                    hit = _splash_cache[path] = (stamp, [x.strip() for x in fh if x.strip()])
+        except OSError:
+            continue
+        if hit[1]:
+            return hit[1]
+    return []
 
 
 class _SplashLabel(QLabel):
@@ -274,9 +272,12 @@ def _lazy(module: str, attr: Optional[str] = None, package: Optional[str] = None
     return _lazy_cache[key]
 
 
-
 def _on(key: str) -> bool:
     return bool(getattr(app_settings, key, False))
+
+
+def _shown(key: str) -> bool:
+    return bool(getattr(app_settings, f'home_show_{key}', True))
 
 
 def _clean_repack_title(raw: str) -> str:
@@ -345,7 +346,11 @@ class _Card:
     IMG = (0, 0)
     SCRIM_END = (0, 0)
     ART_RADIUS = 9
+    removable = False
     _uids = itertools.count()
+
+    def x_rect(self) -> QRect:
+        return QRect(self.WIDTH - 32, 4, 28, 28)
 
     def __init__(self, key: str, title: str, subtitle: str = '', provider: Optional[str] = None,
                  progress: Optional[float] = None):
@@ -419,11 +424,12 @@ class _Card:
 
     def paint_backdrop(self, p: QPainter, rect: QRectF, pixmap: QPixmap, base: QColor, hover: bool) -> None:
         back = _soft_backdrop(pixmap)
-        p.setOpacity(0.8 if hover else 0.65)
+        light = to_color(palette()['page_bg']).lightness() > 150
+        p.setOpacity((0.42 if hover else 0.32) if light else (0.8 if hover else 0.65))
         p.drawPixmap(rect, back, _cover_source(back, rect))
         p.setOpacity(1.0)
         scrim = QLinearGradient(rect.topLeft(), QPointF(self.SCRIM_END[0] * rect.width(), self.SCRIM_END[1] * rect.height()))
-        for stop, alpha in ((0.0, 0), (0.55, 70), (1.0, 140)):
+        for stop, alpha in ((0.0, 40), (0.55, 120), (1.0, 190)) if light else ((0.0, 0), (0.55, 70), (1.0, 140)):
             scrim.setColorAt(stop, _alpha(base, alpha))
         p.fillRect(rect, scrim)
 
@@ -479,6 +485,15 @@ class _WideCard(_Card):
     WIDTH, HEIGHT, IMG = 320, 116, (68, 96)
     SCRIM_END = (1, 0)
     removable = False
+    tint: Optional[QColor] = None
+
+    def surface(self, base: QColor, pixmap: Optional[QPixmap], hover: bool) -> QColor:
+        color = _art_color(self.image, pixmap) if pixmap is not None and self.image else None
+        if color is not None:
+            h, sat, val, _ = color.getHsv()
+            color = QColor.fromHsv(h, sat, max(val, 175))
+        self.tint = color
+        return base
 
     def x_rect(self) -> QRect:
         return QRect(self.WIDTH - 32, 4, 28, 28)
@@ -527,7 +542,7 @@ class _WideCard(_Card):
         p.setBrush(_alpha(to_color(pal['primary_text']), 32))
         p.drawRoundedRect(track, 2, 2)
         if value:
-            accent = to_color(pal['accent'])
+            accent = self.tint or to_color(pal['accent'])
             fill = QRectF(track.left(), track.top(), max(4.0, track.width() * value / 100), 4)
             grad = QLinearGradient(fill.topLeft(), fill.topRight())
             grad.setColorAt(0.0, accent.darker(118))
@@ -619,6 +634,18 @@ class _CardStrip(PosterStrip):
             self._grace.start(self._GRACE_MS)
         else:
             self._commit()
+
+    def patch(self, cards: list) -> bool:
+        if (self._staged is not None or self._dying is not None or len(cards) != len(self._items)
+                or any(a.key != b.key for a, b in zip(cards, self._items))):
+            return False
+        for old, new in zip(self._items, cards):
+            if old.progress != new.progress:
+                old.progress = new.progress
+                for k in [k for k in self._snaps if k[0] == old.uid]:
+                    del self._snaps[k]
+        self.viewport().update()
+        return True
 
     def _run_fx(self) -> None:
         self._fx.stop()
@@ -788,12 +815,14 @@ class _CardRow(QWidget):
             self.on_context(card, pos)
 
     def set_cards(self, cards: list) -> None:
-        sig = tuple((card.key, card.title, card.subtitle, card.image, card.provider, card.progress)
-                    for card in cards)
+        shape = tuple((card.key, card.title, card.subtitle, card.image, card.provider) for card in cards)
+        sig = (shape, tuple(card.progress for card in cards))
         if self._sig == sig:
             return
+        same = self._sig is not None and self._sig[0] == shape
         self._sig = sig
-        self._strip.set_cards(cards)
+        if not (same and self._strip.patch(cards)):
+            self._strip.set_cards(cards)
 
     def set_enabled(self, flag: bool) -> None:
         self._enabled = flag
@@ -1020,7 +1049,8 @@ class HomePage(QWidget):
         self._latest_timer.setInterval(600)
         self._latest_timer.timeout.connect(partial(self._flush_latest, True))
         self._sigs: dict = {'playlists': ()}
-        self._rows: list = []
+        self._rows: dict = {}
+        self._row_order: list = []
         self._cands: dict = {}
         self._anime_lists: dict = {}
         self._rot_idx = 0
@@ -1056,6 +1086,10 @@ class HomePage(QWidget):
         layout = QVBoxLayout(container)
         layout.setContentsMargins(24, 12, 28, 20)
         layout.setSpacing(24)
+        self._rows_layout = layout
+        from .stuff.occ.banner import OccBanner
+        self._occ_banner = OccBanner(app_settings)
+        layout.addWidget(self._occ_banner)
         self._welcome_lbl = TitleLabel('')
         self._welcome_lbl.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(self._welcome_lbl)
@@ -1067,17 +1101,17 @@ class HomePage(QWidget):
         self._featured.hovered.connect(self._on_featured_hover)
         layout.addWidget(self._featured)
         add = partial(self._add_row, layout)
-        add('_continue_row', 'home.dashboard_continue', None, height=132)
+        add('continue', 'home.dashboard_continue', None, height=132)
         self._continue_row.on_context = self._on_continue_context
         self._continue_row.on_remove = self._remove_continue
-        add('_trending_games_row', 'home.dashboard_trending_games', lambda: self._goto('pc_games_page'), gate='pc_games_enabled')
-        add('_recent_games_row', 'home.dashboard_recent_games', lambda: self._goto('pc_games_page'), gate='pc_games_enabled')
-        add('_trending_tv_row', 'home.dashboard_trending_tv', lambda: self._goto('tv_page'), gate='tv_enabled')
-        add('_trending_anime_row', 'home.dashboard_trending_anime', lambda: self._goto('tv_page', 'show_tab', 'anime'), gate='tv_enabled')
-        add('_new_anime_row', 'home.dashboard_new_anime', lambda: self._goto('tv_page', 'show_tab', 'anime'), gate='tv_enabled')
-        add('_popular_manga_row', 'home.dashboard_popular_manga_eyebrow', lambda: self._goto('books_page'), gate='books_enabled')
-        add('_new_manga_row', 'home.dashboard_new_manga', lambda: self._goto('books_page'), gate='books_enabled')
-        add('_playlists_row', 'home.dashboard_playlists_title', lambda: self._goto('music_page'), height=132, gate='music_enabled')
+        add('trending_games', 'home.dashboard_trending_games', lambda: self._goto('pc_games_page'), gate='pc_games_enabled')
+        add('recent_games', 'home.dashboard_recent_games', lambda: self._goto('pc_games_page'), gate='pc_games_enabled')
+        add('trending_tv', 'home.dashboard_trending_tv', lambda: self._goto('tv_page'), gate='tv_enabled')
+        add('trending_anime', 'home.dashboard_trending_anime', lambda: self._goto('tv_page', 'show_tab', 'anime'), gate='tv_enabled')
+        add('new_anime', 'home.dashboard_new_anime', lambda: self._goto('tv_page', 'show_tab', 'anime'), gate='tv_enabled')
+        add('popular_manga', 'home.dashboard_popular_manga_eyebrow', lambda: self._goto('books_page'), gate='books_enabled')
+        add('new_manga', 'home.dashboard_new_manga', lambda: self._goto('books_page'), gate='books_enabled')
+        add('playlists', 'home.dashboard_playlists_title', lambda: self._goto('music_page'), height=132, gate='music_enabled')
         layout.addStretch(1)
         self._empty_notice = TitleLabel('')
         self._empty_notice.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1107,11 +1141,23 @@ class HomePage(QWidget):
             app.applicationStateChanged.connect(self._on_app_state_changed)
             app.aboutToQuit.connect(continue_store().flush)
 
-    def _add_row(self, layout, attr: str, title_key: str, see_all=None, height: int = 290, gate: Optional[str] = None) -> None:
+    def _add_row(self, layout, key: str, title_key: str, see_all=None, height: int = 290, gate: Optional[str] = None) -> None:
         row = _CardRow(tr(title_key), see_all, height)
         layout.addWidget(row)
-        setattr(self, attr, row)
-        self._rows.append((row, title_key, gate))
+        setattr(self, f'_{key}_row', row)
+        self._rows[key] = (row, title_key, gate)
+
+    def _apply_row_order(self) -> None:
+        order = home_row_order()
+        if order == self._row_order:
+            return
+        self._row_order = order
+        index = self._rows_layout.indexOf(self._featured) + 1
+        for key in order:
+            row = self._rows[key][0]
+            self._rows_layout.removeWidget(row)
+            self._rows_layout.insertWidget(index, row)
+            index += 1
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -1150,6 +1196,7 @@ class HomePage(QWidget):
     def _sync_rot_animation(self) -> None:
         app = QApplication.instance()
         active = (self.isVisible() and not self.window().isMinimized()
+                  and _on('home_featured_rotate') and _shown('featured')
                   and (app is None or app.applicationState() == Qt.ApplicationState.ApplicationActive))
         if active:
             if not self._rot_timer.isActive():
@@ -1174,7 +1221,7 @@ class HomePage(QWidget):
             return False
         if self._featured._card is not self._featured._target:
             return False
-        return all(row._strip._staged is None and not row._strip._home_wait for row, _, _ in self._rows)
+        return all(row._strip._staged is None and not row._strip._home_wait for row, _, _ in self._rows.values())
 
     def _settle(self, key: str, *_args) -> None:
         if key in self._pending:
@@ -1183,15 +1230,20 @@ class HomePage(QWidget):
                 self._update_featured()
 
     def _pick_splash(self) -> None:
-        keys = [k for k in _splash_keys(current_language()) if k != 'home.splash.birthday']
-        self._splash_key = 'home.splash.birthday' if _is_birthday() else (random.choice(keys) if keys else None)
-        self._splash.setText(tr(self._splash_key) if self._splash_key else '')
+        lines = _splash_lines(current_language())
+        occ = None
+        with suppress(Exception):
+            from .stuff import occ as _occ
+            occ = _occ.current(app_settings)
+        self._splash_key = f'occ.{occ[0]}.splash' if occ else ('sp' if lines else None)
+        self._splash.setText(tr(self._splash_key) if occ else random.choice(lines) if lines else '')
         self._position_splash()
 
     def _position_splash(self) -> None:
         rect = self._welcome_lbl.geometry()
         text = self._splash.text() or ''
-        if self._all_disabled or self._splash_key is None or rect.isEmpty() or not text:
+        if (self._all_disabled or self._splash_key is None or rect.isEmpty() or not text
+                or not (_on('home_enabled') and _shown('welcome') and _shown('splash'))):
             self._splash.setVisible(False)
             self._sync_splash_animation()
             return
@@ -1269,7 +1321,7 @@ class HomePage(QWidget):
                 card = self._continue_card(item)
                 if card is not None:
                     cards.append(card)
-                if len(cards) >= 12:
+                if len(cards) >= int(app_settings.home_continue_limit):
                     break
         self._continue_row.set_cards(cards)
 
@@ -1341,8 +1393,8 @@ class HomePage(QWidget):
 
     def _apply_locale(self, *_args) -> None:
         self._welcome_lbl.setText(tr('home.dashboard_welcome'))
-        for row, key, _ in self._rows:
-            row.title_lbl.setText(tr(key))
+        for row, title_key, _ in self._rows.values():
+            row.title_lbl.setText(tr(title_key))
         self._empty_notice.setText(tr('home.dashboard_all_empty'))
         self._pick_splash()
         self._sigs.clear()
@@ -1361,17 +1413,23 @@ class HomePage(QWidget):
                 self._refresh_timer.start(max(1, int((0.12 - elapsed) * 1000)))
             return
         self._last_refresh = now
-        for row, _, gate in self._rows:
-            if gate:
-                row.set_enabled(_on(gate))
+        live = _on('home_enabled')
+        self._apply_row_order()
+        self._occ_banner.refresh(live and _shown('welcome') and not all(not _on(k) for k in ('pc_games_enabled', 'tv_enabled', 'books_enabled', 'music_enabled', 'minerva_enabled')))
+        for key, (row, _, gate) in self._rows.items():
+            row.set_enabled(live and _shown(key) and (gate is None or _on(gate)))
         all_disabled = not any(_on(k) for k in ('pc_games_enabled', 'tv_enabled', 'books_enabled', 'music_enabled', 'minerva_enabled'))
         self._all_disabled = all_disabled
         self._update_featured()
-        self._welcome_lbl.setVisible(not all_disabled)
-        self._featured.setVisible(not all_disabled)
-        self._empty_notice.setVisible(all_disabled)
+        self._welcome_lbl.setVisible(live and not all_disabled and _shown('welcome'))
+        self._featured.setVisible(live and not all_disabled and _shown('featured'))
+        self._empty_notice.setVisible(live and all_disabled)
+        interval = int(app_settings.home_rotate_seconds) * 1000
+        if self._rot_timer.interval() != interval:
+            self._rot_timer.setInterval(interval)
         self._position_splash()
         self._refresh_continue()
+        self._sync_rot_animation()
 
     def _update_featured(self) -> None:
         if self._all_disabled:
@@ -1649,8 +1707,6 @@ class HomePage(QWidget):
                 self._cands.pop('manga', None)
         self._settle(f'manga:{sort}')
         self._update_featured()
-
-
 
 
 def _single_shot_timer(parent, interval_ms: int, slot):

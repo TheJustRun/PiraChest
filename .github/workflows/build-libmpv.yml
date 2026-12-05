@@ -1,0 +1,263 @@
+name: Build libmpv
+
+# Called by build.yml before the app builds. The result lives in the Actions cache
+# (key = hash of this file + the deps script), so libmpv is rebuilt only when it
+# changes, not on every release. The weekly run keeps the cache from being evicted.
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 4 * * 1"
+
+permissions:
+  contents: read
+
+env:
+  FF: >-
+    --prefix=/opt/min --enable-shared --disable-static --enable-small --enable-lto --disable-debug --disable-autodetect --disable-everything --disable-programs --disable-doc --disable-avdevice --enable-network --enable-zlib --enable-libdav1d --enable-protocol=file,http,https,httpproxy,tcp,tls,crypto,data --enable-demuxer=avi,dts,truehd,sup,mov,matroska,mp3,flac,ogg,wav,aac,hls,mpegts,ac3,eac3,srt,ass,webvtt --enable-decoder=dca,truehd,mlp,mp2float,pgssub,dvdsub,movtext,aac,aac_latm,mp3float,flac,alac,vorbis,opus,ac3,eac3,pcm_s16le,pcm_s24le,pcm_f32le,h264,hevc,vp9,av1,libdav1d,mpeg4,subrip,ass,webvtt,mjpeg,png --enable-parser=dca,mlp,dvdsub,aac,aac_latm,mpegaudio,flac,vorbis,opus,ac3,h264,hevc,vp9,av1,mpeg4video,mjpeg,png --enable-bsf=mpeg4_unpack_bframes,aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe_split,av1_frame_split,extract_extradata --enable-filter=aresample,aformat,anull,atempo,asetrate,alimiter,equalizer,astats,format,scale,null
+  # mpv: -O2 (not -O3) is smaller and just as fast, the hot paths are asm/GPU
+  MPV: >-
+    --buildtype=release -Doptimization=2 --strip -Db_lto=true -Db_ndebug=true -Dauto_features=disabled -Dlibmpv=true -Dcplayer=false -Dgl=enabled -Dplain-gl=enabled -Drubberband=enabled -Dzlib=enabled
+  HASH_FILES: .github/workflows/build-libmpv.yml, .github/scripts/build-libmpv-deps.sh
+
+jobs:
+  windows:
+    name: libmpv (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      PREFIX: /opt/min
+      CFLAGS: -ffunction-sections -fdata-sections
+      CXXFLAGS: -ffunction-sections -fdata-sections
+      LDFLAGS: -Wl,--gc-sections
+      # one self-contained libmpv-2.dll: every dependency is linked in statically
+      DEFAULT_LIBRARY: static
+      LTO: "false"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github
+
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: src/vendor/mpv/win-x64
+          key: libmpv-win-x64-${{ hashFiles('.github/workflows/build-libmpv.yml', '.github/scripts/build-libmpv-deps.sh') }}
+
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: git make diffutils
+          pacboy: cc:p meson:p ninja:p pkgconf:p nasm:p zlib:p libass:p lcms2:p python:p python-jinja:p
+
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          bash .github/scripts/build-libmpv-deps.sh
+          export PKG_CONFIG_PATH=/opt/min/lib/pkgconfig:/ucrt64/lib/pkgconfig
+
+          FF_STATIC="$(printf '%s' "$FF" | sed 's/--enable-shared --disable-static/--disable-shared --enable-static/; s/--enable-lto//')"
+          git clone --depth 1 -b n8.0 https://github.com/FFmpeg/FFmpeg ff
+          ( cd ff
+            ./configure $FF_STATIC --pkg-config-flags=--static --extra-cflags="$CFLAGS" --extra-ldflags="$LDFLAGS" \
+              --enable-schannel --enable-d3d11va --enable-dxva2 \
+              --enable-hwaccel=h264_d3d11va,h264_d3d11va2,hevc_d3d11va,hevc_d3d11va2,vp9_d3d11va,vp9_d3d11va2,av1_d3d11va,av1_d3d11va2
+            make -j$(nproc) install )
+
+          git clone --depth 1 -b v0.41.0 https://github.com/mpv-player/mpv
+          ( cd mpv
+            PKG_CONFIG_PATH=/opt/min/lib/pkgconfig:/ucrt64/lib/pkgconfig LDFLAGS="$LDFLAGS -static" meson setup build $MPV --prefer-static -Dc_winlibs=-lkernel32,-luser32,-lgdi32,-lwinspool,-lshell32,-lole32,-loleaut32,-luuid,-lcomdlg32,-ladvapi32,-lstdc++ \
+              -Dwin32-threads=enabled -Dd3d-hwaccel=enabled -Dwasapi=enabled
+            meson compile -C build )
+
+          mkdir -p src/vendor/mpv/win-x64
+          cp mpv/build/libmpv-2.dll src/vendor/mpv/win-x64/
+          collect_dlls() {
+            # copy every non-system DLL that libmpv needs, transitively (objdump, no ldd)
+            local out="$1" f n l d seen=" " todo=("$1/libmpv-2.dll")
+            while [ "${#todo[@]}" -gt 0 ]; do
+              f="${todo[0]}"; todo=("${todo[@]:1}")
+              for n in $(objdump -p "$f" | sed -n 's/.*DLL Name: //p' | tr -d '\r'); do
+                l="$(printf '%s' "$n" | tr 'A-Z' 'a-z')"
+                case "$seen" in *" $l "*) continue ;; esac
+                seen="$seen$l "
+                for d in /opt/min/bin /ucrt64/bin; do
+                  if [ -f "$d/$n" ]; then cp -n "$d/$n" "$out/"; todo+=("$out/$n"); break; fi
+                done
+              done
+            done
+          }
+          collect_dlls src/vendor/mpv/win-x64
+          strip --strip-unneeded src/vendor/mpv/win-x64/*.dll
+          du -sh src/vendor/mpv/win-x64
+          echo "libmpv-2.dll imports (should be Windows system DLLs only):"
+          objdump -p src/vendor/mpv/win-x64/libmpv-2.dll | sed -n 's/.*DLL Name: //p'
+
+      - name: Size
+        run: |
+          echo "### libmpv Windows x64" >> "$GITHUB_STEP_SUMMARY"
+          ls -l src/vendor/mpv/win-x64 | awk 'NR>1 {printf "- %s (%.1f MB)\n", $NF, $5/1048576}' >> "$GITHUB_STEP_SUMMARY"
+        shell: bash
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: libmpv-win-x64
+          path: src/vendor/mpv/win-x64/*
+
+  linux:
+    name: libmpv (Linux ${{ matrix.id }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Same runners as build-linux.yml, so the glibc floor check still passes
+          - { id: x64,   runner: ubuntu-22.04 }
+          - { id: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      PREFIX: /opt/min
+      CFLAGS: -ffunction-sections -fdata-sections
+      CXXFLAGS: -ffunction-sections -fdata-sections
+      LDFLAGS: -Wl,--gc-sections -Wl,--as-needed
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github
+
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: src/vendor/mpv/linux-${{ matrix.id }}
+          key: libmpv-linux-${{ matrix.id }}-${{ hashFiles('.github/workflows/build-libmpv.yml', '.github/scripts/build-libmpv-deps.sh') }}
+
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y nasm pkg-config zlib1g-dev libass-dev liblcms2-dev libssl-dev libva-dev libdrm-dev libgl-dev libegl-dev libpulse-dev libasound2-dev patchelf hwdata
+          python -m pip install meson ninja jinja2
+          sudo mkdir -p /opt/min && sudo chown $USER /opt/min
+          bash .github/scripts/build-libmpv-deps.sh
+          export PKG_CONFIG_PATH=/opt/min/lib/pkgconfig
+
+          git clone --depth 1 -b n8.0 https://github.com/FFmpeg/FFmpeg ff
+          ( cd ff
+            ./configure $FF --extra-cflags="$CFLAGS" --extra-ldflags="$LDFLAGS" \
+              --enable-openssl --enable-version3 --enable-vaapi \
+              --enable-hwaccel=h264_vaapi,hevc_vaapi,vp9_vaapi,av1_vaapi
+            make -j$(nproc) install )
+
+          git clone --depth 1 -b v0.41.0 https://github.com/mpv-player/mpv
+          ( cd mpv
+            PKG_CONFIG_PATH=/opt/min/lib/pkgconfig meson setup build $MPV \
+              -Degl=enabled -Ddrm=enabled -Dvaapi=enabled -Dvaapi-drm=enabled -Dpulse=enabled -Dalsa=enabled
+            meson compile -C build )
+
+          out=src/vendor/mpv/linux-${{ matrix.id }}
+          mkdir -p $out
+          cp -L mpv/build/libmpv.so.2 $out/
+          export LD_LIBRARY_PATH=/opt/min/lib
+          # Bundle everything except what every desktop already ships (and GPU/audio/X11 stacks)
+          ldd $out/libmpv.so.2 | awk '$3 ~ /^\// {print $3}' \
+            | grep -Ev '/(libc|libm|libdl|libpthread|librt|libresolv|libstdc\+\+|libgcc_s|libGL[A-Za-z_]*|libEGL|libdrm|libva[-a-z0-9]*|libvulkan|libX[A-Za-z0-9]*|libxcb[-a-z0-9]*|libwayland[-a-z]*|libasound|libpulse[-a-z0-9.]*)\.so' \
+            | xargs -I{} cp -Ln {} $out/ || true
+          strip --strip-unneeded $out/*.so*
+          for f in $out/*.so*; do patchelf --set-rpath '$ORIGIN' "$f"; done
+          du -sh $out
+
+      - name: Size
+        shell: bash
+        run: |
+          echo "### libmpv Linux ${{ matrix.id }}" >> "$GITHUB_STEP_SUMMARY"
+          ls -l src/vendor/mpv/linux-${{ matrix.id }} | awk 'NR>1 {printf "- %s (%.1f MB)\n", $NF, $5/1048576}' >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: libmpv-linux-${{ matrix.id }}
+          path: src/vendor/mpv/linux-${{ matrix.id }}/*
+
+  macos:
+    name: libmpv (macOS ${{ matrix.id }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Same runners and deployment targets as build-macos.yml
+          - { id: arm64, runner: macos-15,       target: "14.0" }
+          - { id: x64,   runner: macos-15-intel, target: "15.0" }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      PREFIX: /opt/min
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.target }}
+      CFLAGS: -ffunction-sections -fdata-sections
+      CXXFLAGS: -ffunction-sections -fdata-sections
+      LDFLAGS: -Wl,-dead_strip
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github
+
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: src/vendor/mpv/mac-${{ matrix.id }}
+          key: libmpv-mac-${{ matrix.id }}-${{ hashFiles('.github/workflows/build-libmpv.yml', '.github/scripts/build-libmpv-deps.sh') }}
+
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          brew install nasm pkgconf zlib libass little-cms2 dylibbundler
+          python -m pip install meson ninja jinja2
+          sudo mkdir -p /opt/min && sudo chown $USER /opt/min
+          bash .github/scripts/build-libmpv-deps.sh
+          export PKG_CONFIG_PATH=/opt/min/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig:$(brew --prefix zlib)/lib/pkgconfig
+
+          git clone --depth 1 -b n8.0 https://github.com/FFmpeg/FFmpeg ff
+          ( cd ff
+            # NOTE: securetransport is deprecated; if configure rejects it on n8.0, switch to --enable-openssl
+            ./configure $FF --enable-securetransport --enable-videotoolbox \
+              --enable-hwaccel=h264_videotoolbox,hevc_videotoolbox,vp9_videotoolbox,av1_videotoolbox
+            make -j$(sysctl -n hw.ncpu) install )
+
+          git clone --depth 1 -b v0.41.0 https://github.com/mpv-player/mpv
+          ( cd mpv
+            PKG_CONFIG_PATH=/opt/min/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig:$(brew --prefix zlib)/lib/pkgconfig meson setup build $MPV \
+              -Dcoreaudio=enabled -Dcocoa=enabled -Dgl-cocoa=enabled -Dvideotoolbox-gl=enabled
+            meson compile -C build )
+
+          mkdir -p stage src/vendor/mpv/mac-${{ matrix.id }}
+          cp -L mpv/build/libmpv.2.dylib stage/
+          dylibbundler -of -b -x stage/libmpv.2.dylib -d src/vendor/mpv/mac-${{ matrix.id }} -p @loader_path/ -s /opt/min/lib
+          cp stage/libmpv.2.dylib src/vendor/mpv/mac-${{ matrix.id }}/
+          du -sh src/vendor/mpv/mac-${{ matrix.id }}
+
+      - name: Size
+        run: |
+          echo "### libmpv macOS ${{ matrix.id }}" >> "$GITHUB_STEP_SUMMARY"
+          ls -l src/vendor/mpv/mac-${{ matrix.id }} | awk 'NR>1 {printf "- %s (%.1f MB)\n", $NF, $5/1048576}' >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: libmpv-mac-${{ matrix.id }}
+          path: src/vendor/mpv/mac-${{ matrix.id }}/*

@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 from qfluentwidgets import (
     Pivot, FluentIcon, IconWidget, BodyLabel, CaptionLabel, SearchLineEdit, ComboBox, PrimaryPushButton,
     PushButton, TransparentToolButton, StrongBodyLabel, TitleLabel, PillPushButton, InfoBar,
-    ListWidget, CardWidget, SmoothScrollArea, CheckBox, IndeterminateProgressRing, isDarkTheme,
+    ListWidget, CardWidget, SmoothScrollArea, CheckBox, IndeterminateProgressRing, isDarkTheme, FluentStyleSheet,
     MessageBoxBase, SubtitleLabel, TableWidget, TreeWidget, LineEdit,
 )
 
@@ -53,7 +53,7 @@ import zlib
 from collections import OrderedDict
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QPoint, QPointF, QRect, QRectF, QSettings
 from PySide6.QtGui import QFontMetrics, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QAbstractItemView, QBoxLayout, QFrame, QStyle, QStyledItemDelegate, QToolButton
+from PySide6.QtWidgets import QAbstractItemView, QBoxLayout, QFrame, QStyle, QStyledItemDelegate, QStyleOptionButton, QStylePainter, QToolButton
 from qfluentwidgets import Action, ListView, RoundMenu, TableItemDelegate, themeColor
 from src.core.models import AnimeItem, assess_source_files, classify_file
 from src.core.translations import tr, register_locale_refresh
@@ -64,7 +64,7 @@ from .stuff.video import (
     AnimePlayerWidget, _Spinner, _UA, _accent, _ad_hoc_client, _play_icon, _wicon, close_ad_hoc_client,
 )
 from .stuff.image_view import TiltCover
-from .stuff.grid import PosterGrid, PosterStrip, ViewModeButton, attrs_subtitle, grid_colors as _grid_colors, slim_scroll_bar
+from .stuff.grid import BusyRing, PosterGrid, PosterStrip, ViewModeButton, attrs_subtitle, grid_colors as _grid_colors, slim_scroll_bar
 
 
 _CATEGORIES = (
@@ -224,7 +224,7 @@ def _genre_key(name: str) -> str:
 
 
 def _suggest_genres(name: str, pool, limit: int = 3) -> list:
-    import difflib
+    from rapidfuzz import fuzz
     key = _genre_key(name)
     keys = {_genre_key(g): g for g in pool if g}
     for g in [g for g in pool if g]:
@@ -235,7 +235,7 @@ def _suggest_genres(name: str, pool, limit: int = 3) -> list:
         for k in sorted((k for k in keys if k.startswith(key) or key in k), key=lambda k: (not k.startswith(key), len(k))):
             if keys[k] not in picked:
                 picked.append(keys[k])
-    scored = sorted(((difflib.SequenceMatcher(None, key, k).ratio(), k) for k in keys), reverse=True)
+    scored = sorted(((fuzz.ratio(key, k) / 100, k) for k in keys), reverse=True)
     best = scored[0][0] if scored else 0.0
     for ratio, k in scored:
         if ratio < 0.6 or ratio < best - 0.15:
@@ -380,7 +380,6 @@ class _WatchLaterButton(PushButton):
 
 
 _icon_cache: dict[tuple, QIcon] = {}
-
 
 
 def _heart_icon() -> QIcon:
@@ -1579,8 +1578,6 @@ class _CountrySelectionDialog(MessageBoxBase):
         self._spin.setFixedSize(36, 36)
         self._spin.setStrokeWidth(3)
         ll.addWidget(self._spin, 0, _AL.AlignHCenter)
-        ll.addWidget(BodyLabel(tr("tv.channels.loading_countries", default="Loading country list..."), loading),
-                     0, _AL.AlignHCenter)
         self._model = _CountryModel(self)
         self._view = _CheckListView(self)
         self._view.setModel(self._model)
@@ -2068,7 +2065,7 @@ class _ChannelsTab(QWidget):
                          btn2=(tr("tv.channels.use_saved", default="Use saved countries"),
                                lambda: self._load_channels(use_cache=True)) if saved else None)
         elif not self._all and st == "loading":
-            E.show_state(title=tr("tv.channels.loading", default="Loading channels..."), spinner=True)
+            E.show_state(spinner=True)
         elif not self._all and st == "error":
             E.show_state(_icon("INFO", FluentIcon.SYNC), tr("tv.channels.load_error", default="Failed to load channels"),
                          btn1=(tr("tv.channels.retry", default="Try again"), lambda: self._load_channels(use_cache=False)))
@@ -2379,6 +2376,7 @@ class _EpisodeThumb(_LeftClickCard):
 class _SplitPlayButton(PrimaryPushButton):
     menuRequested = Signal(QPoint)
     _ARROW_W = 34
+    _PLAY_W, _PLAY_H, _GAP = 9, 11, 8
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -2386,7 +2384,6 @@ class _SplitPlayButton(PrimaryPushButton):
         self._arrow_hot = False
         self.setMouseTracking(True)
         self.setFixedHeight(32)
-        self.setIconSize(QSize(20, 20))
         font = QFont(self.font())
         font.setPointSizeF(10.5)
         font.setWeight(QFont.Weight.Medium)
@@ -2398,7 +2395,7 @@ class _SplitPlayButton(PrimaryPushButton):
     def set_accent(self, base: str = "") -> None:
         self._accented = bool(base)
         if not base:
-            self.setStyleSheet("")
+            FluentStyleSheet.BUTTON.apply(self)
             self.update()
             return
         col = QColor(base)
@@ -2406,7 +2403,7 @@ class _SplitPlayButton(PrimaryPushButton):
         def grad(top, bottom):
             return (f"qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 {top.name()},stop:1 {bottom.name()})")
 
-        pad = f"padding:5px {self._ARROW_W + 18}px 5px 38px;min-height:20px;"
+        pad = "padding:5px 12px 6px 36px;min-height:21px;"
         self.setStyleSheet(
             f"PrimaryPushButton{{background:{grad(col.lighter(106), col.darker(104))};color:#fff;border:none;border-radius:5px;{pad}}}"
             f"PrimaryPushButton:hover{{background:{grad(col.lighter(118), col.lighter(106))};}}"
@@ -2439,17 +2436,38 @@ class _SplitPlayButton(PrimaryPushButton):
     def contextMenuEvent(self, e) -> None:
         self.menuRequested.emit(e.globalPos())
 
-    def paintEvent(self, e) -> None:
-        super().paintEvent(e)
-        ink = QColor("#fff") if self._accented or not isDarkTheme() else QColor("#000")
+    def _paint_label(self, p: QPainter, ink: QColor) -> None:
+        area, lead = self.width() - self._ARROW_W, self._PLAY_W + self._GAP
+        metrics = self.fontMetrics()
+        text = metrics.elidedText(self.text(), Qt.TextElideMode.ElideRight, area - lead - 12)
+        text_w = metrics.horizontalAdvance(text)
+        left = (area - lead - text_w) / 2
+        rtl = self.isRightToLeft()
+        play_x = left + text_w + self._GAP if rtl else left
+        top = (self.height() - self._PLAY_H) / 2
+        p.setPen(QPen(ink, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.setBrush(ink)
+        p.drawPolygon([QPointF(play_x, top), QPointF(play_x + self._PLAY_W, top + self._PLAY_H / 2),
+                       QPointF(play_x, top + self._PLAY_H)])
+        p.setPen(ink)
+        p.drawText(QRectF(left if rtl else left + lead, 0, text_w + 1, self.height()),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
+
+    def paintEvent(self, _e) -> None:
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        option.text, option.icon = "", QIcon()
+        p = QStylePainter(self)
+        p.drawControl(QStyle.ControlElement.CE_PushButton, option)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        ink = QColor("#fff") if self._accented or not self.isEnabled() or not isDarkTheme() else QColor("#000")
         if not self.isEnabled():
             ink.setAlphaF(0.4)
+        self._paint_label(p, ink)
         seam = QColor(ink)
         seam.setAlphaF(ink.alphaF() * 0.35)
         x, h = self.width() - self._ARROW_W, self.height()
         ax, cy = x + self._ARROW_W / 2, h / 2
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         if self._arrow_hot and self.isEnabled():
             glow = QColor(ink)
             glow.setAlphaF(0.2)
@@ -2577,7 +2595,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         self._poster_lbl.clicked.connect(lambda: self._poster_lbl.view(self._pending_poster_url, self._title_lbl.text()))
         cover_col.addWidget(self._poster_lbl)
 
-        self._watch_btn = _SplitPlayButton(_play_icon(follow=True), tr("tv.watch", default="Watch"), cover)
+        self._watch_btn = _SplitPlayButton(tr("tv.watch", default="Watch"), cover)
         self._watch_btn.clicked.connect(self._on_watch)
         self._watch_btn.menuRequested.connect(self._show_source_menu)
         self._watch_btn.setVisible(bool(getattr(settings, "tv_stream_enabled", True)))
@@ -3216,7 +3234,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
                 _show_picker(dialog)
             QTimer.singleShot(0, _pick)
 
-        self._set_streaming(True, tr("tv.download.searching", default="Looking for sources to download..."))
+        self._set_streaming(True)
         self._download_task_id = _worker_module.submit_coro(
             _find_media_sources,
             args=(self._imdb_id, self._media_type, sn, number, title, self._media_year(), self._media_id, False),
@@ -3273,7 +3291,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             InfoBar.success(title=tr("tv.download.queued_title", default="Download queued"),
                             content=label, duration=3000, parent=self)
 
-        self._set_streaming(True, tr("tv.download.reading", default="Reading torrent files..."))
+        self._set_streaming(True)
         self._download_task_id = _worker_module.submit(
             self._manager().fetch_file_list, args=(magnet,),
             kwargs={"timeout_secs": 45.0, "category": "tv"}, on_done=_done, on_error=self._download_error)
@@ -3459,7 +3477,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         self._stream_episode = target
         quick = not force_picker
         self._source_quick = quick
-        self._set_streaming(True, tr("tv.stream.searching", default="Searching sources..."))
+        self._set_streaming(True)
 
         def _done(sources: list) -> None:
             self._source_task_id = None
@@ -3548,7 +3566,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             self._debrid_playback = False
             needs_subs = getattr(source, "source", "") == "vyla" and not getattr(source, "subtitles", None)
             if needs_subs and external_player.is_enabled():
-                self._set_streaming(True, tr("tv.stream.subtitles", default="Loading subtitles..."))
+                self._set_streaming(True)
                 self._prefetch_vyla_subtitles(source, start=True)
                 return
             self._start_player(source.url, source=source)
@@ -3579,8 +3597,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
     def _play_debrid_source(self, source, auto: bool = False) -> None:
         episode, gen = self._stream_episode, self._play_gen
         self._active_source = source
-        self._set_streaming(True, tr("tv.stream.debrid_resolving",
-                                     default="Resolving the debrid link..."))
+        self._set_streaming(True)
 
         def _start() -> tuple[str, str]:
             from src.core.debrid import DebridError, DebridService
@@ -3631,7 +3648,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             return
         self._active_source = source
         self._debrid_playback = False
-        self._set_streaming(True, tr("tv.stream.connecting", default="Connecting to peers..."))
+        self._set_streaming(True)
         episode, gen = self._stream_episode, self._play_gen
 
         def _start() -> list:
@@ -4084,6 +4101,7 @@ class _MediaTab(MediaPageBase):
         self._status_lbl.setContentsMargins(24, 0, 24, 0)
         self._status_lbl.hide()
         browse_layout.addWidget(self._status_lbl)
+        self._ring = BusyRing(self._browse_page)
 
         rows_scroll = QScrollArea(self._browse_page)
         rows_scroll.setWidgetResizable(True)
@@ -4216,16 +4234,17 @@ class _MediaTab(MediaPageBase):
             self._rows_scroll.show()
             return
         self._rows_scroll.hide()
-        self._status_lbl.setText(tr("tv.movies.loading", default="Loading..."))
-        self._status_lbl.show()
+        self._ring.set_active(True)
 
         def _on_done(results: list) -> None:
             self._search_task_id = None
-            self._status_lbl.hide()
+            self._ring.set_active(False)
             self._render_search(results)
 
         def _on_error(msg: str) -> None:
             self._search_task_id = None
+            self._ring.set_active(False)
+            self._status_lbl.show()
             self._status_lbl.setText(tr("tv.movies.load_error", default="Failed to load"))
             logger.error("%s search error: %s", self._media_type, msg)
 
@@ -5958,7 +5977,8 @@ class AnimeDetailView(_DetailsChrome, QWidget):
 
         self._clear_episode_cards()
 
-        self._status_lbl.setText(tr("anime.loading_details", default="Loading details..."))
+        self._status_lbl.setText("")
+        self._status_spinner.show()
 
         self._poster.clear()
         self._cover_url = entry.artwork_url or ""
@@ -6416,7 +6436,8 @@ class AnimeDetailView(_DetailsChrome, QWidget):
         if self._stream_task_id is not None:
             return
 
-        self._status_lbl.setText(tr("anime.loading_stream", default="Loading stream..."))
+        self._status_lbl.setText("")
+        self._status_spinner.show()
 
         self._now_episode = episode
         self._player_widget.set_has_next(self._next_episode() is not None)

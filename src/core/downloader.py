@@ -26,6 +26,7 @@ from urllib.parse import quote, unquote, urljoin, urlsplit
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThread, QThreadPool, QTimer, Signal
 
+from src.core import credentials
 from src.core.config import free_space_bytes, libtorrent_defaults, network, paths, save_settings, settings
 from src.core.debrid import DebridError, DebridService, configured as debrid_configured
 from src.core.debrid.archive import ArchiveError, extract_archive
@@ -59,6 +60,40 @@ _RESUME_DIR = os.path.join(paths.config_dir, "resume")
 _FLAT = frozenset({"repacks", "minerva"})
 _UA = "PiraChest/3.0"
 _DHT_NODES = "router.bittorrent.com:6881,dht.transmissionbt.com:6881,router.utorrent.com:6881,dht.libtorrent.org:25401"
+
+
+def _dns_active() -> bool:
+    return bool((NET.dns or "").strip()) and not NET.has_proxy
+
+
+def _dns_ip(host: str) -> str:
+    from src.core import net
+    ips = net._custom_resolve(host, socket.AF_INET)
+    return ips[0] if ips else ""
+
+
+def _udp_via_dns(url: str) -> str:
+    from urllib.parse import urlsplit
+    if not url.startswith("udp://"):
+        return ""
+    host = urlsplit(url).hostname or ""
+    ip = _dns_ip(host) if host else ""
+    return url.replace(host, ip, 1) if ip else ""
+
+
+def _dns_tracker_urls(urls) -> list[str]:
+    return [u for u in (_udp_via_dns(x) for x in urls) if u] if _dns_active() else []
+
+
+def _dht_nodes() -> str:
+    if not _dns_active():
+        return _DHT_NODES
+    nodes = []
+    for node in _DHT_NODES.split(","):
+        host, _, port = node.rpartition(":")
+        ip = _dns_ip(host)
+        nodes.append(f"{ip}:{port}" if ip else node)
+    return ",".join(nodes)
 
 
 _TUNED_SESSION_SETTINGS = {
@@ -220,6 +255,21 @@ _LIVE = (DLState.queued, *_RUNNING)
 _TRANSIENT = ("speed_down_kbps", "speed_up_kbps", "eta", "peers", "seeds", "seed_seconds", "ratio", "note")
 
 
+_login_cache = None
+
+
+def proxy_login() -> tuple[str, str]:
+    global _login_cache
+    if _login_cache is None:
+        _login_cache = credentials.load("proxy") or ("", "")
+    return _login_cache
+
+
+def reset_proxy_login() -> None:
+    global _login_cache
+    _login_cache = None
+
+
 @dataclass
 class NetPrefs:
     proxy_type: str = "none"
@@ -236,16 +286,23 @@ class NetPrefs:
     upnp: bool = True
     bind: str = ""
     block_ipv6: bool = True
+    dns: str = ""
+    dns2: str = ""
     private_history: bool = False
 
     @property
     def has_proxy(self) -> bool:
         return self.proxy_type in ("http", "socks5") and bool(self.proxy_host and self.proxy_port)
 
+    def login(self) -> tuple[str, str]:
+        saved = proxy_login()
+        return saved if saved[0] else (self.proxy_user, self.proxy_pass)
+
     def proxy_url(self) -> str:
         if not self.has_proxy:
             return ""
-        auth = f"{quote(self.proxy_user, safe='')}:{quote(self.proxy_pass, safe='')}@" if self.proxy_user else ""
+        user, password = self.login()
+        auth = f"{quote(user, safe='')}:{quote(password, safe='')}@" if user else ""
         return f"{'socks5h' if self.proxy_type == 'socks5' else 'http'}://{auth}{self.proxy_host}:{self.proxy_port}"
 
     def bind_ip(self) -> str:
@@ -1410,7 +1467,7 @@ class DownloadManager(QObject):
     def _perf_pack(self) -> dict[str, Any]:
         cat = lt.alert.category_t
         return {
-            "dht_bootstrap_nodes": _DHT_NODES,
+            "dht_bootstrap_nodes": _dht_nodes(),
             "download_rate_limit": self.global_down_kbps * 1024,
             "upload_rate_limit": self.global_up_kbps * 1024,
             "connections_limit": max(500, libtorrent_defaults.max_connections_per_torrent * 2),
@@ -1463,11 +1520,12 @@ class DownloadManager(QObject):
 
             pack["peer_fingerprint"] = self._peer_fp
         if NET.has_proxy:
-            socks, auth = NET.proxy_type == "socks5", bool(NET.proxy_user)
+            user, password = NET.login()
+            socks, auth = NET.proxy_type == "socks5", bool(user)
             kind = (lt.proxy_type_t.socks5_pw if auth else lt.proxy_type_t.socks5) if socks else (lt.proxy_type_t.http_pw if auth else lt.proxy_type_t.http)
             pack.update({
                 "proxy_type": int(kind), "proxy_hostname": NET.proxy_host, "proxy_port": NET.proxy_port,
-                "proxy_username": NET.proxy_user, "proxy_password": NET.proxy_pass,
+                "proxy_username": user, "proxy_password": password,
                 "proxy_hostnames": True, "proxy_tracker_connections": True,
                 "proxy_peer_connections": NET.proxy_peers and socks, "force_proxy": NET.force_proxy,
             })
@@ -2083,6 +2141,8 @@ class DownloadManager(QObject):
             atp.flags |= lt.torrent_flags.default_dont_download
         if not (atp.ti is not None and atp.ti.priv()):
             atp.trackers = [*atp.trackers, *(t for t in libtorrent_defaults.extra_trackers if t not in atp.trackers)]
+            known = [*atp.trackers, *(t.url for t in atp.ti.trackers())] if atp.ti is not None else list(atp.trackers)
+            atp.trackers = [*atp.trackers, *(u for u in _dns_tracker_urls(known) if u not in atp.trackers)]
 
     @staticmethod
     def _select(item: DownloadItem, ti) -> list[int]:
@@ -2113,6 +2173,10 @@ class DownloadManager(QObject):
             if ti.priv():
                 with suppress(Exception):
                     handle.replace_trackers(list(ti.trackers()))
+            else:
+                for url in _dns_tracker_urls(t.url for t in ti.trackers()):
+                    with suppress(Exception):
+                        handle.add_tracker({"url": url})
             sel = self._select(item, ti)
             old, keep = list(handle.get_file_priorities()), set(sel)
             handle.prioritize_files([((old[i] if i < len(old) and old[i] else _NORMAL) if i in keep else 0) for i in range(ti.num_files())])
@@ -2877,6 +2941,11 @@ class DownloadManager(QObject):
             if settings.net:
                 save_settings(settings)
         self._apply_net(settings.net)
+        try:
+            from src.core.net import apply_network_policy
+            apply_network_policy()
+        except Exception:
+            logger.debug("Could not apply the saved network policy", exc_info=True)
 
     def _load_state(self) -> None:
         try:
@@ -3009,7 +3078,7 @@ def _benchmark_params(mode: str, port: int) -> dict[str, Any]:
         "enable_lsd": True,
         "enable_upnp": False,
         "enable_natpmp": False,
-        "dht_bootstrap_nodes": _DHT_NODES,
+        "dht_bootstrap_nodes": _dht_nodes(),
         "user_agent": _UA,
         "peer_fingerprint": _peer_fingerprint(),
         "out_enc_policy": int(lt.enc_policy.enabled),

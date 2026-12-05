@@ -1,4 +1,3 @@
-"""Optional MusicBrainz enrichment for missing album and artwork data."""
 from __future__ import annotations
 
 import logging
@@ -19,14 +18,9 @@ _TTL = 30 * 24 * 60 * 60
 _UA = 'PiraChest/1.0 (https://github.com)'
 _lock = threading.Lock()
 _last = 0.0
-_client: httpx.Client | None = None
-
-
-def _http() -> httpx.Client:
-    global _client
-    if _client is None:
-        _client = httpx.Client(timeout=15, headers={'User-Agent': _UA}, follow_redirects=True)
-    return _client
+def _http():
+    from src.core.net import http_client
+    return http_client(15.0)
 
 
 def _throttle() -> None:
@@ -48,7 +42,8 @@ def _lookup(title: str, artist: str) -> dict | None:
         return cached
     _throttle()
     try:
-        r = _http().get('https://musicbrainz.org/ws/2/recording', params={'query': query, 'fmt': 'json', 'limit': 1})
+        r = _http().get('https://musicbrainz.org/ws/2/recording', headers={'User-Agent': _UA},
+                        params={'query': query, 'fmt': 'json', 'limit': 1})
         r.raise_for_status()
         data = r.json()
     except Exception as exc:
@@ -56,6 +51,7 @@ def _lookup(title: str, artist: str) -> dict | None:
         return None
     recordings = data.get('recordings') or []
     if not recordings:
+        cache.save(_NS, key, {})
         return None
     rec = recordings[0]
     releases = rec.get('releases') or []
@@ -68,7 +64,6 @@ def _lookup(title: str, artist: str) -> dict | None:
 
 
 def enrich(song: MusicItem) -> MusicItem:
-    """Fill missing album/artwork fields in place. Never raises."""
     if not song or (song.album and song.artwork_url):
         return song
     try:
@@ -115,3 +110,14 @@ def find_art(artist: str, album: str, title: str) -> str:
             if song.artwork_url and fuzz.token_set_ratio(query.casefold(), name.casefold()) >= 75:
                 return song.artwork_url
     return ''
+
+
+def canonical(title: str, artist: str) -> MusicItem | None:
+    from src.core.music import ytmusic
+
+    query = f'{_tidy(artist)} {_tidy(title)}'.strip().casefold()
+    if not query:
+        return None
+    score, best = max(((fuzz.token_set_ratio(query, f'{s.artist} {s.title}'.casefold()), s)
+                       for s in ytmusic.search_songs(query, 5)), key=lambda x: x[0], default=(0, None))
+    return best if score >= 80 else None

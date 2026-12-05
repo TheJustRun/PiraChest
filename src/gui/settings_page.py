@@ -19,6 +19,8 @@ import time
 import unicodedata
 import warnings
 
+from rapidfuzz.distance import OSA
+
 import shiboken6
 from contextlib import suppress
 from functools import partial
@@ -90,14 +92,18 @@ from qfluentwidgets import (
     TransparentToolButton,
 )
 
+from qfluentwidgets.components.settings.expand_setting_card import GroupWidget
+
 from src.core.debrid import PROVIDER_INFO, PROVIDER_ORDER, PROVIDERS, token_store
-from src.core import system as host
+from src.core import credentials, system as host
 from src.core.tv import external_player
 from src.core.config import (
     APP_ACCENT_COLOR,
     APP_NAME,
+    HOME_ROW_KEYS,
     IS_CANARY,
     NAV_SOURCE_KEYS,
+    home_row_order,
     nav_order,
     apply_settings,
     apply_settings_backup,
@@ -129,7 +135,6 @@ from src.core.config import (
     write_settings_backup,
 )
 from src.core.theme import (
-    dialog_gradient,
     accent_locked,
     activate_theme,
     active_preset_id,
@@ -165,7 +170,11 @@ from src.core.translations import (
 logger = logging.getLogger(__name__)
 
 
-_LIVE_WIPE_SAFE = frozenset(('themes', 'cache', 'downloads'))
+_LIVE_WIPE_SAFE = frozenset(('themes', 'cache', 'downloads', 'credentials'))
+_CRED_CAT = 'credentials'
+_DNS_PRESETS = {'cloudflare': ('1.1.1.1', '1.0.0.1'), 'google': ('8.8.8.8', '8.8.4.4'),
+                'quad9': ('9.9.9.9', '149.112.112.112')}
+_WIPE_CATEGORIES = WIPE_CATEGORIES
 
 
 class _WipeSizeEmitter(QObject):
@@ -649,8 +658,8 @@ def _changelog_markdown_to_html(text: str) -> str:
     pal = palette()
     muted = _pal('muted', '#888888').name()
     heads = (
-        f'<p style="margin:22px 0 6px 0; font-size:15px; font-weight:600; line-height:130%; color:{_pal("accent", APP_ACCENT_COLOR).name()};">',
-        f'<p style="margin:18px 0 4px 0; font-size:14px; font-weight:600; line-height:130%; color:{to_color(pal.get("dialog_title_text") or pal.get("primary_text"), "#ffffff").name()};">',
+        f'<p style="margin:24px 0 8px 0; font-size:18px; font-weight:600; line-height:130%; color:{_pal("accent", APP_ACCENT_COLOR).name()};">',
+        f'<p style="margin:20px 0 6px 0; font-size:16px; font-weight:600; line-height:130%; color:{to_color(pal.get("dialog_title_text") or pal.get("primary_text"), "#ffffff").name()};">',
     )
     out = []
     open_li = [False] * 6
@@ -718,8 +727,8 @@ def _changelog_css(body: QColor, strong: QColor, accent: QColor, code_bg: QColor
         'p { margin: 4px 0; }'
         f'b {{ color: {strong.name()}; font-weight: 600; }}'
         'ul { margin: 4px 0 6px -22px; }'
-        'li { margin: 4px 0; }'
-        f'code {{ background-color: {code_bg.name()}; font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; }}'
+        'li { margin: 6px 0; }'
+        f'code {{ background-color: {code_bg.name()}; font-family: Consolas, "Cascadia Mono", monospace; font-size: 14px; }}'
         f'a {{ color: {accent.name()}; text-decoration: none; }}'
     )
 
@@ -777,52 +786,56 @@ def show_update_dialog(parent: QWidget, result: dict, allow_skip: bool = True) -
     accent = _pal('accent', APP_ACCENT_COLOR)
     muted = _pal('muted', '#888888')
     box = MessageBoxBase(parent)
-    box.widget.setMinimumWidth(740)
+    box.widget.setMinimumWidth(800)
     with suppress(AttributeError):
-        box.viewLayout.setContentsMargins(28, 26, 28, 4)
-        box.buttonGroup.setFixedHeight(76)
-        box.buttonLayout.setContentsMargins(28, 14, 28, 26)
+        box.viewLayout.setContentsMargins(32, 30, 32, 4)
+        box.buttonGroup.setFixedHeight(88)
+        box.buttonLayout.setContentsMargins(32, 18, 32, 28)
     layout = QVBoxLayout()
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(0)
     title = QLabel(tr('update.available_title', tag=result.get('label') or result['tag']))
     title.setWordWrap(True)
-    title.setStyleSheet(f'QLabel {{ background: transparent; color: {strong.name()}; font-size: 17px; font-weight: 600; }}')
+    title.setStyleSheet(f'QLabel {{ background: transparent; color: {strong.name()}; font-size: 24px; font-weight: 600; }}')
     layout.addWidget(title)
     layout.addSpacing(5)
     channel = tr_or('update.channel_canary') if result.get('canary') else tr_or('update.channel_stable')
     size = int(result.get('asset_size') or 0)
     meta = QLabel(f'<span style="color:{accent.name()}; font-weight:600;">{html.escape(channel)}</span>'
                   + (f'&nbsp;&nbsp;\u00b7&nbsp;&nbsp;{_fmt_bytes(size)}' if size else ''))
-    meta.setStyleSheet(f'QLabel {{ background: transparent; color: {muted.name()}; font-size: 12px; }}')
+    meta.setStyleSheet(f'QLabel {{ background: transparent; color: {muted.name()}; font-size: 15px; }}')
     layout.addWidget(meta)
     if result.get('canary'):
         layout.addSpacing(6)
         notice = QLabel(tr('update.canary_notice',
                            'Experimental PiraChest Canary build. It can be unstable, but stable releases are still offered when they are newer.'))
         notice.setWordWrap(True)
-        notice.setStyleSheet(f'QLabel {{ background: transparent; color: {muted.name()}; font-size: 12px; }}')
+        notice.setStyleSheet(f'QLabel {{ background: transparent; color: {body.name()}; font-size: 14px; }}')
         layout.addWidget(notice)
     layout.addSpacing(16)
     view = _NotesView(box)
     view.document().setDefaultStyleSheet(_changelog_css(_mix(body, bg, 0.16), strong, accent, _mix(bg, body, 0.12)))
     notes = _changelog_markdown_to_html((result.get('notes') or '')[:8000]) or f'<p>{html.escape(tr("update.no_notes"))}</p>'
-    view.setHtml(notes + '<p style="margin:0; font-size:14px;">&nbsp;</p>')
+    view.setHtml(notes + '<p style="margin:0; font-size:16px;">&nbsp;</p>')
     view.setStyleSheet(
-        'QTextBrowser { background: transparent; border: none; font-size: 13px; }'
+        'QTextBrowser { background: transparent; border: none; font-size: 15px; }'
         f'QTextBrowser {{ selection-background-color: {_alpha(accent, 90)}; }}')
     screen = box.screen() or QApplication.primaryScreen()
     avail_h = screen.availableGeometry().height() if screen is not None else 900
-    view.setMinimumHeight(min(400, max(160, avail_h - 300)))
+    view.setMinimumHeight(min(440, max(160, avail_h - 340)))
     layout.addWidget(view, 1)
     skip_chk = None
     if allow_skip:
         layout.addSpacing(14)
         skip_chk = CheckBox(tr('update.never_show_this_version'))
+        _sized(skip_chk, 15)
         layout.addWidget(skip_chk)
     box.viewLayout.addLayout(layout)
     box.yesButton.setText(tr('update.update_now'))
     box.cancelButton.setText(tr('update.later'))
+    for button in (box.yesButton, box.cancelButton):
+        _sized(button, 15)
+        button.setMinimumHeight(40)
     accepted = bool(box.exec())
     if skip_chk is not None and skip_chk.isChecked():
         settings.skip_update_tag = result['tag']
@@ -852,11 +865,19 @@ def _pal(key: str, fallback: str) -> QColor:
     return to_color(palette().get(key) or fallback, fallback)
 
 
-_UPDATE_WEIGHTS = (0.52, 0.16, 0.18, 0.14)
+_UPDATE_WEIGHTS = (0.37, 0.20, 0.23, 0.20)
 
 
 def _css_rgba(c: QColor) -> str:
     return f'rgba({c.red()}, {c.green()}, {c.blue()}, {c.alpha()})'
+
+
+def _sized(widget: QWidget, px: int, weight: QFont.Weight | None = None) -> None:
+    font = QFont(widget.font())
+    font.setPixelSize(px)
+    if weight is not None:
+        font.setWeight(weight)
+    widget.setFont(font)
 
 
 def _tabular(font: QFont) -> QFont:
@@ -886,7 +907,7 @@ class _UpdateRail(QWidget):
         self._to = list(self._shown)
         self._pct = 0
         self._sweep = 0.0
-        self.setFixedHeight(32)
+        self.setFixedHeight(42)
         self._anim = QVariantAnimation(self)
         self._anim.setDuration(240)
         self._anim.setStartValue(0.0)
@@ -976,11 +997,11 @@ class _UpdateRail(QWidget):
         done = to_color(palette().get('body_text'), '#dddddd')
         live = to_color(palette().get('primary_text'), '#ffffff')
         faint = to_color(palette().get('faint_text'), '#777777')
-        gap, thick, top = 4.0, 4.0, 2.0
+        gap, thick, top = 6.0, 7.0, 2.0
         usable = self.width() - gap * 3
         radius = min(thick / 2, _dialog_radius())
         font = p.font()
-        font.setPixelSize(11)
+        font.setPixelSize(14)
         p.setFont(font)
         fm = QFontMetrics(font)
         x = 0.0
@@ -1019,25 +1040,23 @@ class _UpdateRail(QWidget):
             p.setPen(live if active else (done if complete else faint))
             tx = x
             if complete:
-                cy = top + thick + 14.0
+                cy = top + thick + 20.0
                 p.setPen(QPen(accent, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-                p.drawPolyline([QPointF(x + 0.5, cy), QPointF(x + 2.7, cy + 2.4), QPointF(x + 6.5, cy - 2.4)])
+                p.drawPolyline([QPointF(x + 0.5, cy), QPointF(x + 3.4, cy + 3.0), QPointF(x + 8.5, cy - 3.2)])
                 p.setPen(done)
-                tx = x + 11
+                tx = x + 15
             text = fm.elidedText(label, Qt.TextElideMode.ElideRight, int(max(10, w + gap - (tx - x))))
-            p.drawText(QRectF(tx, top + thick + 6, w + gap, 16), int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), text)
+            p.drawText(QRectF(tx, top + thick + 9, max(0.0, x + w + gap - tx), 22), int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), text)
             x += w + gap
 
 
 class _UpdateCard(QFrame):
-    def paintEvent(self, _event) -> None:
-        dark = isDarkTheme()
-        edge = QColor(255, 255, 255, 38) if dark else QColor(0, 0, 0, 38)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(edge, 1))
-        painter.setBrush(dialog_gradient(QRectF(self.rect())))
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10)
+    def restyle(self) -> None:
+        pal = palette()
+        self.setStyleSheet(
+            f"#pirachestDialogBody {{ background-color: {pal['dialog_bg_gradient']}; "
+            f"border: 1px solid {pal['dialog_border']}; border-radius: {_dialog_radius():g}px; }}"
+            "#updateDivider { background: " + pal['surface_border'] + "; border: none; }")
 
 
 class UpdateOverlay(QWidget):
@@ -1062,16 +1081,21 @@ class UpdateOverlay(QWidget):
             tr('update.stage_restart', 'Restarting PiraChest'),
         ]
         self._card = _UpdateCard(self)
-        self._card.setObjectName('pirachestUpdateCard')
-        self._card.setFixedWidth(460)
+        self._card.setObjectName('pirachestDialogBody')
+        self._card.setFixedWidth(600)
         layout = QVBoxLayout(self._card)
-        layout.setContentsMargins(32, 28, 32, 24)
+        layout.setContentsMargins(36, 32, 36, 28)
         layout.setSpacing(0)
         head = QHBoxLayout()
-        head.setSpacing(16)
+        head.setSpacing(18)
+        self._badge = QLabel(self._card)
+        self._badge.setFixedSize(52, 52)
+        self._badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        head.addWidget(self._badge, 0, Qt.AlignmentFlag.AlignTop)
         titles = QVBoxLayout()
-        titles.setSpacing(3)
+        titles.setSpacing(4)
         self._title_lbl = QLabel(self._texts[0], self._card)
+        self._title_lbl.setWordWrap(True)
         self._version_lbl = QLabel('', self._card)
         titles.addWidget(self._title_lbl)
         titles.addWidget(self._version_lbl)
@@ -1079,19 +1103,19 @@ class UpdateOverlay(QWidget):
         self._pct_lbl = QLabel('0%', self._card)
         self._pct_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         pct_font = _tabular(QFont(self._pct_lbl.font()))
-        pct_font.setPixelSize(24)
+        pct_font.setPixelSize(34)
         pct_font.setWeight(QFont.Weight.DemiBold)
         self._pct_lbl.setFont(pct_font)
         self._pct_lbl.setFixedWidth(QFontMetrics(pct_font).horizontalAdvance('100%') + 4)
         head.addWidget(self._pct_lbl, 0, Qt.AlignmentFlag.AlignTop)
         layout.addLayout(head)
-        layout.addSpacing(22)
+        layout.addSpacing(28)
         self._rail = _UpdateRail([
             tr('update.step_download', 'Download'), tr('update.step_verify', 'Verify'),
             tr('update.step_prepare', 'Prepare'), tr('update.step_restart', 'Restart')], self._card)
         self._rail.percent_changed.connect(self._on_percent)
         layout.addWidget(self._rail)
-        layout.addSpacing(10)
+        layout.addSpacing(14)
         stats = QHBoxLayout()
         stats.setSpacing(12)
         self._bytes_lbl = QLabel('', self._card)
@@ -1099,17 +1123,26 @@ class UpdateOverlay(QWidget):
         self._rate_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         for lbl in (self._bytes_lbl, self._rate_lbl):
             f = _tabular(QFont(lbl.font()))
-            f.setPixelSize(12)
+            f.setPixelSize(15)
             lbl.setFont(f)
-            lbl.setMinimumHeight(16)
+            lbl.setMinimumHeight(22)
         stats.addWidget(self._bytes_lbl, 1)
         stats.addWidget(self._rate_lbl, 0)
         layout.addLayout(stats)
         layout.addSpacing(20)
+        self._divider = QFrame(self._card)
+        self._divider.setObjectName('updateDivider')
+        self._divider.setFixedHeight(1)
+        keep = self._divider.sizePolicy()
+        keep.setRetainSizeWhenHidden(True)
+        self._divider.setSizePolicy(keep)
+        layout.addWidget(self._divider)
+        layout.addSpacing(20)
         foot = QHBoxLayout()
         foot.addStretch(1)
         self._cancel_btn = PushButton(tr('update.cancel', 'Cancel'), self._card)
-        self._cancel_btn.setMinimumWidth(96)
+        self._cancel_btn.setMinimumSize(128, 38)
+        _sized(self._cancel_btn, 15)
         policy = self._cancel_btn.sizePolicy()
         policy.setRetainSizeWhenHidden(True)
         self._cancel_btn.setSizePolicy(policy)
@@ -1143,12 +1176,15 @@ class UpdateOverlay(QWidget):
 
     def _restyle(self) -> None:
         pal = palette()
-        self._card.setStyleSheet('#pirachestUpdateCard{background: transparent; border: none;}')
+        self._card.restyle()
+        accent = _pal('accent', APP_ACCENT_COLOR)
+        self._badge.setStyleSheet(f'background: {_alpha(accent, 40)}; border-radius: 14px;')
+        self._badge.setPixmap(FluentIcon.UPDATE.icon(color=accent).pixmap(26, 26))
         primary = _css_rgba(to_color(pal.get('dialog_title_text') or pal.get('primary_text'), '#ffffff'))
         body = _css_rgba(to_color(pal.get('dialog_body_text') or pal.get('body_text'), '#dddddd'))
         muted = _css_rgba(to_color(pal.get('muted'), '#999999'))
-        self._title_lbl.setStyleSheet(f'color: {primary}; background: transparent; font-size: 15px; font-weight: 600;')
-        self._version_lbl.setStyleSheet(f'color: {muted}; background: transparent; font-size: 12px;')
+        self._title_lbl.setStyleSheet(f'color: {primary}; background: transparent; font-size: 20px; font-weight: 600;')
+        self._version_lbl.setStyleSheet(f'color: {muted}; background: transparent; font-size: 14px;')
         self._pct_lbl.setStyleSheet(f'color: {primary}; background: transparent;')
         self._bytes_lbl.setStyleSheet(f'color: {body}; background: transparent;')
         self._rate_lbl.setStyleSheet(f'color: {muted}; background: transparent;')
@@ -1214,6 +1250,7 @@ class UpdateOverlay(QWidget):
         self.setAccessibleName(self._texts[stage])
         self._rail.set_stage(stage)
         self._cancel_btn.setVisible(stage < 2)
+        self._divider.setVisible(stage < 2)
         if stage >= 1:
             self._bytes_lbl.setText('')
             self._rate_lbl.setText('')
@@ -1263,6 +1300,7 @@ class UpdateOverlay(QWidget):
         self._pct_lbl.setText('0%')
         self._set_stage(0)
         self._cancel_btn.setVisible(True)
+        self._divider.setVisible(True)
         self._bytes_lbl.setText('')
         self._rate_lbl.setText('')
         tag = getattr(update_controller, 'current_tag', '')
@@ -1672,7 +1710,8 @@ class SoundManager(QObject):
         return True
 
     def _setup(self) -> None:
-        from PySide6.QtMultimedia import QSoundEffect, QMediaPlayer, QAudioOutput, QMediaDevices
+        from PySide6.QtMultimedia import QSoundEffect, QMediaDevices
+        from src.core.playback import MpvPlayer
         for name, filename in _SFX_FILENAMES.items():
             if name.startswith('popout_'):
                 continue
@@ -1680,16 +1719,14 @@ class SoundManager(QObject):
             self._effects[name] = [QSoundEffect(self) for _ in range(count)]
             self._voice_index[name] = 0
             self._apply_effect_source(name, filename)
-        self._ambiance_player = QMediaPlayer(self)
-        self._ambiance_output = QAudioOutput(self)
-        self._ambiance_player.setAudioOutput(self._ambiance_output)
-        self._ambiance_player.setLoops(QMediaPlayer.Loops.Infinite)
-        self._ambiance_output.setVolume(_gain(self._ambiance_volume))
+        self._ambiance_player = MpvPlayer(self)
+        self._ambiance_player.set_loop(True)
+        self._ambiance_player.set_volume(_gain(self._ambiance_volume))
         self._apply_ambiance_source()
 
         self._devices = QMediaDevices(self)
         self._devices.audioOutputsChanged.connect(self._on_audio_outputs_changed)
-        self._ambiance_player.errorOccurred.connect(self._on_ambiance_error)
+        self._ambiance_player.error.connect(self._on_ambiance_error)
         self._start_mute_watcher()
 
     def _start_mute_watcher(self) -> None:
@@ -1708,9 +1745,6 @@ class SoundManager(QObject):
         for voices in self._effects.values():
             for effect in voices:
                 effect.setAudioDevice(device)
-
-        if self._ambiance_output is not None and not device.isNull() and self._ambiance_output.device() != device:
-            self._ambiance_output.setDevice(device)
 
     @staticmethod
     def _sfx_path(name: str, filename: str) -> str:
@@ -1769,7 +1803,9 @@ class SoundManager(QObject):
             return
         self._ambiance_loaded = path
         self._ambiance_player.stop()
-        self._ambiance_player.setSource(QUrl.fromLocalFile(path) if path else QUrl())
+        if path:
+            self._ambiance_player.load(path)
+            self._ambiance_player.pause()
 
     def reload_sources(self, *_args) -> None:
         if self._available:
@@ -1903,11 +1939,11 @@ class SoundManager(QObject):
         self._ensure_ambiance_playing()
 
     def _ensure_ambiance_playing(self) -> None:
-        from PySide6.QtMultimedia import QMediaPlayer
         player = self._ambiance_player
-        state = player.playbackState()
+        if player is None:
+            return
         now = time.monotonic()
-        if state == QMediaPlayer.PlaybackState.PlayingState:
+        if player.is_playing():
             self._ambiance_start_at = 0.0
             self._ambiance_fails = 0
             self._ramp_ambiance(1.0)
@@ -1916,22 +1952,22 @@ class SoundManager(QObject):
             if now - self._ambiance_start_at > _AMBIANCE_START_TIMEOUT:
                 self._ambiance_fail('playback never started')
             return
-        status = player.mediaStatus()
         duration = player.duration()
-        if status == QMediaPlayer.MediaStatus.EndOfMedia or (duration > 0 and player.position() >= duration - 250):
-            player.setPosition(0)
-        if state == QMediaPlayer.PlaybackState.StoppedState and status not in (
-                QMediaPlayer.MediaStatus.LoadingMedia, QMediaPlayer.MediaStatus.BufferingMedia):
-            player.setPosition(0)
+        if player.state == 'stopped' or (duration > 0 and player.position() >= duration - 250):
+            if player.state == 'stopped' and self._ambiance_loaded:
+                player.load(self._ambiance_loaded)
+            else:
+                player.seek(0)
         player.play()
         self._ambiance_start_at = now
         self._ramp_ambiance(1.0)
 
     def _stop_ambiance(self) -> None:
-        from PySide6.QtMultimedia import QMediaPlayer
         self._ambiance_start_at = 0.0
         player = self._ambiance_player
-        if player.playbackState() == QMediaPlayer.PlaybackState.StoppedState and self._ambiance_ramp <= 0.0:
+        if player is None:
+            return
+        if player.state == 'stopped' and self._ambiance_ramp <= 0.0:
             return
         self._ramp_ambiance(0.0)
 
@@ -1961,9 +1997,10 @@ class SoundManager(QObject):
                 self._ambiance_player.pause()
 
     def _apply_ambiance_gain(self) -> None:
-        self._ambiance_output.setVolume(_gain(self._ambiance_volume) * self._ambiance_ramp)
+        if self._ambiance_player is not None:
+            self._ambiance_player.set_volume(_gain(self._ambiance_volume) * self._ambiance_ramp)
 
-    def _on_ambiance_error(self, _error, message: str) -> None:
+    def _on_ambiance_error(self, message: str) -> None:
         self._ambiance_fail(message or 'playback error')
 
     def _ambiance_fail(self, reason: str) -> None:
@@ -2396,10 +2433,10 @@ class _DragGhost(QWidget):
 
 class _SectionReorder(QObject):
 
-    def __init__(self, group, on_commit, parent=None):
+    def __init__(self, group, on_commit, layout=None, parent=None):
         super().__init__(parent)
         self._group = group
-        self._layout = group.cardLayout
+        self._layout = layout if layout is not None else group.cardLayout
         self._cards = []
         self._orig = []
         self._targets = {}
@@ -2459,10 +2496,11 @@ class _SectionReorder(QObject):
             for slot, card in zip(slots, wanted):
                 owned[slot] = card
             return
+        slots = sorted(self._layout.indexOf(card) for card in self._cards)
         for card in self._cards:
             self._layout.removeWidget(card)
-        for card in wanted:
-            self._layout.addWidget(card)
+        for slot, card in zip(slots, wanted):
+            self._layout.insertWidget(slot, card)
 
     def _place(self, wanted: list, animate: bool = True) -> None:
         for anim in list(self._anims.values()):
@@ -2505,14 +2543,15 @@ class _SectionReorder(QObject):
         self._orig = list(self._cards)
         self._index = self._cards.index(card)
         self._grab_dy = self._group.mapFromGlobal(gpos).y() - card.y()
-        self._ghost = _DragGhost(card.card.grab(), self._group)
+        self._ghost = _DragGhost(getattr(card, 'card', card).grab(), self._group)
         self._ghost.move(card.x(), card.y())
         self._ghost.show()
         effect = QGraphicsOpacityEffect(card)
         effect.setOpacity(0.35)
         card.setGraphicsEffect(effect)
         parent = self._group.parentWidget()
-        while parent is not None and not isinstance(parent, QScrollArea):
+        while parent is not None and (not isinstance(parent, QScrollArea)
+                                      or isinstance(parent, ExpandGroupSettingCard)):
             parent = parent.parentWidget()
         self._scroll = parent
         if parent is not None:
@@ -2802,6 +2841,23 @@ class _SectionCard(ExpandGroupSettingCard):
         self.card.setContent(content)
 
 
+class _DragRow(GroupWidget):
+
+    def __init__(self, icon, title: str, content: str, widget, key: str, begin):
+        super().__init__(icon, title, content, widget)
+        self.nav_key = key
+        self._handle = _DragHandle(self)
+        self._anchor = _HandleAnchor(self, self._handle)
+        self._handle.grabbed.connect(lambda pos: begin(self, pos))
+        self._handle.show()
+
+    def handle_reset(self) -> None:
+        self._handle.reset()
+
+    def search_mode(self, active: bool) -> None:
+        self._handle.setVisible(not active)
+
+
 class _ExpandCard(ExpandGroupSettingCard):
 
     def __init__(self, *args, **kwargs):
@@ -2943,41 +2999,13 @@ _SOFT = frozenset(
 _NOISE = re.compile(r'^[\d\s%.,:;/+\-]*$')
 
 
-def _dl(a: str, b: str, limit: int) -> int:
-    if abs(len(a) - len(b)) > limit:
-        return limit + 1
-    prev2, prev = None, list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        cur = [i] + [0] * len(b)
-        for j, cb in enumerate(b, 1):
-            cost = 0 if ca == cb else 1
-            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
-            if i > 1 and j > 1 and ca == b[j - 2] and a[i - 2] == cb:
-                cur[j] = min(cur[j], prev2[j - 2] + 1)
-        if min(cur) > limit:
-            return limit + 1
-        prev2, prev = prev, cur
-    return prev[-1]
-
-
-_FUZZ_CACHE: dict = {}
-
-
 def _fuzzy(token: str, word: str) -> bool:
     n = len(token)
-    if n < 6 or len(word) < 4:
+    if n < 6 or len(word) < 4 or token[0] != word[0]:
         return False
     limit = 1 if n < 9 else 2
-    key = (token, word)
-    hit = _FUZZ_CACHE.get(key)
-    if hit is None:
-        if len(_FUZZ_CACHE) > 20000:
-            _FUZZ_CACHE.clear()
-        hit = token[0] == word[0] and (
-            _dl(token, word, limit) <= limit
-            or (len(word) > n and _dl(token, word[:n], limit) <= limit))
-        _FUZZ_CACHE[key] = hit
-    return hit
+    return OSA.distance(token, word, score_cutoff=limit) <= limit or (
+        len(word) > n and OSA.distance(token, word[:n], score_cutoff=limit) <= limit)
 
 
 _SYN: dict = {}
@@ -3756,16 +3784,19 @@ class _ChannelRow(QFrame):
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(12)
         self.tile = QLabel()
-        self.tile.setFixedSize(32, 32)
+        self.tile.setFixedSize(40, 40)
         self.tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
         text = QVBoxLayout()
         text.setSpacing(1)
         self.name = BodyLabel()
         self.sub = CaptionLabel()
+        _sized(self.name, 16, QFont.Weight.DemiBold)
+        _sized(self.sub, 13)
         text.addWidget(self.name)
         text.addWidget(self.sub)
         self.button = PushButton()
-        self.button.setFixedHeight(26)
+        self.button.setFixedHeight(32)
+        _sized(self.button, 14, QFont.Weight.DemiBold)
         self.button.clicked.connect(self.updateClicked)
         self.switch = SwitchButton(self)
         self.switch.setOnText('')
@@ -3779,8 +3810,8 @@ class _ChannelRow(QFrame):
         self.name.setText(name)
         self.sub.setText(sub)
         self.sub.setStyleSheet(f'color: {sub_color}; background: transparent;')
-        self.tile.setStyleSheet(f'background: {_rgba(self._color, 0.16)}; border-radius: 9px;')
-        self.tile.setPixmap(self._icon.icon(color=QColor(self._color)).pixmap(16, 16))
+        self.tile.setStyleSheet(f'background: {_rgba(self._color, 0.16)}; border-radius: 11px;')
+        self.tile.setPixmap(self._icon.icon(color=QColor(self._color)).pixmap(20, 20))
         ink = '#000000' if QColor(self._color).lightness() > 130 else '#ffffff'
         self.button.setText(update_text)
         self.button.setVisible(bool(update))
@@ -3818,10 +3849,11 @@ class _UpdatePopup(QWidget):
         self.card.setGraphicsEffect(shadow)
         outer.addWidget(self.card)
         col = QVBoxLayout(self.card)
-        col.setContentsMargins(16, 14, 16, 12)
-        col.setSpacing(12)
+        col.setContentsMargins(20, 18, 20, 16)
+        col.setSpacing(16)
         head = QHBoxLayout()
         self._title = StrongBodyLabel()
+        _sized(self._title, 18, QFont.Weight.DemiBold)
         self._chip = QLabel()
         head.addWidget(self._title)
         head.addStretch(1)
@@ -3840,6 +3872,7 @@ class _UpdatePopup(QWidget):
         col.addWidget(self._line)
         auto = QHBoxLayout()
         self._auto_label = BodyLabel()
+        _sized(self._auto_label, 15)
         self._auto = SwitchButton(self.card)
         self._auto.setOnText('')
         self._auto.setOffText('')
@@ -3850,14 +3883,16 @@ class _UpdatePopup(QWidget):
         col.addLayout(auto)
         foot = QHBoxLayout()
         self._checked = CaptionLabel()
+        _sized(self._checked, 13)
         self._button = TransparentPushButton(FluentIcon.SYNC, '')
-        self._button.setFixedHeight(28)
+        self._button.setFixedHeight(34)
+        _sized(self._button, 14)
         self._button.clicked.connect(self.checkRequested)
         foot.addWidget(self._checked)
         foot.addStretch(1)
         foot.addWidget(self._button)
         col.addLayout(foot)
-        self.setFixedWidth(390)
+        self.setFixedWidth(460)
         self._target = QPoint()
         self._open_anim = QVariantAnimation(self)
         self._open_anim.setStartValue(0.0)
@@ -3873,17 +3908,20 @@ class _UpdatePopup(QWidget):
 
     def fill(self, d: dict) -> None:
         pal = palette()
-        bg = pal['dialog_bg_gradient']
+        # Gentle gradient: lighter top fading only to the base dialog color
+        # (not the much darker dialog_bottom), keeping the theme's hue/saturation.
+        bg = ('qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 %s, stop:1 %s)'
+              % (to_color(pal['dialog_top']).name(), to_color(pal['dialog_bg']).name()))
         border = pal.get('dialog_border') or pal.get('card_border') or 'rgba(255,255,255,0.10)'
         line = pal.get('surface_border') or border
         self.card.setStyleSheet(
-            'QFrame#updCard { background: %s; border: 1px solid %s; border-radius: 14px; }'
+            'QFrame#updCard { background: %s; border: 1px solid %s; border-radius: 16px; }'
             'QFrame#updLine { background: %s; border: none; }' % (bg, border, line))
         self._title.setText(d['title'])
         self._chip.setText(d['version'])
         self._chip.setStyleSheet(
             f'background: {_rgba(d["here"], 0.16)}; color: {d["here"]}; border-radius: 9px;'
-            ' padding: 3px 10px; font-size: 11px; font-weight: 600;')
+            ' padding: 4px 12px; font-size: 13px; font-weight: 600;')
         for row, key in ((self._stable, 'stable'), (self._canary, 'canary')):
             name, sub, sub_color, update, switch = d[key]
             row.apply(name, sub, sub_color, update, switch, d['update'])
@@ -3942,6 +3980,7 @@ class SettingsPage(QWidget):
         'bind': FluentIcon.WIFI,
         'leak': FluentIcon.GLOBE,
         'block_ipv6': FluentIcon.GLOBE,
+        'dns': FluentIcon.GLOBE,
         'proxy': FluentIcon.GLOBE,
         'proxy_peers': FluentIcon.SHARE,
         'force_proxy': FluentIcon.CANCEL,
@@ -3954,7 +3993,7 @@ class SettingsPage(QWidget):
     }
 
     _PAGES = {
-        'appearance': ('_build_general', '_build_sound'),
+        'appearance': ('_build_general', '_build_sound', '_build_occasions'),
         'sections': ('_build_sections_start', '_build_sections_books', '_build_sections_tv', '_build_sections_end'),
         'sailseek': ('_build_sailseek',),
         'downloads': ('_build_downloads',),
@@ -3965,12 +4004,13 @@ class SettingsPage(QWidget):
     }
     _LISTS = ('_switches', '_sections', '_combos', '_spins', '_checks', '_texts', '_switch_labels')
     _ATTR_PAGES = {
-        **dict.fromkeys(('_chk_close_to_tray', '_chk_console_structure', '_chk_delete_torrent',
+        **dict.fromkeys(('_chk_console_structure', '_chk_delete_torrent',
                          '_chk_notify_download', '_spin_speed', '_spin_upload_speed', '_spin_port', '_spin_seed',
                          '_spin_reserve'), 'downloads'),
-        **dict.fromkeys(('_chk_minerva', '_chk_minerva_extract', '_chk_pc_games', '_chk_music', '_chk_books',
+        **dict.fromkeys(('_chk_home', '_chk_minerva', '_chk_minerva_extract', '_chk_pc_games', '_chk_music', '_chk_books',
                          '_chk_youtube', '_chk_tv', '_chk_tbhb'), 'sections'),
-        **dict.fromkeys(('_chk_external_client', '_chk_launch_startup'), 'integrations'),
+        **dict.fromkeys(('_chk_close_to_tray', '_chk_external_client', '_chk_launch_startup', '_debrid_token_edit', '_debrid_save_btn',
+                         '_debrid_test_btn', '_debrid_provider_combo'), 'integrations'),
         **dict.fromkeys(('_chk_admin_mode', '_chk_show_console', '_chk_log_to_file',
                          '_chk_auto_install'), 'advanced'),
         '_chk_sailseek': 'sailseek',
@@ -4069,6 +4109,7 @@ class SettingsPage(QWidget):
             raise AttributeError(name)
         if key in d.get('_jobs', ()) or key not in d['_loaded']:
             self._ensure_category(key)
+            self._advance_job(key)
             return object.__getattribute__(self, name)
         raise AttributeError(name)
 
@@ -4560,6 +4601,7 @@ class SettingsPage(QWidget):
         reorder = getattr(self, '_section_reorder', None)
         if reorder is not None:
             reorder.arrange(nav_order())
+        self._home_reorder.arrange(home_row_order())
 
     def _fill_sailseek(self) -> None:
         for key, switch in self._sailseek_source_switches.items():
@@ -4589,6 +4631,10 @@ class SettingsPage(QWidget):
                 value = prefs.get(key)
                 if key == 'bind':
                     self._fill_bind_combo(widget, str(value or ''))
+                elif key == 'dns':
+                    self._fill_dns(widget, value)
+                elif key == 'dns_custom':
+                    continue
                 elif key == 'proxy_type':
                     widget.setCurrentIndex(max(0, widget.findData(value)))
                 elif key == 'proxy_port':
@@ -4599,10 +4645,36 @@ class SettingsPage(QWidget):
                     widget.setChecked(bool(value))
         finally:
             self._net_loading = False
+        alt = self._net_widgets.get('dns2')
+        preset = _DNS_PRESETS.get(str(self._net_widgets['dns'].currentData() or ''))
+        if alt is not None and preset and not alt.text().strip():
+            alt.setText(preset[1])
         self._refresh_net_banner()
 
     def bind_network(self, source, apply) -> None:
-        self._pending_bind = (source, apply)
+        def load_prefs() -> dict:
+            prefs = dict(source())
+            legacy = (prefs.get('proxy_user') or '', prefs.get('proxy_pass') or '')
+            if legacy[0] and not credentials.load('proxy'):
+                with suppress(credentials.CredentialError):
+                    credentials.save('proxy', *legacy)
+                    apply(proxy_user='', proxy_pass='')
+            saved = credentials.load('proxy')
+            if saved:
+                prefs['proxy_user'], prefs['proxy_pass'] = saved
+            return prefs
+
+        def push(**values) -> None:
+            login = [values.pop(k) for k in ('proxy_user', 'proxy_pass') if k in values]
+            if login:
+                if not self._store_proxy_login():
+                    return
+                from src.core import net
+                net.apply_network_policy()
+            if values:
+                apply(**values)
+
+        self._pending_bind = (load_prefs, push)
         if 'network' in self._ranges:
             self._fill_network()
 
@@ -5087,12 +5159,6 @@ class SettingsPage(QWidget):
         self._combos.append((self._finish_combo, 'on_finish_action'))
         yield
 
-        self._chk_close_to_tray = self._switch_card(
-            group, 'settings.close_to_tray', FluentIcon.MINIMIZE,
-            'settings.close_to_tray_title', None, 'settings.close_to_tray_content', None,
-            attr='close_to_tray')
-        yield
-
         self._chk_notify_download = self._switch_card(
             group, 'settings.notify_download', FluentIcon.RINGER,
             'settings.notify_download_title', 'Download complete notifications',
@@ -5154,6 +5220,43 @@ class SettingsPage(QWidget):
         yield
 
         add_switch(vpn, 'block_ipv6')
+        yield
+
+        dns_combo = ComboBox()
+        dns_combo.setMinimumWidth(200)
+        for label, data in (('System default', ''), ('Cloudflare (1.1.1.1)', 'cloudflare'),
+                            ('Google (8.8.8.8)', 'google'), ('Quad9 (9.9.9.9)', 'quad9'),
+                            ('Custom IP', 'custom')):
+            dns_combo.addItem(label, userData=data)
+        dns_custom = LineEdit()
+        dns_custom.setFixedWidth(220)
+        dns_custom.setPlaceholderText('Primary DNS, e.g. 1.1.1.1')
+        dns_custom.setClearButtonEnabled(True)
+
+        dns_combo.currentIndexChanged.connect(lambda *_: self._dns_edited(True))
+        dns_custom.editingFinished.connect(lambda: self._dns_edited(False))
+        self._net_widgets['dns'] = dns_combo
+        self._net_widgets['dns_custom'] = dns_custom
+        self._plain_card(vpn, 'settings.privacy_dns', icons['dns'],
+                         'settings.privacy_dns_title', 'DNS server',
+                         'settings.privacy_dns_content',
+                         'DNS used for every connection in the app. Cloudflare and Google use DNS over HTTPS, '
+                         'which bypasses ISP DNS blocking.',
+                         dns_combo, dns_custom)
+        yield
+
+        dns_alt = LineEdit()
+        dns_alt.setFixedWidth(220)
+        dns_alt.setClearButtonEnabled(True)
+        dns_alt.setPlaceholderText(self._t('settings.privacy_dns2_placeholder', 'e.g. 1.0.0.1 or an IPv6'))
+
+        dns_alt.editingFinished.connect(lambda: self._dns_edited(False))
+        self._net_widgets['dns2'] = dns_alt
+        self._plain_card(vpn, 'settings.privacy_dns2', icons['dns'],
+                         'settings.privacy_dns2_title', 'Alternative DNS',
+                         'settings.privacy_dns2_content',
+                         'Used when the main DNS does not answer. Optional.',
+                         dns_alt)
         yield
 
         leak_label = BodyLabel(self._t('settings.privacy_leak_idle'))
@@ -5254,6 +5357,51 @@ class SettingsPage(QWidget):
         self._net_banner_body.setText(self._t(body_key))
         banner.show()
 
+    def _dns_edited(self, from_combo: bool) -> None:
+        import ipaddress
+        w = self._net_widgets
+        combo, first, second = w['dns'], w.get('dns_custom'), w.get('dns2')
+        if first is None or second is None:
+            return
+        kind = str(combo.currentData() or '')
+        if from_combo and kind != 'custom':
+            first.setText(_DNS_PRESETS.get(kind, ('', ''))[0])
+            second.setText(_DNS_PRESETS.get(kind, ('', ''))[1])
+        a, b = first.text().strip(), second.text().strip()
+        if not from_combo and (a, b) != _DNS_PRESETS.get(kind, ('', '')):
+            kind = 'custom'
+            combo.blockSignals(True)
+            combo.setCurrentIndex(combo.findData('custom'))
+            combo.blockSignals(False)
+        if kind == 'custom':
+            if not a:
+                return
+            kind = a
+        try:
+            for ip in (a, b):
+                if ip:
+                    ipaddress.ip_address(ip)
+        except ValueError:
+            return
+        self._net_push(dns=kind, dns2=b)
+
+    def _fill_dns(self, combo: ComboBox, value) -> None:
+        value = str(value or '')
+        index = combo.findData(value)
+        custom = self._net_widgets.get('dns_custom')
+        combo.blockSignals(True)
+        try:
+            if index >= 0 and value != 'custom':
+                combo.setCurrentIndex(index)
+                if custom is not None:
+                    custom.setText(_DNS_PRESETS.get(value, ('', ''))[0])
+            else:
+                combo.setCurrentIndex(combo.findData('custom'))
+                if custom is not None:
+                    custom.setText('' if value == 'custom' else value)
+        finally:
+            combo.blockSignals(False)
+
     def _fill_bind_combo(self, combo: ComboBox, current: str) -> None:
         combo.blockSignals(True)
         try:
@@ -5324,15 +5472,15 @@ class SettingsPage(QWidget):
 
 
     def _section(self, group, slot: str, icon, title_key: str, content_key: str,
-                 attr: str, on_change=None) -> _SectionCard:
+                 attr: str, on_change=None, title_fb=None, content_fb=None) -> _SectionCard:
         card = _SectionCard(
             themed_icon(slot, icon),
-            self._t(title_key),
-            self._t(content_key),
+            self._t(title_key, title_fb),
+            self._t(content_key, content_fb),
         )
         self._track_icon(card, slot, icon)
-        self._bind(card.setTitle, title_key)
-        self._bind(card.setContent, content_key)
+        self._bind(card.setTitle, title_key, title_fb)
+        self._bind(card.setContent, content_key, content_fb)
         self._track_switch_text(card.switch)
         card.switch.checkedChanged.connect(
             on_change or (lambda checked, a=attr: self._save_switch(a, checked)))
@@ -5342,10 +5490,80 @@ class SettingsPage(QWidget):
         if key in NAV_SOURCE_KEYS:
             reorder = getattr(self, '_section_reorder', None)
             if reorder is None:
-                reorder = self._section_reorder = _SectionReorder(group, self._commit_section_order, self)
+                reorder = self._section_reorder = _SectionReorder(group, self._commit_section_order, parent=self)
             card.enable_reorder(key, reorder.begin)
             reorder.register(card)
         return card
+
+    _HOME_ROWS = {
+        'continue': (FluentIcon.PLAY, 'home.dashboard_continue',
+                     'Resume music and shows where you left off.'),
+        'trending_games': (FluentIcon.GAME, 'home.dashboard_trending_games',
+                           'Popular repacks. Needs PC Games.'),
+        'recent_games': (FluentIcon.HISTORY, 'home.dashboard_recent_games',
+                         'Newest repacks. Needs PC Games.'),
+        'trending_tv': (FluentIcon.PROJECTOR, 'home.dashboard_trending_tv',
+                        'Trending movies and series. Needs TV.'),
+        'trending_anime': (FluentIcon.VIDEO, 'home.dashboard_trending_anime',
+                           'Trending anime. Needs TV.'),
+        'new_anime': (FluentIcon.VIDEO, 'home.dashboard_new_anime',
+                      'Newly released anime. Needs TV.'),
+        'popular_manga': (FluentIcon.DICTIONARY, 'home.dashboard_popular_manga_eyebrow',
+                          'Popular manga. Needs Books.'),
+        'new_manga': (FluentIcon.DICTIONARY, 'home.dashboard_new_manga',
+                      'Newly updated manga. Needs Books.'),
+        'playlists': (FluentIcon.MUSIC, 'home.dashboard_playlists_title',
+                      'Your saved playlists. Needs Music.'),
+    }
+
+    def _build_home(self, group):
+        card = self._chk_home = self._section(
+            group, 'nav.home', FluentIcon.HOME, 'settings.home_title', 'settings.home_content',
+            'home_enabled', title_fb='Home',
+            content_fb='Show the Home page. It always stays first in the sidebar.')
+        self._home_reorder = _SectionReorder(
+            card.view, self._commit_home_order, card.viewLayout, self)
+        yield
+
+        for key, icon, title, content in (
+                ('welcome', FluentIcon.PEOPLE, 'Welcome title', 'Greet you at the top of Home.'),
+                ('splash', FluentIcon.FONT, 'Splash text',
+                 'Show the tilted random line next to the welcome title.'),
+                ('featured', FluentIcon.PHOTO, 'Featured banner',
+                 'Show the large pick under the welcome title.')):
+            self._add_section_switch(
+                card, f'settings.home_{key}', icon, f'settings.home_{key}_title', title,
+                f'settings.home_{key}_content', content, f'home_show_{key}')
+        self._add_section_switch(
+            card, 'settings.home_rotate', FluentIcon.SYNC,
+            'settings.home_rotate_title', 'Rotate featured pick',
+            'settings.home_rotate_content',
+            'Cycle through popular picks automatically while Home is open.',
+            'home_featured_rotate')
+        yield
+
+        for attr, slot, icon, title, content, spin in (
+                ('rotate_seconds', 'settings.home_rotate_seconds', FluentIcon.STOP_WATCH,
+                 'Rotation speed', 'How long each featured pick stays before switching.',
+                 self._tv_spin('home_rotate_seconds', 3, 60, None, ('settings.unit_s', ' s'))),
+                ('continue_limit', 'settings.home_continue_limit', FluentIcon.TILES,
+                 'Continue limit', 'Most items shown in the continue row.',
+                 self._tv_spin('home_continue_limit', 3, 30))):
+            self._add_group_row(
+                card, slot, icon, f'settings.home_{attr}_title', title,
+                f'settings.home_{attr}_content', content, spin)
+        yield
+
+        for key in HOME_ROW_KEYS:
+            icon, title_key, content = self._HOME_ROWS[key]
+            self._add_section_switch(
+                card, f'settings.home_row_{key}', icon, title_key, None,
+                f'settings.home_row_{key}_content', content, f'home_show_{key}',
+                drag=(key, self._home_reorder))
+            yield
+
+    def _commit_home_order(self) -> None:
+        self._apply_setting('home_row_order', [c.nav_key for c in self._home_reorder.cards()])
 
     def _commit_section_order(self) -> None:
         reorder = getattr(self, '_section_reorder', None)
@@ -5374,20 +5592,39 @@ class SettingsPage(QWidget):
         self._download_dir_widgets[attr] = (edit, button)
         self._download_dir_cards.append((group, title_key, content_key))
 
+    def _add_text_setting(self, card: _SectionCard, slot: str, icon,
+                          title_key: str, title_fb, content_key: str, content_fb,
+                          attr: str, placeholder: str = '', password: bool = False) -> LineEdit:
+        edit = LineEdit()
+        edit.setMinimumWidth(260)
+        edit.setClearButtonEnabled(True)
+        if placeholder:
+            edit.setPlaceholderText(placeholder)
+        if password:
+            edit.setEchoMode(LineEdit.EchoMode.Password)
+        edit.setText(str(getattr(settings, attr, '') or ''))
+        edit.editingFinished.connect(
+            lambda a=attr, e=edit: self._apply_setting(a, e.text().strip()))
+        self._add_group_row(
+            card, slot, icon, title_key, title_fb, content_key, content_fb, edit)
+        return edit
+
     def _add_section_switch(self, card: _SectionCard, slot: str, icon,
                             title_key: str, title_fb, content_key: str, content_fb,
-                            attr: str) -> SwitchButton:
+                            attr: str, drag=None) -> SwitchButton:
         switch = SwitchButton('', card, IndicatorPosition.RIGHT)
         self._quiet_switch(switch, bool(getattr(settings, attr, False)))
         self._track_switch_text(switch)
         switch.checkedChanged.connect(
             lambda checked, a=attr: self._save_switch(a, checked))
-        group = card.addGroup(
-            themed_icon(slot, icon),
-            self._t(title_key, title_fb),
-            self._t(content_key, content_fb),
-            switch,
-        )
+        args = (themed_icon(slot, icon), self._t(title_key, title_fb), self._t(content_key, content_fb), switch)
+        if drag is None:
+            group = card.addGroup(*args)
+        else:
+            key, reorder = drag
+            group = _DragRow(*args, key, reorder.begin)
+            card.addGroupWidget(group)
+            reorder.register(group)
         self._track_group_icon(group, slot, icon)
         self._bind(group.setTitle, title_key, title_fb)
         self._bind(group.setContent, content_key, content_fb)
@@ -5431,6 +5668,8 @@ class SettingsPage(QWidget):
         group = self._feature_group = self._group('settings.group_sections', 'Sections')
         self._add_group(group)
         yield
+
+        yield from self._build_home(group)
 
         self._chk_minerva = self._section(
             group, 'nav.minerva', FluentIcon.APPLICATION,
@@ -5507,6 +5746,28 @@ class SettingsPage(QWidget):
             'settings.download_folder_music_title', 'settings.download_folder_music_content',
             'download_dir_music')
         yield
+        for key, icon, title, content in (
+            ('because', FluentIcon.HISTORY, 'Because you listened', 'Songs similar to what you played last.'),
+            ('mix', FluentIcon.SYNC, 'Made for you', 'A mix built from your most played music.'),
+            ('library', FluentIcon.HEART, 'On repeat', 'Your most played songs.'),
+            ('albums', FluentIcon.ALBUM, 'Albums for you', 'Albums from the music you listen to.'),
+            ('artists', FluentIcon.PEOPLE, 'Your artists', 'Artists you listen to the most.'),
+            ('new_from', FluentIcon.ALBUM, 'New from your artists', 'Albums from artists you listen to.'),
+            ('new_albums', FluentIcon.ALBUM, 'Random new releases', 'Random new album releases. Off by default.'),
+            ('popular', FluentIcon.MUSIC, 'Popular music', 'Trending songs. Off by default.'),
+            ('popular_artists', FluentIcon.PEOPLE, 'Popular artists', 'Top artists right now. Off by default.'),
+        ):
+            attr = f'music_disc_{key}'
+            self._add_section_switch(
+                self._chk_music, f'settings.{attr}', icon,
+                f'settings.{attr}_title', title, f'settings.{attr}_content', content, attr)
+            yield
+        self._add_section_switch(
+            self._chk_music, 'settings.music_synced_lyrics', FluentIcon.MUSIC,
+            'settings.music_synced_lyrics_title', None,
+            'settings.music_synced_lyrics_content', None,
+            'music_synced_lyrics')
+        yield
 
     def _build_sections_books(self):
         group = self._feature_group
@@ -5517,9 +5778,33 @@ class SettingsPage(QWidget):
             self._chk_books, 'settings.folder_manga', FluentIcon.DOCUMENT,
             'settings.download_folder_manga_title', 'settings.download_folder_manga_content',
             'download_dir_manga')
+        self._add_download_folder(
+            self._chk_books, 'settings.folder_books', FluentIcon.BOOK_SHELF,
+            'settings.download_folder_books_title',
+            'settings.download_folder_books_content', 'download_dir_books')
         self._add_tab_switch(
             self._chk_books, 'books', 'manga', 'settings.tab_manga', FluentIcon.DICTIONARY,
             'settings.tab_manga_title', 'settings.tab_manga_content')
+        yield
+
+        self._add_text_setting(
+            self._chk_books, 'settings.annas_base_url', FluentIcon.GLOBE,
+            'settings.annas_base_url_title', "Anna's Archive server",
+            'settings.annas_base_url_content',
+            "Base URL for Anna's Archive. Leave empty to use the built-in mirrors.",
+            'annas_base_url', placeholder='https://annas-archive.is')
+        self._add_text_setting(
+            self._chk_books, 'settings.annas_mirrors', FluentIcon.SYNC,
+            'settings.annas_mirrors_title', "Anna's Archive mirrors",
+            'settings.annas_mirrors_content',
+            'Extra mirror URLs tried in order when the main server fails. Comma-separated.',
+            'annas_mirrors', placeholder='https://annas-archive.org, https://annas-archive.se')
+        self._add_text_setting(
+            self._chk_books, 'settings.annas_libgen_mirrors', FluentIcon.DOWNLOAD,
+            'settings.annas_libgen_mirrors_title', 'Library Genesis mirrors',
+            'settings.annas_libgen_mirrors_content',
+            'Mirrors used to download books that have a Library Genesis copy. Comma-separated.',
+            'annas_libgen_mirrors', placeholder='https://libgen.is, https://libgen.rs')
         yield
 
         self._chk_youtube = self._section(
@@ -5836,6 +6121,31 @@ class SettingsPage(QWidget):
         yield
 
 
+    def _build_occasions(self):
+        group = self._occ_group = self._group('settings.group_occasions', 'Occasions')
+        self._add_group(group)
+        yield
+
+        from .stuff import occ as _occ
+        card = self._occ_card = _ExpandCard(
+            themed_icon('settings.occ_card', FluentIcon.CALENDAR),
+            self._t('settings.occ_card_title', 'Occasional effects'),
+            self._t('settings.occ_card_content', 'Splash text, sounds and visual effects on special days.'),
+        )
+        self._track_icon(card, 'settings.occ_card', FluentIcon.CALENDAR)
+        self._bind(card.setTitle, 'settings.occ_card_title', 'Occasional effects')
+        self._bind(card.setContent, 'settings.occ_card_content', 'Splash text, sounds and visual effects on special days.')
+        for slot, icon, attr, tfb, cfb in (
+            ('settings.occ_master', FluentIcon.CALENDAR, 'occasions_enabled', 'Occasional effects',
+             'Splash text, launch sounds and one-time effects on special days.'),
+            ('settings.occ_ambient', FluentIcon.PHOTO, 'occasions_ambient', 'Overlays and banner',
+             'Ongoing overlays like snow and the photo banner on Home. Splash text stays on.'),
+        ):
+            sw = self._add_section_switch(card, slot, icon, slot + '_title', tfb, slot + '_content', cfb, attr)
+            sw.checkedChanged.connect(lambda _c: _occ.refresh())
+            yield
+        self._add_card(group, card)
+
     def _build_sound(self):
         group = self._sound_group = self._group('settings.group_sound', 'Sound & Notifications')
         self._add_group(group)
@@ -6065,6 +6375,12 @@ class SettingsPage(QWidget):
             'settings.launch_at_startup_title', None, 'settings.launch_at_startup_content', None,
             on_change=self._on_launch_at_startup_toggled,
         )
+        yield
+
+        self._chk_close_to_tray = self._switch_card(
+            group, 'settings.close_to_tray', FluentIcon.MINIMIZE,
+            'settings.close_to_tray_title', None, 'settings.close_to_tray_content', None,
+            attr='close_to_tray')
         yield
 
         if os.name != 'nt':
@@ -6480,7 +6796,7 @@ class SettingsPage(QWidget):
             group, 'settings.backup', FluentIcon.SAVE,
             'settings.backup_title', 'Backup & Restore Settings',
             'settings.backup_content',
-            'Save every preference to a JSON file, or restore them from a backup. Backups include proxy credentials, so keep them private.',
+            'Save every preference to a JSON file, or restore them from a backup. Logins stay in the encrypted credentials file and are not included.',
             self._btn_export_settings, self._btn_import_settings)
         yield
 
@@ -6588,7 +6904,7 @@ class SettingsPage(QWidget):
         QTimer.singleShot(0, self, self._open_theme_picker)
 
     def _open_theme_picker(self) -> None:
-        from src.gui.main_window import pick_theme
+        from src.gui.stuff.onboarding import pick_theme
 
         if self._shell:
             for k in list(self._jobs):
@@ -6887,6 +7203,22 @@ class SettingsPage(QWidget):
         self._refresh_net_banner()
         if 'anonymous' in values:
             self._offer_restart()
+
+    def _store_proxy_login(self) -> bool:
+        user = self._net_widgets['proxy_user'].text().strip()
+        password = self._net_widgets['proxy_pass'].text().strip()
+        if not user:
+            credentials.delete('proxy')
+            return True
+        try:
+            credentials.save('proxy', user, password)
+            return True
+        except credentials.CredentialError as exc:
+            InfoBar.error(
+                title=self._t('settings.debrid_save_failed_title'), content=str(exc),
+                orient=Qt.Orientation.Horizontal, isClosable=True,
+                position=InfoBarPosition.TOP_RIGHT, duration=5000, parent=self.window())
+            return False
 
     def _offer_restart(self) -> None:
         box = MessageBoxBase(self.window())
@@ -7518,8 +7850,9 @@ class SettingsPage(QWidget):
         list_layout = QVBoxLayout()
         list_layout.setContentsMargins(0, 0, 0, 0)
         list_layout.setSpacing(2)
-        for cat_id, default in WIPE_CATEGORIES:
-            row = _WipeRow(self._t(f'settings.wipe_cat_{cat_id}'), self._t(f'settings.wipe_cat_{cat_id}_desc'), default)
+        for cat_id, default in _WIPE_CATEGORIES:
+            k = f'settings.wipe_cat_{cat_id}'
+            row = _WipeRow(self._t(k), self._t(k + '_desc'), default)
             list_layout.addWidget(row)
             rows[cat_id] = row
         layout.addLayout(list_layout)
@@ -7695,11 +8028,36 @@ class SettingsPage(QWidget):
             orient=Qt.Orientation.Horizontal, isClosable=True,
             position=InfoBarPosition.TOP_RIGHT, duration=8000, parent=self.window())
 
+    def _wipe_credentials(self) -> str:
+        failed = credentials.wipe()
+        self._net_loading = True
+        try:
+            for key in ('proxy_user', 'proxy_pass'):
+                widget = self._net_widgets.get(key)
+                if widget is not None:
+                    widget.clear()
+        finally:
+            self._net_loading = False
+        self._net_push(proxy_user='', proxy_pass='')
+        self._debrid_token_edit.clear()
+        self._refresh_debrid_token_state()
+        self.settings_changed.emit()
+        return ', '.join(failed)
+
     def _on_wipe_all(self) -> None:
         categories = self._confirm_wipe_all()
         if not categories:
             return
         self._btn_wipe_all.setEnabled(False)
+        if _CRED_CAT in categories:
+            categories = [c for c in categories if c != _CRED_CAT]
+            failed = self._wipe_credentials()
+            if failed:
+                self._wipe_all_failed(failed)
+                return
+            if not categories:
+                self._on_live_wipe_finished('')
+                return
         if all(c in _LIVE_WIPE_SAFE for c in categories):
             self._wipe_without_restart(categories)
             return

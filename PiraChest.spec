@@ -31,6 +31,18 @@ datas = [
 ]
 datas += _assets('src/gui', 'src/gui')
 datas += _assets('src/core', 'src/core')
+_mpv_vendor = os.path.join('src', 'vendor', 'mpv')
+
+
+def _mpv_key():
+    m = platform.machine().lower()
+    a = 'x64' if m in ('amd64', 'x86_64', 'x64') else 'arm64' if m in ('arm64', 'aarch64') else m
+    return ('win-' if IS_WIN else 'mac-' if IS_MAC else 'linux-') + a
+
+
+_mpv_dir = os.path.join(_mpv_vendor, _mpv_key())
+if os.path.isdir(_mpv_dir):
+    datas += _assets(_mpv_dir, os.path.join('vendor', 'mpv', _mpv_key()))
 datas += collect_data_files(
     'qfluentwidgets',
     excludes=['_rc/i18n', '_rc/js'],

@@ -1791,9 +1791,11 @@ class _OverlayDialog(QDialog):
         self._request_refit()
         if not self._opened:
             self._opened = True
-            if animations_enabled():
-                self._shell_t = 0.0
-                self._run_shell(1.0, 200, QEasingCurve.Type.OutCubic)
+            self._shell_t = 1.0
+            self._surface.setGraphicsEffect(None)
+            self._fx = None
+            self._place()
+            self.update()
 
     def _available(self) -> tuple[int, int]:
         return (max(1, self._bounds.width() - self._inset * 2),

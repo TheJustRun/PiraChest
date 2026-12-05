@@ -23,7 +23,7 @@ from src.core import system as host
 from src.core.downloader import (
     DLState, DownloadItem, DownloadManager, human_bytes, human_duration, human_speed, parse_checksum,
 )
-from src.core.theme import apply_slot_icon_theme, apply_tool_button_theme, palette, register_theme_refresh, scroll_area_qss, themed_icon, to_color, resolve_icon_color
+from src.core.theme import apply_slot_icon_theme, apply_tool_button_theme, palette, scroll_area_qss, themed_icon, to_color, resolve_icon_color
 from src.core.translations import register_locale_refresh, tr
 
 logger = logging.getLogger(__name__)

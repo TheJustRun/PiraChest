@@ -166,7 +166,7 @@ def _iter_rows(zf: zipfile.ZipFile, torrents: dict[str, str]) -> Iterator[tuple]
 
 def sync_index(
     db_path: Optional[str] = None,
-    batch_size: int = 2000,
+    batch_size: int = 20000,
     on_progress=None,
     force: bool = False,
 ) -> int:

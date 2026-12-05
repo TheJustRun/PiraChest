@@ -8,6 +8,7 @@ import threading
 import time
 import weakref
 from collections import deque
+from concurrent.futures import Future
 from enum import IntEnum
 from typing import Any, Callable, Optional
 
@@ -28,6 +29,7 @@ class Priority(IntEnum):
 IO = "io"
 CPU = "cpu"
 DL = "dl"
+NET = "net"
 
 
 _DRAIN_BUDGET_MS = 16.0
@@ -225,12 +227,12 @@ class _Pool:
 
 
 class TaskEngine:
-    def __init__(self, io_threads: int = 4, cpu_threads: int = 2, dl_threads: int = 2) -> None:
+    def __init__(self, io_threads: int = 4, cpu_threads: int = 2, dl_threads: int = 2, net_threads: int = 16) -> None:
         self._inbox = _Inbox()
         app = QCoreApplication.instance()
         if app is not None and QThread.currentThread() != app.thread():
             self._inbox.moveToThread(app.thread())
-        self._pools = {IO: _Pool("pc-io", io_threads), CPU: _Pool("pc-cpu", cpu_threads), DL: _Pool("pc-dl", dl_threads)}
+        self._pools = {IO: _Pool("pc-io", io_threads), CPU: _Pool("pc-cpu", cpu_threads), DL: _Pool("pc-dl", dl_threads), NET: _Pool("pc-net", net_threads)}
         for p in self._pools.values():
             p.start(self._run, self._discard)
         self._lock = threading.RLock()
@@ -278,6 +280,26 @@ class TaskEngine:
                 self._finish(task)
             return None
         return Ticket(task, sid)
+
+    def spawn(self, fn: Callable, *args: Any, priority: int = Priority.NORMAL, pool: str = NET, **kwargs: Any) -> Future:
+        fut: Future = Future()
+
+        def work() -> None:
+            if fut.set_running_or_notify_cancel():
+                try:
+                    fut.set_result(fn(*args, **kwargs))
+                except BaseException as exc:
+                    fut.set_exception(exc)
+
+        with self._lock:
+            if self._closed:
+                fut.cancel()
+                return fut
+            tid = next(self._seq)
+            task = Task(self, tid, None, pool if pool in self._pools else NET, int(priority), tid, work, (), {})
+        if not self._pools[task.pool].push(task):
+            fut.cancel()
+        return fut
 
     def cancel(self, ticket) -> None:
         if ticket is None:
@@ -368,7 +390,8 @@ class TaskEngine:
         with self._lock:
             return {"tasks": len(self._tasks), "keys": len(self._by_key), "owners": len(self._by_owner),
                     "io_threads": self._pools[IO].alive_count(), "cpu_threads": self._pools[CPU].alive_count(),
-                    "dl_threads": self._pools[DL].alive_count()}
+                    "dl_threads": self._pools[DL].alive_count(),
+                    "net_threads": self._pools[NET].alive_count()}
 
 
     def _subscribe(self, task: Task, on_done, on_error, owner) -> int:
@@ -506,7 +529,11 @@ def submit(fn: Callable, args: tuple = (), kwargs: Optional[dict] = None,
            priority: int = Priority.NORMAL, pool: Any = None,
            owner: Optional[QObject] = None, key: Any = None) -> Optional[Ticket]:
     return engine().submit(fn, args, kwargs, on_done=on_done, on_error=on_error, owner=owner,
-                           key=key, priority=priority, pool=pool if pool in (IO, CPU, DL) else IO)
+                           key=key, priority=priority, pool=pool if pool in (IO, CPU, DL, NET) else IO)
+
+
+def spawn(fn: Callable, *args: Any, priority: int = Priority.NORMAL, pool: str = NET, **kwargs: Any) -> Future:
+    return engine().spawn(fn, *args, priority=priority, pool=pool, **kwargs)
 
 
 def cancel(ticket: Optional[Ticket]) -> None:

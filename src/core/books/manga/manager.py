@@ -270,7 +270,11 @@ def _get_session() -> requests.Session:
     if _session is None:
         with _session_lock:
             if _session is None:
-                session = requests.Session()
+                try:
+                    from src.core.net import guarded_requests
+                    session = guarded_requests(16)
+                except Exception:
+                    session = requests.Session()
                 session.headers.update({'User-Agent': _USER_AGENT})
                 retry = Retry(
                     total=3, backoff_factor=0.7, status_forcelist=(429, 500, 502, 503, 504),

@@ -41,6 +41,38 @@ def _loads(body):
         return None
 
 
+_MAGIC = (b'\xff\xd8', b'\x89PNG', b'GIF8', b'BM', b'II*\x00', b'MM\x00*', b'\x00\x00\x01\x00', b'<svg', b'<?xm')
+
+
+def looks_image(path: str) -> bool:
+    try:
+        with open(path, 'rb') as fh:
+            return looks_image_bytes(fh.read(16))
+    except OSError:
+        return False
+
+
+def looks_image_bytes(head: bytes) -> bool:
+    head = head[:16]
+    return (head.startswith(_MAGIC) or (head[:4] == b'RIFF' and head[8:12] == b'WEBP')
+            or (head[4:8] == b'ftyp' and len(head) >= 12))
+
+
+def _purge_bad_images() -> None:
+    now = time.time()
+    for name in ('music_covers', 'images'):
+        for root, _dirs, files in os.walk(os.path.join(paths.cache_dir, name)):
+            for f in files:
+                p = os.path.join(root, f)
+                if f.endswith(('.part', '.t')):
+                    continue
+                try:
+                    if now - os.stat(p).st_mtime > 30 and not looks_image(p):
+                        os.remove(p)
+                except OSError:
+                    pass
+
+
 def _file_size(path: str) -> int:
     try:
         return os.path.getsize(path)
@@ -71,6 +103,7 @@ class CacheManager:
             logger.debug('Cache purge skipped', exc_info=True)
         if os.path.isdir(legacy):
             shutil.rmtree(legacy, True)
+        _purge_bad_images()
         trim_stream_cache()
 
     def _open(self) -> sqlite3.Connection:
@@ -263,8 +296,15 @@ def app_cache_size() -> int:
     return cache.size_bytes() + sum(dir_size_bytes(d) for d in _sidecar_dirs()) + _cache_tree_size()
 
 
+def _clear_music_memory() -> None:
+    module = sys.modules.get('src.core.music.stream')
+    if module is not None:
+        module.clear()
+
+
 def clear_app_cache() -> None:
     _stop_stream()
+    _clear_music_memory()
     cache.clear_all()
     for folder in _sidecar_dirs():
         empty_dir(folder)

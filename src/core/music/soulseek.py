@@ -8,6 +8,7 @@ import socket
 import threading
 import time
 
+from src.core import credentials
 from src.core.models import MusicItem
 
 logger = logging.getLogger(__name__)
@@ -527,3 +528,4 @@ class SoulseekService:
 
 
 soulseek = SoulseekService()
+credentials.on_wipe(soulseek.logout)

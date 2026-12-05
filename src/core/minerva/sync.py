@@ -9,7 +9,7 @@ from src.core.minerva.indexer import sync_index
 
 logger = logging.getLogger(__name__)
 
-BATCH_SIZE = 5_000
+BATCH_SIZE = 20_000
 
 
 class SyncWorker(QObject):

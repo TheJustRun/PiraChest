@@ -1,38 +1,44 @@
 from __future__ import annotations
+
 import html
 import logging
 import re
-from contextlib import suppress
+import time
 from collections import OrderedDict
-from PySide6.QtCore import (
-    Qt, QSize, Signal, QTimer,
-)
+from contextlib import suppress
+
+from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
-    QScrollArea, QStackedWidget, QSizePolicy,
+    QGridLayout, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 from qfluentwidgets import (
-    TitleLabel, BodyLabel, StrongBodyLabel, CaptionLabel, SubtitleLabel,
-    PushButton, PrimaryPushButton, SearchLineEdit, CheckBox, ScrollArea,
-    SmoothScrollArea, FluentIcon, HyperlinkButton, qconfig, isDarkTheme, themeColor,
-    FlowLayout as QFlowLayout, MessageBoxBase, InfoBar, InfoBarPosition,
-    Pivot, TransparentToolButton, ComboBox,
+    BodyLabel, CaptionLabel, CheckBox, ComboBox, FluentIcon, HyperlinkButton, InfoBar, InfoBarPosition,
+    MessageBoxBase, Pivot, PrimaryPushButton, PushButton, ScrollArea, SearchLineEdit, SmoothScrollArea,
+    StrongBodyLabel, SubtitleLabel, TitleLabel, TransparentToolButton, isDarkTheme, qconfig, themeColor,
 )
+from qfluentwidgets import FlowLayout as QFlowLayout
 
-from src.core.worker import submit, cancel
-from src.core.books.manga import manager as manga_manager
-from src.core.books.manga.manager import MangaItem as MangaEntry, MangaChapter, MangaDownloadBridge
 from src.core.artwork import images
-from src.core.theme import palette, to_color, resolve_icon_color, apply_pivot_theme, themed_icon, apply_tool_button_theme, register_theme_refresh, fade_in
-from src.core.translations import tr
-from .repacks_page import (
-    ToolCluster, bind_back_keys, bind_enter, split_tags, join_tags, partition_resolved, MetaField, make_tag_pill, render_description_html, _DiceButton, make_tag_chip, show_tag_menu, toggled_tags,
-    _muted_text_color, _body_text_color, _surface_tint_color, _grid_colors,
+from src.core.books.books import annas as anna_manager
+from src.core.books.books.common import BookItem, DownloadCancelled, default_downloads_dir
+from src.core.books.manga import manager as manga_manager
+from src.core.books.manga.manager import MangaChapter, MangaDownloadBridge
+from src.core.books.manga.manager import MangaItem as MangaEntry
+from src.core.theme import (
+    apply_pivot_theme, apply_tool_button_theme, fade_in, palette, register_theme_refresh,
+    resolve_icon_color, themed_icon, to_color,
 )
-from .stuff.grid import PosterGrid, ViewModeButton, attrs_subtitle
-from .stuff.image_view import TiltCover
+from src.core.translations import register_locale_refresh, tr
+from src.core.worker import cancel, submit
 from .home_page import AccentColorMixin, DetailsViewMixin, MediaPageBase
+from .repacks_page import (
+    MetaField, ToolCluster, _DiceButton, _body_text_color, _grid_colors, _muted_text_color,
+    _surface_tint_color, bind_back_keys, bind_enter, join_tags, make_tag_chip, make_tag_pill,
+    partition_resolved, render_description_html, show_tag_menu, split_tags, toggled_tags,
+)
+from .stuff.grid import BusyRing, PosterGrid, ViewModeButton, attrs_subtitle
+from .stuff.image_view import TiltCover
 from .tv_page import _suggest_genres
 
 logger = logging.getLogger(__name__)
@@ -65,6 +71,12 @@ def _manga_icon() -> QIcon:
         if icon is not None:
             return icon.icon(color=to_color(resolve_icon_color()))
     return QIcon()
+
+
+def _retext_combo(combo, labels) -> None:
+    for i, label in enumerate(labels):
+        if i < combo.count():
+            combo.setItemText(i, label)
 
 
 class MangaGridView(PosterGrid):
@@ -272,7 +284,7 @@ class MangaDetailsView(DetailsViewMixin, QWidget):
         outer.setContentsMargins(24, 4, 24, 0)
         outer.setSpacing(10)
 
-        back_btn = PushButton(themed_icon('books.detail_back', FluentIcon.RETURN), tr('books.back_to_grid'))
+        self._back_btn = back_btn = PushButton(themed_icon('books.detail_back', FluentIcon.RETURN), tr('books.back_to_grid'))
         back_btn.setFixedHeight(32)
         back_btn.clicked.connect(self.back_requested.emit)
         bind_back_keys(self, self.back_requested.emit)
@@ -345,7 +357,7 @@ class MangaDetailsView(DetailsViewMixin, QWidget):
         self._links_lbl.setVisible(False)
         info_col.addWidget(self._links_lbl)
 
-        tags_header = CaptionLabel(tr('books.subjects_genres'))
+        self._tags_header = tags_header = CaptionLabel(tr('books.subjects_genres'))
         tags_header.setStyleSheet(f'font-weight: 400; color: {_muted_text_color()};')
         info_col.addWidget(tags_header)
         self._tags_container = QWidget()
@@ -356,7 +368,7 @@ class MangaDetailsView(DetailsViewMixin, QWidget):
         info_col.addWidget(self._tags_container)
         self._tag_widgets: list[QWidget] = []
 
-        desc_header = StrongBodyLabel(tr('repacks.description'))
+        self._desc_header = desc_header = StrongBodyLabel(tr('repacks.description'))
         desc_header.setStyleSheet(f'font-size: 16px; font-weight: 600; color: {palette()["primary_text"]};')
         info_col.addWidget(desc_header)
         self._desc_lbl = BodyLabel('')
@@ -370,7 +382,7 @@ class MangaDetailsView(DetailsViewMixin, QWidget):
         content_layout.addLayout(top_row)
 
         chapters_row = QHBoxLayout()
-        chapters_header = StrongBodyLabel(tr('books.manga_chapters'))
+        self._chapters_header = chapters_header = StrongBodyLabel(tr('books.manga_chapters'))
         chapters_header.setStyleSheet(f'font-size: 16px; font-weight: 600; color: {palette()["primary_text"]};')
         chapters_row.addWidget(chapters_header)
         self._count_lbl = CaptionLabel('')
@@ -392,14 +404,21 @@ class MangaDetailsView(DetailsViewMixin, QWidget):
         content_layout.addWidget(self._chapters_container)
         content_layout.addStretch(1)
 
-        self._loading_lbl = BodyLabel(tr('books.loading_details'), self)
-        self._loading_lbl.setStyleSheet(f'color: {_muted_text_color()};')
-        content_layout.addWidget(self._loading_lbl)
+        self._busy = BusyRing(self, 48, 4)
 
         download_bridge.chapter_state.connect(self._on_chapter_state)
+        register_locale_refresh(self, self._apply_locale)
 
     def _deferred_apply_open_btn_style(self) -> None:
         QTimer.singleShot(0, self._apply_open_btn_style)
+
+    def _apply_locale(self, *_) -> None:
+        self._back_btn.setText(tr('books.back_to_grid'))
+        self._open_btn.setText(tr('books.manga_view_on_mangadex'))
+        self._tags_header.setText(tr('books.subjects_genres'))
+        self._desc_header.setText(tr('repacks.description'))
+        self._chapters_header.setText(tr('books.manga_chapters'))
+        self._order_btn.setToolTip(tr('books.manga_reverse_order'))
 
     def _apply_open_btn_style(self) -> None:
         color = themeColor()
@@ -443,7 +462,7 @@ class MangaDetailsView(DetailsViewMixin, QWidget):
         self._open_btn.setUrl(entry.web_url)
         self._download_action.set_accent_color(None)
         self._download_action.set_entry(None)
-        self._loading_lbl.setVisible(True)
+        self._busy.set_active(True)
         cover_url = entry.cover_url or entry.cover_url_full
         self._cover_url = cover_url
         if cover_url:
@@ -466,7 +485,7 @@ class MangaDetailsView(DetailsViewMixin, QWidget):
     def show_details(self, entry: MangaEntry, language: str = 'en') -> None:
         self._entry = entry
         self._language = language
-        self._loading_lbl.setVisible(False)
+        self._busy.set_active(False)
         self._title_lbl.setText(entry.title)
         self._open_btn.setUrl(entry.web_url)
         self._download_action.set_entry(entry)
@@ -636,7 +655,7 @@ class MangaDetailsView(DetailsViewMixin, QWidget):
             self._row_widgets.pop(chapter_id, None)
 
     def show_error(self, _message: str) -> None:
-        self._loading_lbl.setVisible(False)
+        self._busy.set_active(False)
         self._desc_lbl.setText(tr('books.failed_to_load'))
 
     def _clear_meta(self) -> None:
@@ -720,6 +739,7 @@ class MangaBrowserTab(MediaPageBase):
         attach_search_history(self._search_edit, 'books', lambda _text: self._on_search())
         header_row.addWidget(self._search_edit)
 
+        self._ring = BusyRing(self._grid)
         view_btn = ViewModeButton(self._grid, parent=self, list_tip=tr('books.list_view', default='List view'),
                                   grid_tip=tr('books.grid_view', default='Grid view'))
         apply_tool_button_theme(view_btn)
@@ -822,10 +842,55 @@ class MangaBrowserTab(MediaPageBase):
         self._stack.addWidget(self._details)
 
         self._stack.setCurrentWidget(self._grid)
+        self._started = False
+        self._stalled = False
+        register_locale_refresh(self, self._apply_locale)
+
+    def _apply_locale(self, *_) -> None:
+        self._search_edit.setPlaceholderText(tr('books.manga_search_placeholder'))
+        self._refresh_btn.setToolTip(tr('repacks.refresh_tooltip'))
+        with suppress(Exception):
+            self._random_btn.setText(tr('repacks.random', default='Surprise me'))
+        _retext_combo(self._sort, [tr('books.manga_sort_relevance'), tr('books.manga_sort_popular'),
+                                   tr('books.manga_sort_latest'), tr('books.manga_sort_rating'),
+                                   tr('books.manga_sort_new'), tr('books.manga_sort_title')])
+        _retext_combo(self._status, [tr('books.manga_status_any'), tr('books.manga_status_ongoing'),
+                                     tr('books.manga_status_completed'), tr('books.manga_status_hiatus'),
+                                     tr('books.manga_status_cancelled')])
+        self._genre.setItemText(0, tr('books.manga_all_genres'))
+        self._safe.setText(tr('books.manga_safe_only'))
+        self._tag_add.setToolTip(tr('books.manga_tag_add'))
+        self._tag_clear.setToolTip(tr('books.manga_tag_back'))
+        self._sync_tag_bar()
+
+    def _start(self) -> None:
+        self._started = True
+        self._stalled = False
         self._load_page(reset=True)
         submit(manga_manager.genres, args=(), on_done=self._on_genres_loaded,
                on_error=lambda m: logger.debug('MangaDex genres unavailable: %s', m))
 
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        if not self._started:
+            self._start()
+        elif self._stalled:
+            self._stalled = False
+            self._load_page(reset=self._page == 1)
+
+    def hideEvent(self, e) -> None:
+        super().hideEvent(e)
+        self._search_timer.stop()
+        self.cancel_random()
+        if self._task_id is not None:
+            cancel(self._task_id)
+            self._task_id = None
+            if self._loading:
+                self._loading = False
+                self._ring.set_active(False)
+                self._stalled = True
+        if self._details_task_id is not None:
+            self._show_grid()
 
     def _make_combo(self, options, current: str | None = None) -> ComboBox:
         combo = ComboBox(self)
@@ -1092,7 +1157,7 @@ class MangaBrowserTab(MediaPageBase):
             self._page = 1
             self._has_more = True
             self._grid.clear()
-            self._set_status(tr('books.loading', default='Loading…'))
+            self._ring.set_active(True)
         self._loading = True
         gen, page = self._gen, self._page
         self._task_id = submit(
@@ -1107,6 +1172,7 @@ class MangaBrowserTab(MediaPageBase):
             return
         self._task_id = None
         self._loading = False
+        self._ring.set_active(False)
         self._has_more = result.has_more
         self._page = page + 1
         entries = result.entries
@@ -1124,10 +1190,12 @@ class MangaBrowserTab(MediaPageBase):
         logger.warning('MangaDex page load failed: %s', message)
         self._task_id = None
         self._loading = False
+        self._ring.set_active(False)
         self._has_more = False
         if page == 1:
             self._set_status(tr('books.manga_load_failed_hint', default='Could not reach MangaDex — press refresh to retry.'))
-        self._show_error_bar(message)
+        if self.isVisible():
+            self._show_error_bar(message)
 
     def _show_error_bar(self, message: str) -> None:
         InfoBar.error(
@@ -1253,6 +1321,645 @@ class MangaBrowserTab(MediaPageBase):
         self._grid.clear()
 
 
+SOURCES = {'anna': "Anna's Archive"}
+SORTS = [
+    ('relevance', 'books.manga_sort_relevance'),
+    ('newest', 'books.manga_sort_new'),
+    ('oldest', 'books.sort_oldest'),
+    ('largest', 'books.sort_largest'),
+    ('smallest', 'books.sort_smallest'),
+    ('newest_added', 'books.sort_recent'),
+]
+
+
+def _book_icon() -> QIcon:
+    for name in ('BOOK_SHELF', 'LIBRARY', 'EDUCATION', 'DOCUMENT', 'FOLDER'):
+        icon = getattr(FluentIcon, name, None)
+        if icon is not None:
+            return icon.icon(color=to_color(resolve_icon_color()))
+    return QIcon()
+
+
+class BookGridView(PosterGrid):
+    book_clicked = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent, cover_attrs=('cover_url',), key_attr='key', show_caption=True,
+                         subtitle_fn=attrs_subtitle('author', 'year'),
+                         meta_fn=attrs_subtitle('author', 'year'),
+                         fallback_icon_fn=_book_icon, colors_fn=_grid_colors)
+        self.poster_clicked.connect(self.book_clicked.emit)
+
+    def add_entries(self, entries: list[BookItem]) -> None:
+        self.append_entries(entries)
+
+
+class _JobSignals(QObject):
+    state = Signal(str, str, float)
+
+
+class _BookRunnable(QRunnable):
+    def __init__(self, signals: _JobSignals, bridge, book: BookItem, item_id: str, resolver):
+        super().__init__()
+        self.signals = signals
+        self.bridge = bridge
+        self.book = book
+        self.item_id = item_id
+        self.resolver = resolver
+        self.cancelled = False
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+    def run(self) -> None:
+        dm = self.bridge._download_manager
+        self.signals.state.emit(self.book.key, 'active', 0.0)
+        meter = {'done': 0, 'at': time.monotonic(), 'speed': 0.0}
+
+        def note(text: str) -> None:
+            dm.update_external(self.item_id, note=text)
+
+        try:
+            def progress(done: int, total: int) -> None:
+                percent = (done / total * 100.0) if total else 0.0
+                now = time.monotonic()
+                elapsed = now - meter['at']
+                if elapsed >= 0.5:
+                    meter['speed'] = max(0.0, (done - meter['done']) / elapsed / 1024.0)
+                    meter['done'] = done
+                    meter['at'] = now
+                self.signals.state.emit(self.book.key, 'active', percent)
+                dm.update_external(self.item_id, downloaded_bytes=int(done),
+                                   total_bytes=int(total or 0), progress=percent,
+                                   speed_down_kbps=round(meter['speed'], 1) or None)
+                if not total and done:
+                    dm.update_external(self.item_id,
+                                       note=f'{done / 1048576:.1f} MB downloaded…')
+            path = self.resolver(self.book, default_downloads_dir(), progress,
+                                 lambda: self.cancelled or self.bridge._closed, note)
+            dm.complete_external(self.item_id, path)
+            self.signals.state.emit(self.book.key, 'done', 100.0)
+        except DownloadCancelled:
+            dm.fail_external(self.item_id, 'Cancelled')
+            self.signals.state.emit(self.book.key, 'error', 0.0)
+        except Exception as exc:
+            logger.warning('Book download failed: %s', exc)
+            dm.fail_external(self.item_id, str(exc) or 'Download failed')
+            self.signals.state.emit(self.book.key, 'error', 0.0)
+
+
+class BookDownloadBridge(QObject):
+    state = Signal(str, str, float)
+
+    def __init__(self, download_manager, parent=None):
+        super().__init__(parent)
+        self._download_manager = download_manager
+        self._pool = QThreadPool(self)
+        self._pool.setMaxThreadCount(2)
+        self._jobs: dict[str, _BookRunnable] = {}
+        self._item_by_key: dict[str, str] = {}
+        self._closed = False
+        self._signals = _JobSignals(self)
+        self._signals.state.connect(self._forward)
+
+    def _forward(self, key: str, state: str, percent: float) -> None:
+        if state in ('done', 'error'):
+            self._jobs.pop(key, None)
+            self._item_by_key.pop(key, None)
+        self.state.emit(key, state, percent)
+
+    def is_active(self, key: str) -> bool:
+        return key in self._item_by_key
+
+    def download(self, book: BookItem) -> str:
+        existing = self._item_by_key.get(book.key)
+        if existing:
+            return existing
+        item_id = self._download_manager.add_external(
+            game_name=book.title or 'Book', console='', source=SOURCES.get(book.source, book.source),
+            category='books')
+        resolver = anna_manager.download_book
+        job = _BookRunnable(self._signals, self, book, item_id, resolver)
+        self._jobs[book.key] = job
+        self._item_by_key[book.key] = item_id
+        self._download_manager.register_external_cancel(item_id, job.cancel)
+        self._pool.start(job)
+        return item_id
+
+    def shutdown(self) -> None:
+        self._closed = True
+        for job in list(self._jobs.values()):
+            job.cancel()
+        self._pool.waitForDone(3000)
+
+
+class BookDownloadButton(PrimaryPushButton):
+    def __init__(self, bridge: BookDownloadBridge, parent=None):
+        super().__init__()
+        self.setParent(parent)
+        self.setText(tr('books.download', default='Download'))
+        self._bridge = bridge
+        self._book: BookItem | None = None
+        self.setFixedHeight(36)
+        self.clicked.connect(self._start)
+        bridge.state.connect(self._on_state)
+
+    def set_book(self, book: BookItem | None) -> None:
+        self._book = book
+        self.setText(tr('books.download', default='Download'))
+        available = bool(book and (book.md5 or book.isbn or
+                                   str(book.download or '').startswith(('http', '/'))))
+        busy = bool(book and self._bridge.is_active(book.key))
+        self.setEnabled(available and not busy)
+        if busy:
+            self.setText(tr('books.downloading', default='Downloading…'))
+        self.setToolTip('' if available else tr(
+            'books.download_unavailable',
+            default="This record has no public download. Open the book page on Anna's Archive."))
+
+    def _start(self) -> None:
+        if self._book is None:
+            return
+        try:
+            self._bridge.download(self._book)
+            self.setEnabled(False)
+            self.setText(tr('books.downloading', default='Downloading…'))
+        except Exception as exc:
+            logger.warning('Could not queue book download: %s', exc)
+            InfoBar.error(title=tr('books.download_failed', default='Download failed'),
+                          content=str(exc), parent=self.window(), duration=4000,
+                          position=InfoBarPosition.TOP_RIGHT, isClosable=True)
+
+    def _on_state(self, key: str, state: str, percent: float) -> None:
+        if self._book is None or key != self._book.key:
+            return
+        if state == 'active':
+            self.setEnabled(False)
+            self.setText(f'{percent:.0f}%' if percent > 0 else tr('books.downloading', default='Downloading…'))
+        elif state == 'done':
+            self.setEnabled(True)
+            self.setText(tr('books.downloaded', default='Downloaded'))
+        elif state == 'error':
+            self.setEnabled(True)
+            self.setText(tr('books.retry', default='Retry download'))
+
+
+class BookDetailsView(DetailsViewMixin, QWidget):
+    back_requested = Signal()
+
+    COVER_WIDTH = 220
+    COVER_HEIGHT = 310
+
+    def __init__(self, bridge: BookDownloadBridge, parent=None):
+        super().__init__(parent)
+        self.setStyleSheet('background: transparent;')
+        self._bridge = bridge
+        self._book: BookItem | None = None
+        self._cover_url = ''
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(24, 4, 24, 0)
+        outer.setSpacing(10)
+        self._back_btn = back_btn = PushButton(themed_icon('books.detail_back', FluentIcon.RETURN),
+                              tr('books.back_to_grid'))
+        back_btn.setFixedHeight(32)
+        back_btn.clicked.connect(self.back_requested.emit)
+        bind_back_keys(self, self.back_requested.emit)
+        outer.addWidget(back_btn, 0, Qt.AlignmentFlag.AlignLeft)
+
+        scroll = SmoothScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setStyleSheet('background: transparent; border: none;')
+        outer.addWidget(scroll, 1)
+        content = QWidget()
+        scroll.setWidget(content)
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(4, 12, 24, 40)
+        layout.setSpacing(24)
+        top = QHBoxLayout()
+        top.setSpacing(40)
+        top.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        cover_box = QWidget()
+        cover_box.setFixedWidth(self.COVER_WIDTH)
+        cover_col = QVBoxLayout(cover_box)
+        cover_col.setContentsMargins(0, 0, 0, 0)
+        cover_col.setSpacing(12)
+        self._cover = TiltCover(cover_box)
+        self._cover.clicked.connect(lambda: self._cover.view(self._cover_url, self._title.text()))
+        self._cover.setBorderRadius(10, 10, 10, 10)
+        self._cover.setFixedSize(self.COVER_WIDTH, self.COVER_HEIGHT)
+        cover_col.addWidget(self._cover)
+        self._download = BookDownloadButton(self._bridge, cover_box)
+        cover_col.addWidget(self._download)
+        self._open = HyperlinkButton('', tr('books.view_on_source', default='View on source'), cover_box)
+        cover_col.addWidget(self._open)
+        cover_col.addStretch(1)
+        top.addWidget(cover_box, 0, Qt.AlignmentFlag.AlignTop)
+
+        info_box = QWidget()
+        info = QVBoxLayout(info_box)
+        info.setContentsMargins(0, 0, 0, 0)
+        info.setSpacing(14)
+        self._title = TitleLabel('')
+        self._title.setWordWrap(True)
+        self._title.setStyleSheet(f'font-weight: 700; color: {palette()["primary_text"]};')
+        info.addWidget(self._title)
+        self._subtitle = CaptionLabel('')
+        self._subtitle.setWordWrap(True)
+        self._subtitle.setStyleSheet(f'color: {_muted_text_color()};')
+        info.addWidget(self._subtitle)
+        self._meta = QGridLayout()
+        self._meta.setHorizontalSpacing(40)
+        self._meta.setVerticalSpacing(10)
+        info.addLayout(self._meta)
+        self._desc_header = desc_header = StrongBodyLabel(tr('repacks.description'))
+        desc_header.setStyleSheet(f'font-size: 16px; font-weight: 600; color: {palette()["primary_text"]};')
+        info.addWidget(desc_header)
+        self._desc = BodyLabel('')
+        self._desc.setWordWrap(True)
+        self._desc.setTextFormat(Qt.TextFormat.RichText)
+        self._desc.setOpenExternalLinks(True)
+        self._desc.setStyleSheet(f'font-size: 15px; font-weight: 500; line-height: 170%; color: {_body_text_color()};')
+        info.addWidget(self._desc)
+        self._tags_header = CaptionLabel(tr('books.subjects_genres'))
+        self._tags_header.setStyleSheet(f'color: {_muted_text_color()};')
+        info.addWidget(self._tags_header)
+        register_locale_refresh(self, self._apply_locale)
+        self._tags_box = QWidget()
+        self._tags = QHBoxLayout(self._tags_box)
+        self._tags.setContentsMargins(0, 0, 0, 0)
+        self._tags.setSpacing(6)
+        info.addWidget(self._tags_box)
+        info.addStretch(1)
+        top.addWidget(info_box, 1, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(top)
+        self._busy = BusyRing(self, 48, 4)
+        layout.addStretch(1)
+
+    def _apply_locale(self, *_) -> None:
+        self._back_btn.setText(tr('books.back_to_grid'))
+        self._open.setText(tr('books.view_on_source'))
+        self._tags_header.setText(tr('books.subjects_genres'))
+        self._desc_header.setText(tr('repacks.description'))
+
+    def show_loading(self, book: BookItem) -> None:
+        self._book = None
+        self._title.setText(book.title)
+        self._subtitle.setText(book.subtitle)
+        self._desc.setText('')
+        self._clear_meta()
+        self._clear_tags()
+        self._download.set_book(None)
+        self._open.setUrl(book.web_url)
+        self._cover.clear()
+        self._cover_url = book.cover_url
+        if book.cover_url:
+            self._apply_cover(book.cover_url)
+        self._busy.set_active(True)
+
+    def _apply_cover(self, path: str) -> None:
+        def apply(pix, src=path):
+            if self._cover_url == src and not pix.isNull():
+                self._cover.setImage(pix)
+                self._cover.setFixedSize(self.COVER_WIDTH, self.COVER_HEIGHT)
+                self._cover.set_interactive(True)
+        images.get(path, (self.COVER_WIDTH, self.COVER_HEIGHT), apply, owner=self, hq=True)
+
+    def show_details(self, book: BookItem) -> None:
+        self._book = book
+        self._busy.set_active(False)
+        self._title.setText(book.title)
+        self._subtitle.setText(book.subtitle)
+        self._open.setUrl(book.web_url)
+        self._download.set_book(book)
+        self._desc.setText(render_description_html(book.description) or tr('books.no_description'))
+        if book.cover_url:
+            self._cover_url = book.cover_url
+            self._apply_cover(book.cover_url)
+        self._clear_meta()
+        fields = [
+            (tr('books.book_author', default='Author'), book.author),
+            (tr('books.book_year', default='Year'), book.year),
+            (tr('books.book_format', default='Format'), (book.format or '').upper()),
+            (tr('books.book_size', default='Size'), book.size),
+            (tr('books.book_language', default='Language'), book.language),
+            (tr('books.book_publisher', default='Publisher'), book.publisher),
+            (tr('books.book_series', default='Series'), book.series),
+            (tr('books.book_pages', default='Pages'), book.pages),
+            (tr('books.book_isbn', default='ISBN'), book.isbn),
+            (tr('books.book_rating', default='Rating'), book.rating),
+            (tr('books.book_source', default='Source'), SOURCES.get(book.source, book.source)),
+        ]
+        for key, value in (book.extra or {}).items():
+            if key == 'base' or not isinstance(value, (str, int, float)) or not str(value).strip():
+                continue
+            fields.append((str(key).replace('_', ' ').title(), str(value)))
+        shown = 0
+        for label, value in fields:
+            value = str(value or '').strip()
+            if not value or value in ('N/A', '0'):
+                continue
+            row, col = divmod(shown, 4)
+            self._meta.addWidget(MetaField(label, value), row, col)
+            shown += 1
+        self._clear_tags()
+        shown_tags = False
+        for tag in book.categories[:16]:
+            text = str(tag or '').strip()
+            if not text:
+                continue
+            pill = make_tag_pill(text, self._tags_box)
+            pill.adjustSize()
+            self._tags.addWidget(pill)
+            shown_tags = True
+        self._tags_header.setVisible(shown_tags)
+        self._tags_box.setVisible(shown_tags)
+
+    def _clear_meta(self) -> None:
+        while self._meta.count():
+            item = self._meta.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+
+    def _clear_tags(self) -> None:
+        while self._tags.count():
+            item = self._tags.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+
+    def shutdown(self) -> None:
+        try:
+            images.release(self)
+        except (TypeError, RuntimeError):
+            pass
+
+
+class BooksBrowserTab(MediaPageBase):
+    def __init__(self, download_manager, parent=None):
+        super().__init__(parent)
+        self.setStyleSheet('background: transparent;')
+        self._bridge = BookDownloadBridge(download_manager, self)
+        self._query = ''
+        self._page = 1
+        self._gen = 0
+        self._has_more = True
+        self._loading = False
+        self._task_id = None
+        self._details_task_id = None
+        self._details_cache: OrderedDict[str, BookItem] = OrderedDict()
+        self._current_key = None
+        self._failed = False
+
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(450)
+        self._search_timer.timeout.connect(self._on_search)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(10)
+
+        self._grid = BookGridView(self)
+        self._grid.book_clicked.connect(self._show_details)
+        self._grid.near_bottom.connect(self._on_near_bottom)
+
+        row = QHBoxLayout()
+        self._search = SearchLineEdit(self)
+        self._search.setMinimumWidth(140)
+        self._search.setMaximumWidth(320)
+        self._search.setFixedHeight(36)
+        self._search.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._search.setPlaceholderText(tr('books.search_books', default='Search books, authors, ISBN…'))
+        bind_enter(self._search, self._on_search)
+        self._search.searchSignal.connect(self._on_search)
+        self._search.clearSignal.connect(self._on_search)
+        self._search.textChanged.connect(lambda _t: self._search_timer.start())
+        row.addWidget(self._search)
+
+        self._sort = self._combo([(k, tr(v)) for k, v in SORTS], 'relevance')
+        self._language = self._combo([('', tr('books.any_language')), *anna_manager.LANGUAGES.items()], '')
+        self._format = self._combo([('', tr('books.any_format')), *[(f, f) for f in anna_manager.FORMATS]], '')
+        for i, widget in enumerate((self._sort, self._language, self._format), start=1):
+            row.insertWidget(i, widget)
+        row.insertStretch(4, 1)
+
+        self._ring = BusyRing(self._grid)
+        view_btn = ViewModeButton(self._grid, parent=self,
+                                  list_tip=tr('books.list_view', default='List view'),
+                                  grid_tip=tr('books.grid_view', default='Grid view'))
+        apply_tool_button_theme(view_btn)
+        cluster = ToolCluster(self)
+        cluster.addWidget(view_btn)
+        refresh = TransparentToolButton(themed_icon('repacks.refresh', FluentIcon.SYNC), self)
+        apply_tool_button_theme(refresh)
+        refresh.setToolTip(tr('repacks.refresh_tooltip'))
+        refresh.setFixedSize(32, 32)
+        refresh.clicked.connect(lambda: self._load_page(reset=True, use_cache=False))
+        cluster.addWidget(refresh)
+        self._refresh_btn = refresh
+        row.addWidget(cluster)
+        register_locale_refresh(self, self._apply_locale)
+        row.setSpacing(10)
+        row.setContentsMargins(24, 0, 24, 0)
+        outer.addLayout(row)
+
+        self._status = CaptionLabel('', self)
+        self._status.setStyleSheet(f'color: {_muted_text_color()};')
+        self._status.setContentsMargins(24, 0, 24, 0)
+        self._status.setVisible(False)
+        outer.addWidget(self._status)
+
+        self._stack = QStackedWidget()
+        outer.addWidget(self._stack, 1)
+        self._stack.addWidget(self._grid)
+        self._details = BookDetailsView(self._bridge, self)
+        self._details.back_requested.connect(self._show_grid)
+        self._stack.addWidget(self._details)
+        self._stack.setCurrentWidget(self._grid)
+
+        self._started = False
+        self._stalled = False
+
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        if not self._started:
+            self._started = True
+            self._stalled = False
+            self._load_page(reset=True)
+        elif self._stalled:
+            self._stalled = False
+            self._load_page(reset=self._page == 1)
+
+    def hideEvent(self, e) -> None:
+        super().hideEvent(e)
+        self._search_timer.stop()
+        if self._task_id is not None:
+            cancel(self._task_id)
+            self._task_id = None
+            if self._loading:
+                self._loading = False
+                self._ring.set_active(False)
+                self._stalled = True
+        if self._details_task_id is not None:
+            self._show_grid()
+
+    def _combo(self, options, current: str) -> ComboBox:
+        combo = ComboBox(self)
+        combo.setMinimumWidth(115)
+        for key, label in options:
+            combo.addItem(label, userData=key)
+        combo.setCurrentIndex(max(0, combo.findData(current)))
+        combo.currentIndexChanged.connect(self._on_filter_changed)
+        return combo
+
+    def _on_filter_changed(self, *_args) -> None:
+        if self._stack.currentWidget() is not self._grid:
+            self._show_grid()
+        self._load_page(reset=True)
+
+    def _apply_locale(self, *_) -> None:
+        self._search.setPlaceholderText(tr('books.search_books'))
+        _retext_combo(self._sort, [tr(v) for _k, v in SORTS])
+        self._language.setItemText(0, tr('books.any_language'))
+        self._format.setItemText(0, tr('books.any_format'))
+        self._refresh_btn.setToolTip(tr('repacks.refresh_tooltip'))
+
+    def _on_search(self) -> None:
+        self._search_timer.stop()
+        query = re.sub(r'\s+', ' ', self._search.text() or '').strip().strip('"\'.,;:!?')
+        if query == self._query and not self._failed:
+            return
+        self._query = query
+        self._on_filter_changed()
+
+    def _set_status(self, text: str) -> None:
+        self._status.setText(text)
+        self._status.setVisible(bool(text))
+
+    def _on_near_bottom(self) -> None:
+        if not self._loading and self._has_more:
+            self._load_page(reset=False)
+
+    def _load_page(self, reset: bool, use_cache: bool = True) -> None:
+        if self._task_id is not None:
+            cancel(self._task_id)
+            self._task_id = None
+        if reset:
+            self._gen += 1
+            self._page = 1
+            self._has_more = True
+            self._grid.clear()
+            self._ring.set_active(True)
+        self._loading = True
+        gen, page = self._gen, self._page
+        sort = str(self._sort.currentData() or 'relevance')
+        language = str(self._language.currentData() or '')
+        fmt = str(self._format.currentData() or '')
+        query = self._query
+        if query:
+            fn = lambda: anna_manager.search(query, page, sort, [language] if language else None,
+                                             [fmt] if fmt else None, use_cache)
+        else:
+            fn = lambda: anna_manager.browse(page, sort or 'newest_added', use_cache)
+        self._task_id = submit(fn, args=(), on_done=lambda result: self._on_page(gen, page, result),
+                               on_error=lambda message: self._on_error(gen, page, message))
+
+    def _on_page(self, gen: int, page: int, result) -> None:
+        if gen != self._gen:
+            return
+        self._task_id = None
+        self._loading = False
+        self._ring.set_active(False)
+        self._failed = False
+        self._has_more = bool(getattr(result, 'has_more', False))
+        self._page = page + 1
+        entries = list(getattr(result, 'entries', []) or [])
+        self._grid.add_entries(entries)
+        if page == 1 and not entries:
+            self._set_status(tr('books.no_results', default='No books found'))
+        else:
+            self._set_status('')
+
+    def _on_error(self, gen: int, page: int, message: str) -> None:
+        if gen != self._gen:
+            return
+        visible = self.isVisible()
+        self._task_id = None
+        self._loading = False
+        self._ring.set_active(False)
+        self._has_more = False
+        logger.warning('Book search failed: %s', message)
+        if page == 1:
+            self._failed = True
+            self._stalled = True
+            detail = str(message or '').strip()
+            self._set_status(detail[:300] or tr('books.load_failed', default='Could not load books. Check Settings → Books.'))
+        if not visible:
+            return
+        InfoBar.error(title=tr('books.load_failed_title', default='Book search failed'),
+                      content=str(message), orient=Qt.Orientation.Horizontal, isClosable=True,
+                      position=InfoBarPosition.TOP_RIGHT, duration=6000, parent=self.window())
+
+    def _show_details(self, book: BookItem) -> None:
+        if self._details_task_id is not None:
+            cancel(self._details_task_id)
+            self._details_task_id = None
+        key = book.key
+        self._current_key = key
+        self._details.show_loading(book)
+        self._switch_stack_animated(self._details)
+        cached = self._details_cache.get(key)
+        if cached is not None:
+            self._details_cache.move_to_end(key)
+            self._details.show_details(cached)
+            return
+        manager = anna_manager
+        self._details_task_id = submit(
+            manager.details_for_entry, args=(book,),
+            on_done=lambda details: self._on_details(key, details),
+            on_error=lambda message: self._on_details_error(key, message))
+
+    def _on_details(self, key: str, details) -> None:
+        if key != self._current_key:
+            return
+        self._details_task_id = None
+        if details is None:
+            self._details.show_details(BookItem(id='missing', source='anna',
+                                                title=tr('books.not_found', default='Book not found')))
+            return
+        self._details_cache[key] = details
+        self._details_cache.move_to_end(key)
+        while len(self._details_cache) > 20:
+            self._details_cache.popitem(last=False)
+        self._details.show_details(details)
+
+    def _on_details_error(self, key: str, message: str) -> None:
+        if key != self._current_key:
+            return
+        self._details_task_id = None
+        logger.warning('Book details failed: %s', message)
+        self._details.show_details(BookItem(id='error', source='anna',
+                                            title=tr('books.failed_to_load', default='Could not load book details')))
+
+    def _show_grid(self) -> None:
+        if self._details_task_id is not None:
+            cancel(self._details_task_id)
+            self._details_task_id = None
+        self._current_key = None
+        self._switch_stack_animated(self._grid)
+
+    def shutdown(self) -> None:
+        self._search_timer.stop()
+        if self._task_id is not None:
+            cancel(self._task_id)
+        if self._details_task_id is not None:
+            cancel(self._details_task_id)
+        self._bridge.shutdown()
+        self._details.shutdown()
+        self._grid.clear()
+
+
 class ComingSoonTab(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1290,7 +1997,13 @@ class ComingSoonTab(QWidget):
         outer.addLayout(row)
         outer.addStretch(1)
         register_theme_refresh(self, self._apply_theme)
+        register_locale_refresh(self, self._apply_locale)
         self._apply_theme()
+
+    def _apply_locale(self, *_) -> None:
+        self._title.setText(tr('books.coming_soon_title'))
+        self._body.setText(tr('books.coming_soon_content'))
+        self._badge.setText(tr('books.coming_soon_badge'))
 
     def _apply_theme(self) -> None:
         self._icon.setPixmap(FluentIcon.BOOK_SHELF.icon(color=to_color(resolve_icon_color())).pixmap(56, 56))
@@ -1321,7 +2034,7 @@ class BooksPage(QWidget):
         self._tabs: dict[str, QWidget] = {}
         self._tab_display_names: dict[str, str] = {}
 
-        self._books_tab = ComingSoonTab(self)
+        self._books_tab = BooksBrowserTab(download_manager, self)
         self._add_tab('books', tr('settings.tab_books_title'), self._books_tab)
 
         self._manga_tab = MangaBrowserTab(
@@ -1333,6 +2046,12 @@ class BooksPage(QWidget):
         self._rebuild_tab_selector()
         from src.core.config import tab_visibility_bus as _tabvis_bus
         _tabvis_bus.changed.connect(self._on_tab_visibility_changed)
+        register_locale_refresh(self, self._apply_locale)
+
+    def _apply_locale(self, *_) -> None:
+        self._tab_display_names['books'] = tr('settings.tab_books_title')
+        self._tab_display_names['manga'] = tr('settings.tab_manga_title')
+        self._rebuild_tab_selector()
 
     def _add_tab(self, key: str, display_name: str, widget: QWidget) -> None:
         self._tabs[key] = widget

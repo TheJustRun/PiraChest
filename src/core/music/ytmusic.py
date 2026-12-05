@@ -1,20 +1,22 @@
-"""Keyless YouTube Music catalogue access built on ytmusicapi."""
 from __future__ import annotations
 
+import functools
+from contextlib import suppress
 import logging
 import re
 import threading
-from typing import Any
 
 from rapidfuzz import fuzz, process
 
 from src.core.cache import cache
 from src.core.models import MusicItem
+from src.core.worker import spawn
 
 logger = logging.getLogger(__name__)
 
 SOURCE = 'YouTube Music'
-_NS = 'music_yt'
+_NS = 'music_yt3'
+_EXPLICIT: set[str] = set()
 _TTL = 6 * 60 * 60
 
 _client_lock = threading.Lock()
@@ -27,9 +29,32 @@ def client():
         return _client
     with _client_lock:
         if _client is None:
+            import requests
             from ytmusicapi import YTMusic
-            _client = YTMusic()
+            from requests.adapters import HTTPAdapter
+            session = requests.Session()
+            session.mount('https://', HTTPAdapter(pool_connections=4, pool_maxsize=32))
+            session.request = functools.partial(session.request, timeout=(4, 10))
+            _client = YTMusic(requests_session=session)
         return _client
+
+
+def warmup() -> None:
+    with suppress(Exception):
+        client().base_headers
+
+
+_SZ = re.compile(r'=w(\d+)-h(\d+)')
+
+
+def sized(url, px: int = 360):
+    m = _SZ.search(url or '')
+    if not m or 'googleusercontent' not in url:
+        return url
+    if not px:
+        return f'{url[:m.start()]}=s0'
+    k = px / max(int(m[1]), int(m[2]))
+    return f'{url[:m.start()]}=w{round(int(m[1]) * k)}-h{round(int(m[2]) * k)}{url[m.end():]}'
 
 
 def _thumbnails(item: dict) -> str | None:
@@ -37,7 +62,7 @@ def _thumbnails(item: dict) -> str | None:
     if isinstance(thumbs, dict):
         thumbs = [thumbs]
     urls = [t.get('url') for t in thumbs if isinstance(t, dict) and t.get('url')]
-    return urls[-1] if urls else None
+    return sized(urls[-1]) if urls else None
 
 
 def _artists(item: dict) -> str:
@@ -67,6 +92,8 @@ def to_song(item: dict, fallback_artist: str = '', fallback_album: str = '', fal
     video_id = item.get('videoId') or item.get('video_id')
     if not video_id:
         return None
+    if item.get('isExplicit'):
+        _EXPLICIT.add(str(video_id))
     title = item.get('title') or 'Unknown'
     secs = _duration(item)
     artist = _artists(item) or fallback_artist
@@ -85,12 +112,18 @@ def to_song(item: dict, fallback_artist: str = '', fallback_album: str = '', fal
         artwork_url=_thumbnails(item) or fallback_cover,
         source=SOURCE,
         download_url=f'ytmusic:{video_id}',
-        raw={'videoId': str(video_id), 'resultType': item.get('resultType') or item.get('category') or ''},
+        raw={'videoId': str(video_id), 'resultType': item.get('resultType') or item.get('category') or '',
+             'explicit': bool(item.get('isExplicit'))},
     )
 
 
 def _cached(key: str):
-    return cache.load(_NS, key, ttl_seconds=_TTL)
+    data = cache.load(_NS, key, ttl_seconds=_TTL)
+    rows = data.get('songs') if isinstance(data, dict) else data
+    for d in rows if isinstance(rows, list) else ():
+        if isinstance(d, dict) and (d.get('raw') or {}).get('explicit') and d.get('id'):
+            _EXPLICIT.add(str(d['id']))
+    return data
 
 
 def _store(key: str, value):
@@ -111,7 +144,7 @@ def search_songs(query: str, limit: int = 50) -> list[MusicItem]:
     except Exception as exc:
         logger.warning('YouTube Music search failed for %r: %s', query, exc)
         return []
-    songs = [s for s in (to_song(item) for item in raw) if s is not None]
+    songs = _with_explicit([s for s in (to_song(item) for item in raw) if s is not None])
     _store(key, [s.to_dict() for s in songs])
     return songs
 
@@ -233,6 +266,61 @@ def playlist_songs(playlist_id: str) -> list[MusicItem]:
 _VARIANT = re.compile(r'[(\[].*?[)\]]|\s-\s.*$')
 
 
+def is_explicit(song) -> bool:
+    url = str(getattr(song, 'download_url', '') or '')
+    vid = url[8:] if url.startswith('ytmusic:') else str(getattr(song, 'id', ''))
+    return vid in _EXPLICIT or bool((getattr(song, 'raw', None) or {}).get('explicit'))
+
+
+def _norm(song) -> str:
+    return f'{_VARIANT.sub("", song.title).strip()} {song.artist}'.casefold()
+
+
+def _explicit_twin(song) -> MusicItem | None:
+    try:
+        raw = client().search(f'{_VARIANT.sub("", song.title).strip()} {song.artist}'.strip(), filter='songs', limit=6) or []
+    except Exception:
+        return None
+    want = _norm(song)
+    for item in raw:
+        if item.get('isExplicit'):
+            hit = to_song(item)
+            if hit is not None and fuzz.ratio(_norm(hit), want) >= 90:
+                return hit
+    return None
+
+
+def _with_explicit(songs: list[MusicItem], probe: int = 5) -> list[MusicItem]:
+    names = [_norm(s) for s in songs if is_explicit(s)]
+    todo = [s for s in songs[:probe] if not is_explicit(s)
+            and (not names or process.extractOne(_norm(s), names, scorer=fuzz.ratio, score_cutoff=90) is None)]
+    twins: dict[str, MusicItem] = {}
+    if todo:
+        jobs = [(s, spawn(_explicit_twin, s)) for s in todo]
+        for s, job in jobs:
+            try:
+                hit = job.result(8)
+            except Exception:
+                hit = None
+            if hit is not None:
+                twins[s.id] = hit
+    out: list[MusicItem] = []
+    names: list[str] = []
+    for song in songs:
+        song = twins.get(song.id) or song
+        name = _norm(song)
+        hit = process.extractOne(name, names, scorer=fuzz.ratio, score_cutoff=90) if names else None
+        if hit is not None:
+            other = out[hit[2]]
+            if is_explicit(song) != is_explicit(other):
+                if is_explicit(song):
+                    out[hit[2]] = song
+                continue
+        out.append(song)
+        names.append(name)
+    return out
+
+
 def _safe(fn, *args, **kwargs) -> dict:
     try:
         return fn(*args, **kwargs) or {}
@@ -245,10 +333,12 @@ def _unique(songs: list[MusicItem]) -> list[MusicItem]:
     kept, names = [], []
     for song in songs:
         name = f'{_VARIANT.sub("", song.title).strip()} {song.artist}'.casefold()
-        if process.extractOne(name, names, scorer=fuzz.ratio, score_cutoff=90) is None:
+        hit = process.extractOne(name, names, scorer=fuzz.ratio, score_cutoff=90)
+        if hit is None:
             kept.append(song)
             names.append(name)
-    return kept
+        elif is_explicit(song) and not is_explicit(kept[hit[2]]):
+            kept[hit[2]] = song
 
 
 def discover(country: str = 'ZZ') -> dict[str, list]:
@@ -257,10 +347,17 @@ def discover(country: str = 'ZZ') -> dict[str, list]:
     if cached is not None:
         return {**cached, 'songs': [MusicItem.from_dict(d) for d in cached['songs']]}
     yt = client()
-    explore, chart = _safe(yt.get_explore), _safe(yt.get_charts, country)
-    top = next((v.get('playlistId') for v in chart.get('videos') or [] if v.get('playlistId')), None)
-    tracks = (_safe(yt.get_playlist, top, limit=30).get('tracks') if top else None) \
-        or (explore.get('trending') or {}).get('items') or []
+    pending = spawn(_safe, yt.get_explore)
+    chart = _safe(yt.get_charts, country)
+    tracks = [v for v in chart.get('videos') or [] if v.get('videoId')]
+    if not tracks:
+        top = next((v.get('playlistId') for v in chart.get('videos') or [] if v.get('playlistId')), None)
+        tracks = (_safe(yt.get_playlist, top, limit=30).get('tracks') if top else None) or []
+    try:
+        explore = pending.result(20)
+    except Exception:
+        explore = {}
+    tracks = tracks or (explore.get('trending') or {}).get('items') or []
     songs = _unique([s for s in (to_song(t) for t in tracks if not t.get('podcast')) if s is not None])[:24]
     albums = [{'id': a['browseId'], 'title': a.get('title') or 'Unknown', 'artist': _artists(a), 'cover_url': _thumbnails(a)}
               for a in explore.get('new_releases') or [] if a.get('browseId')][:24]
@@ -283,12 +380,3 @@ def radio(video_id: str, limit: int = 30) -> list[MusicItem]:
     if songs:
         _store(key, [s.to_dict() for s in songs])
     return songs
-
-
-def search_all(query: str, limit: int = 50) -> dict[str, Any]:
-    return {
-        'songs': search_songs(query, limit),
-        'albums': search_albums(query),
-        'artists': search_artists(query),
-        'playlists': search_playlists(query),
-    }

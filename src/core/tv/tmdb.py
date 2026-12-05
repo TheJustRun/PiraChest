@@ -17,11 +17,12 @@ _TTL_DETAIL = 86400
 _MEM_MAX = 128
 logger = logging.getLogger(__name__)
 
-_session = requests.Session()
+try:
+    from src.core.net import guarded_requests as _guarded_requests
+    _session = _guarded_requests(8)
+except Exception:
+    _session = requests.Session()
 _session.trust_env = False
-_adapter = requests.adapters.HTTPAdapter(pool_connections=8, pool_maxsize=8, max_retries=0)
-_session.mount("https://", _adapter)
-_session.mount("http://", _adapter)
 
 
 def _key(path: str, params: dict | None) -> str:

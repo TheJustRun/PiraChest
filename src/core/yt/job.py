@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
@@ -30,12 +31,21 @@ class _Job(QRunnable):
         self._signals = signals
 
     def run(self) -> None:
+        last = [0.0]
+
+        def progress(n: int, total: int, speed: float) -> None:
+            now = time.monotonic()
+            if now - last[0] < 0.25 and not (total and n >= total):
+                return
+            last[0] = now
+            self._signals.progress.emit(self._item_id, n, total, speed / 1024.0)
+
         try:
             r = self._request
             path = provider.download(
                 r["info"], os.path.join(_dest_dir(), r["subdir"]) if r["subdir"] else _dest_dir(), r["mode"], r["format_id"],
                 max_height=r["max_height"], subtitle=r["subtitle"], clip=r["clip"],
-                on_progress=lambda n, total, speed: self._signals.progress.emit(self._item_id, n, total, speed / 1024.0),
+                on_progress=progress,
                 is_cancelled=lambda: self.cancelled,
             )
         except Exception as exc:

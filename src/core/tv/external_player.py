@@ -127,8 +127,9 @@ def _prepare_subtitles(tracks: list, headers: dict) -> list[str]:
     ordered = sorted(tracks, key=lambda t: not str(t.get("srclang") or "").lower().startswith(language))
     os.makedirs(_SUB_ROOT, exist_ok=True)
     folder = tempfile.mkdtemp(dir=_SUB_ROOT)
-    with httpx.Client(headers=headers, timeout=8, follow_redirects=True) as client, \
-            ThreadPoolExecutor(max_workers=8) as pool:
+    from src.core.net import http_client
+    client = http_client(8.0)
+    with ThreadPoolExecutor(max_workers=8) as pool:
         results = pool.map(lambda item: _fetch_subtitle(client, folder, *item),
                            enumerate(ordered[:_SUB_LIMIT]))
         return [result[0] for result in results if result]

@@ -9,6 +9,7 @@ import math
 import os
 import re
 import shlex
+import signal
 import struct
 import subprocess
 import sys
@@ -17,10 +18,9 @@ import time
 import weakref
 from contextlib import suppress
 from functools import partial
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Callable
 
 from PySide6.QtCore import (
     Property,
@@ -37,10 +37,8 @@ from PySide6.QtCore import (
     QPropertyAnimation,
     QRect,
     QRectF,
-    QRunnable,
     QSize,
     Qt,
-    QThreadPool,
     QTimer,
     QtMsgType,
     QUrl,
@@ -49,21 +47,19 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QAction,
-    QBrush,
     QColor,
     QCursor,
     QDesktopServices,
     QFont,
     QFontDatabase,
-    QFontMetrics,
     QIcon,
     QImage,
     QImageReader,
     QKeySequence,
-    QLinearGradient,
     QMatrix4x4,
     QMouseEvent,
     QMovie,
+    QOpenGLContext,
     QPainter,
     QPainterPath,
     QPalette,
@@ -95,7 +91,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDial,
     QDialog,
-    QFileDialog,
     QFrame,
     QGraphicsBlurEffect,
     QGraphicsOpacityEffect,
@@ -107,9 +102,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPlainTextEdit,
-    QScrollArea,
     QScrollBar,
-    QSizePolicy,
     QSlider,
     QSystemTrayIcon,
     QTableView,
@@ -138,7 +131,6 @@ from qfluentwidgets import (
     qconfig,
     setFont,
     setTheme,
-    Slider,
     SplashScreen,
     StrongBodyLabel,
     SubtitleLabel,
@@ -161,13 +153,7 @@ from src.core.config import (
     nav_order,
     associations_available,
     associations_need_repair,
-    check_dir_writable,
-    download_dir_changes,
-    DOWNLOAD_DIR_SUBFOLDERS,
     extract_cli_targets,
-    format_size,
-    free_space_bytes,
-    get_launch_at_startup,
     ICON_FILE,
     is_admin,
     IS_CANARY,
@@ -176,9 +162,7 @@ from src.core.config import (
     register_associations,
     resolve_theme,
     save_settings,
-    set_launch_at_startup,
     settings,
-    ThemeMode,
 )
 from src.core.theme import (
     dialog_gradient,
@@ -197,7 +181,6 @@ from src.core.theme import (
     manager as theme_manager,
     open_theme_maker,
     palette,
-    preset_label,
     preset_meta,
     register_theme_refresh,
     resolve_font_families,
@@ -217,11 +200,8 @@ from src.core.theme import (
     WindowChrome,
 )
 from src.core.translations import (
-    current_language,
     register_locale_refresh,
-    set_language,
     tr,
-    tr_for,
 )
 
 from .home_page import (
@@ -243,7 +223,7 @@ from .settings_page import (
     update_controller,
     UpdateOverlay,
 )
-from .stuff.onboarding import pick_theme, run_onboarding
+from .stuff.onboarding import run_onboarding
 
 set_popout_sfx_hook(play_popout_sfx)
 logger = logging.getLogger(__name__)
@@ -313,6 +293,20 @@ def _unraisable_hook(unraisable) -> None:
         exc_info=(unraisable.exc_type, unraisable.exc_value, unraisable.exc_traceback))
 
 
+def _sigint_quit(signum, frame) -> None:
+    app = QApplication.instance()
+    if app is None:
+        raise KeyboardInterrupt
+    app.quit()
+
+
+def _install_sigint_handler() -> None:
+    try:
+        signal.signal(signal.SIGINT, _sigint_quit)
+    except (ValueError, OSError):
+        pass
+
+
 def _install_native_crash_log() -> None:
     global _CRASH_FILE, _PENDING_CRASH_REPORT
     if _CRASH_FILE is not None:
@@ -343,6 +337,7 @@ def install_exception_hooks() -> None:
         sys.excepthook = _crash_excepthook
         threading.excepthook = _thread_excepthook
         sys.unraisablehook = _unraisable_hook
+        _install_sigint_handler()
     _install_native_crash_log()
 
 
@@ -558,6 +553,26 @@ def _max_shader_aa_samples() -> int:
     except Exception:
         logger.exception('Could not scan themes for shader AA')
     return max(samples)
+
+
+_GL_PROBED = False
+_GL_OK = False
+
+
+def _gl_available() -> bool:
+    global _GL_PROBED, _GL_OK
+    if _GL_PROBED:
+        return _GL_OK
+    if QApplication.instance() is None:
+        return False
+    _GL_PROBED = True
+    try:
+        _GL_OK = bool(QOpenGLContext().create())
+    except Exception:
+        _GL_OK = False
+    if not _GL_OK:
+        logger.warning('OpenGL is unavailable; GPU-accelerated backgrounds are disabled')
+    return _GL_OK
 
 
 def _gl_surface_wanted() -> bool:
@@ -1294,7 +1309,7 @@ class MediaBackgroundWidget(_GLBackground):
         self._darken = int(darken)
         if kind == 'video':
             self._ensure_player()
-            self._player.setSource(QUrl.fromLocalFile(path))
+            self._player.load(path)
             self._sync_media_active()
         elif kind == 'gif':
             movie = QMovie(path, parent=self)
@@ -1324,23 +1339,27 @@ class MediaBackgroundWidget(_GLBackground):
     def _ensure_player(self) -> None:
         if self._player is not None:
             return
-        from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
-        sink = QVideoSink(self)
-        sink.videoFrameChanged.connect(self._on_video_frame)
-        player = QMediaPlayer(self)
-        player.setVideoSink(sink)
-        player.setLoops(QMediaPlayer.Loops.Infinite)
-        player.setAudioOutput(None)
-        self._sink = sink
+        from src.core.playback import MpvPlayer
+        player = MpvPlayer(self, video=True)
+        player._set_prop('vo', 'null')
+        player.set_loop(True)
         self._player = player
+        self._frame_timer = QTimer(self)
+        self._frame_timer.setInterval(80)
+        self._frame_timer.timeout.connect(self._poll_frame)
 
     def _sync_media_active(self) -> None:
         running = self._media_active
         if self._player is not None:
+            timer = getattr(self, '_frame_timer', None)
             if running and self._kind == 'video':
                 self._player.play()
+                if timer is not None:
+                    timer.start()
             else:
                 self._player.pause()
+                if timer is not None:
+                    timer.stop()
         if self._movie is not None and self._kind == 'gif':
             if running:
                 if self._movie.state() == QMovie.MovieState.NotRunning:
@@ -1353,7 +1372,9 @@ class MediaBackgroundWidget(_GLBackground):
     def _stop_media(self) -> None:
         if self._player is not None:
             self._player.stop()
-            self._player.setSource(QUrl())
+            timer = getattr(self, '_frame_timer', None)
+            if timer is not None:
+                timer.stop()
         if self._movie is not None:
             self._movie.stop()
             with suppress(RuntimeError, TypeError):
@@ -1361,8 +1382,11 @@ class MediaBackgroundWidget(_GLBackground):
             self._movie.deleteLater()
             self._movie = None
 
-    def _on_video_frame(self, frame) -> None:
-        image = frame.toImage() if frame is not None else None
+    def _poll_frame(self) -> None:
+        player = self._player
+        if player is None:
+            return
+        image = player.grab_image()
         if image is not None and not image.isNull():
             self._frame_image = image
             self.update()
@@ -1629,14 +1653,22 @@ class _BlurRenderer:
             self._radius = radius
 
     def render(self, pixmap: QPixmap, radius: int, darken_percent: int) -> QPixmap:
+        source = pixmap
+        side = max(pixmap.width(), pixmap.height())
+        if side > 720:
+            k = 720.0 / side
+            source = pixmap.scaled(max(1, round(pixmap.width() * k)), max(1, round(pixmap.height() * k)),
+                                   Qt.AspectRatioMode.IgnoreAspectRatio,
+                                   Qt.TransformationMode.SmoothTransformation)
+            radius = max(1, round(radius * k))
         self._ensure(radius)
-        self._item.setPixmap(pixmap)
-        size = pixmap.size()
+        self._item.setPixmap(source)
+        size = source.size()
         out = QPixmap(size)
         out.fill(Qt.GlobalColor.transparent)
         painter = QPainter(out)
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-        self._scene.render(painter, target=QRectF(out.rect()), source=QRectF(pixmap.rect()))
+        self._scene.render(painter, target=QRectF(out.rect()), source=QRectF(source.rect()))
         if darken_percent > 0:
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
             painter.fillRect(out.rect(), QColor(0, 0, 0, _darken_alpha(darken_percent)))
@@ -2536,7 +2568,10 @@ class VPNDisclaimerDialog(MessageBoxBase):
 def _maybe_run_onboarding(parent: MainWindow) -> None:
     if not settings.onboarding_completed:
         _trim_working_set_now()
-        run_onboarding(parent)
+        try:
+            run_onboarding(parent)
+        except Exception:
+            logger.exception('Onboarding failed')
         parent._sync_optional_pages()
         if parent.settings_page is not None and parent.settings_page._built:
             parent.settings_page._populate()
@@ -2558,7 +2593,6 @@ def _maybe_show_vpn_disclaimer(parent: MainWindow) -> None:
         settings.hide_vpn_disclaimer = True
         with suppress(Exception):
             save_settings(settings)
-
 
 
 def _lazy_repacks(s):
@@ -2629,6 +2663,26 @@ class _ThemedSplash(SplashScreen):
     def __init__(self, icon, parent=None, enableShadow: bool = True) -> None:
         super().__init__(icon, parent, enableShadow)
         self.titleBar.setStyleSheet('background: transparent;')
+        self._concealed: set[QWidget] = set()
+
+    def conceal_title_bar(self, title_bar: QWidget) -> None:
+        keep = (title_bar.minBtn, title_bar.maxBtn, title_bar.closeBtn)
+        pending = [title_bar]
+        while pending:
+            for child in pending.pop().findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
+                if child in keep:
+                    continue
+                if any(child.isAncestorOf(button) for button in keep):
+                    pending.append(child)
+                elif not (child.isHidden() and child.testAttribute(Qt.WidgetAttribute.WA_WState_ExplicitShowHide)):
+                    child.hide()
+                    self._concealed.add(child)
+
+    def restore_title_bar(self) -> None:
+        for widget in self._concealed:
+            with suppress(RuntimeError):
+                widget.show()
+        self._concealed.clear()
 
     def eventFilter(self, obj, event) -> bool:
         handled = super().eventFilter(obj, event)
@@ -2676,7 +2730,7 @@ class _SplashFade(QWidget):
 
     finished = Signal()
 
-    def __init__(self, splash: QWidget, duration: int = 400) -> None:
+    def __init__(self, splash: QWidget, duration: int = 150) -> None:
         super().__init__(splash.parentWidget())
         self._pixmap = splash.grab()
         self._opacity = 1.0
@@ -2687,7 +2741,7 @@ class _SplashFade(QWidget):
         self._animation.setDuration(duration)
         self._animation.setStartValue(1.0)
         self._animation.setEndValue(0.0)
-        self._animation.setEasingCurve(QEasingCurve.Type.InOutQuad)
+        self._animation.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._animation.valueChanged.connect(self._set_opacity)
         self._animation.finished.connect(self._complete)
 
@@ -3155,7 +3209,7 @@ class MainWindow(FluentWindow):
     _closing = False
     _resize_settle_timer = _bg_refresh_debounce_timer = _bg_scaled_cache = None
     _bg_modal_timer = None
-    _bg_movie = _bg_player = _bg_video_sink = None
+    _bg_movie = _bg_player = _bg_video_timer = None
 
     def _remove_bottom_gaps(self) -> None:
         with suppress(Exception):
@@ -3303,7 +3357,7 @@ class MainWindow(FluentWindow):
             QTimer.singleShot(0, chrome.apply)
 
     def _prepare_gl_surface(self) -> None:
-        if not _gl_surface_wanted():
+        if not _gl_surface_wanted() or not _gl_available():
             return
         try:
             self._ensure_shader_bg()
@@ -3353,7 +3407,7 @@ class MainWindow(FluentWindow):
             if shader_frag is None:
                 self._clear_stale_background()
                 return
-        if shader_frag is not None:
+        if shader_frag is not None and _gl_available():
             self._drop_background_photo()
             shader_bg = self._ensure_shader_bg()
             shader_bg.setGeometry(self._shader_bg_rect())
@@ -3464,6 +3518,9 @@ class MainWindow(FluentWindow):
         if os.environ.get('PIRACHEST_CPU_MEDIA_BG', '0') == '1':
             _report_bg_mode('CPU', 'forced by PIRACHEST_CPU_MEDIA_BG=1')
             return False
+        if not _gl_available():
+            _report_bg_mode('CPU', 'OpenGL unavailable')
+            return False
         try:
             self._media_bg_fallback = (kind, path, darken)
             media_bg = self._ensure_media_bg()
@@ -3517,10 +3574,10 @@ class MainWindow(FluentWindow):
         if player is not None:
             player.stop()
             self._bg_player = None
-        sink = self._bg_video_sink
-        if sink is not None:
-            sink.videoFrameChanged.disconnect(self._on_bg_video_frame)
-            self._bg_video_sink = None
+        timer = getattr(self, '_bg_video_timer', None)
+        if timer is not None:
+            timer.stop()
+            self._bg_video_timer = None
 
     def _start_background_movie(self, movie: QMovie, darken: int) -> None:
         _report_bg_mode('CPU', 'GIF')
@@ -3534,7 +3591,8 @@ class MainWindow(FluentWindow):
 
     def _on_bg_movie_frame(self, _frame_index: int) -> None:
         now = time.monotonic()
-        if now - getattr(self, '_bg_frame_at', 0.0) < 1 / 60:
+        interval = 1 / 30 if getattr(self, '_bg_blur', 0) > 0 else 1 / 60
+        if now - getattr(self, '_bg_frame_at', 0.0) < interval:
             return
         self._bg_frame_at = now
         movie = self._bg_movie
@@ -3549,37 +3607,34 @@ class MainWindow(FluentWindow):
         self.update()
 
     def _start_background_video(self, path: str, darken: int) -> None:
-        _report_bg_mode('CPU', 'video')
-        from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
+        _report_bg_mode('GPU', 'video')
+        from src.core.playback import MpvPlayer
         self._bg_darken = darken
-        sink = QVideoSink(self)
-        sink.videoFrameChanged.connect(self._on_bg_video_frame)
-        player = QMediaPlayer(self)
-        player.setVideoSink(sink)
-        player.setSource(path)
-        player.setLoops(QMediaPlayer.Loops.Infinite)
-        player.setAudioOutput(None)
-        player.play()
-        self._bg_video_sink = sink
+        player = MpvPlayer(self, video=True)
+        player._set_prop('vo', 'null')
+        player._set_prop('vf', 'scale=-2:360,fps=12')
+        player._set_prop('vd-lavc-threads', '1')
+        player.set_loop(True)
+        player.load(path)
+        timer = QTimer(self)
+        timer.setInterval(125 if getattr(self, '_bg_blur', 0) > 0 else 80)
+        timer.timeout.connect(self._poll_bg_video)
+        timer.start()
+        self._bg_video_timer = timer
         self._bg_player = player
         self._sync_background_active()
 
-    def _on_bg_video_frame(self, frame) -> None:
-        if getattr(self, '_bg_video_busy', False):
-            self._bg_video_pending = frame
+    def _poll_bg_video(self) -> None:
+        player = getattr(self, '_bg_player', None)
+        if player is None:
             return
-        self._bg_video_busy = True
-        try:
-            while frame is not None:
-                image = frame.toImage()
-                if not image.isNull():
-                    pix = QPixmap.fromImage(image)
-                    self._bg_photo_processed = _process_background_pixmap(pix, getattr(self, '_bg_blur', 0), getattr(self, '_bg_darken', 0))
-                    self.update()
-                frame = getattr(self, '_bg_video_pending', None)
-                self._bg_video_pending = None
-        finally:
-            self._bg_video_busy = False
+        image = player.grab_image()
+        if image is None or image.isNull():
+            return
+        pix = QPixmap.fromImage(image)
+        self._bg_photo_processed = _process_background_pixmap(
+            pix, getattr(self, '_bg_blur', 0), getattr(self, '_bg_darken', 0))
+        self.update()
 
     def _scaled_background(self, pixmap: QPixmap, size: QSize) -> QPixmap:
         key = (pixmap.cacheKey(), size.width(), size.height())
@@ -3652,7 +3707,7 @@ class MainWindow(FluentWindow):
         self._bg_pending_token = 0
         self._bg_movie = None
         self._bg_player = None
-        self._bg_video_sink = None
+        self._bg_video_timer = None
         self._bg_blur = 0
         self._bg_darken = 0
 
@@ -3697,6 +3752,8 @@ class MainWindow(FluentWindow):
         self._strip_titlebar_tooltips()
         self._update_overlay = UpdateOverlay(self)
         self.splashScreen = _ThemedSplash(self.windowIcon(), self)
+        from .stuff import occ as _occ
+        self._occ_overlay = _occ.install(self, settings)
         self.splashScreen.setIconSize(QSize(112, 112))
         self._show_maximized_seamlessly()
         self._force_foreground_focus()
@@ -3818,9 +3875,9 @@ class MainWindow(FluentWindow):
         QTimer.singleShot(2500, self, self._auto_sync)
         self._init_keyboard_shortcuts()
         self._ui_ready = True
-        self._start_tools_then_reveal()
         self._settings_warmup_timer = QTimer(self, singleShot=True, interval=3000)
         self._settings_warmup_timer.timeout.connect(self._prepare_settings_page)
+        self._start_tools_then_reveal()
 
     def _show_maximized_seamlessly(self) -> None:
         hwnd = int(self.winId())
@@ -3872,40 +3929,58 @@ class MainWindow(FluentWindow):
         else:
             self.download_manager.complete_external(self._tools_item, yt_provider._dir())
 
-    def _reveal_when_ready(self, tries: int = 0, stable: int = 0) -> None:
+    def _page_loaded(self) -> bool:
         page = self.stackedWidget.currentWidget()
         inner = page.page if isinstance(page, LazyPage) else page
+        if inner is None:
+            return False
         settled = getattr(inner, 'content_settled', None)
-        ready = inner is not None and (settled is None or settled())
-        stable = stable + 1 if ready else 0
-        if stable < 6 and tries < 160:
-            QTimer.singleShot(50, self, lambda: self._reveal_when_ready(tries + 1, stable))
+        if settled is not None and not settled():
+            return False
+        for w in (inner, *inner.findChildren(QWidget)):
+            if w.isVisible() and (
+                    getattr(w, '_is_loading', False) is True
+                    or getattr(w, '_loading', False) is True
+                    or getattr(w, '_loaded_once', True) is False):
+                return False
+        return True
+
+    def _reveal_when_ready(self, tries: int = 0) -> None:
+        if self.splashScreen is None:
+            return
+        if tries < 400 and not self._page_loaded():
+            QTimer.singleShot(16, self, lambda: self._reveal_when_ready(tries + 1))
             return
         self._finish_splash()
 
     def _finish_splash(self) -> None:
-        sp = getattr(self, 'splashScreen', None)
+        sp = self.splashScreen
         self.splashScreen = None
-        if sp is None:
-            _maybe_run_onboarding(self)
-            return
         QTimer.singleShot(1000, self, self._warm_audio)
+        ov = getattr(self, '_occ_overlay', None)
+        if ov is not None:
+            QTimer.singleShot(500, ov.launch)
         self._settings_warmup_timer.start()
-        fade = None
         try:
             fade = _SplashFade(sp)
-            fade.finished.connect(lambda: QTimer.singleShot(0, self, lambda: _maybe_run_onboarding(self)))
             fade.start()
         except Exception:
             logger.exception('Failed to fade out the splash screen')
-            if fade is not None:
-                fade.deleteLater()
-                fade = None
+        QTimer.singleShot(220, self, self._start_onboarding_once)
+        with suppress(Exception):
+            sp.restore_title_bar()
         with suppress(Exception):
             sp.finish()
         self.titleBar.raise_()
-        if fade is None:
+
+    def _start_onboarding_once(self) -> None:
+        if getattr(self, '_onboarding_started', False):
+            return
+        self._onboarding_started = True
+        try:
             _maybe_run_onboarding(self)
+        except Exception:
+            logger.exception('Post-startup setup failed')
 
     def handle_external_args(self, args: list) -> None:
         targets = extract_cli_targets(args)
@@ -4559,7 +4634,7 @@ class MainWindow(FluentWindow):
 
     def _tray_open(self, attr: str) -> None:
         self._restore_from_tray()
-        page = getattr(self, attr, None)
+        page = self._live_page(attr)
         if page is not None:
             with suppress(Exception):
                 self.switchTo(page)
@@ -4707,11 +4782,17 @@ class MainWindow(FluentWindow):
             if _qt_is_valid(sp):
                 sp.setGeometry(0, 0, self.width(), self.height())
                 sp.raise_()
+                sp.conceal_title_bar(self.titleBar)
                 self.titleBar.raise_()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._sync_splash()
+        ov = getattr(self, '_occ_overlay', None)
+        if ov is not None and ov.isVisible():
+            ov.setGeometry(self.rect())
+            ov.raise_()
+            self.titleBar.raise_()
         chrome = self._chrome
         if chrome is not None:
             chrome.sync_geometry()
@@ -4763,10 +4844,15 @@ class MainWindow(FluentWindow):
             media_bg.set_active(active)
         player = getattr(self, '_bg_player', None)
         if player is not None:
+            timer = getattr(self, '_bg_video_timer', None)
             if active:
                 player.play()
+                if timer is not None:
+                    timer.start()
             else:
                 player.pause()
+                if timer is not None:
+                    timer.stop()
         movie = getattr(self, '_bg_movie', None)
         if movie is not None:
             if active:
@@ -4789,6 +4875,7 @@ class MainWindow(FluentWindow):
             if chrome is not None:
                 with suppress(Exception):
                     chrome.settle()
+            self._sync_splash()
             minimized = bool(self.windowState() & Qt.WindowState.WindowMinimized)
             get_sound_manager().set_suspended(minimized)
             if minimized:
@@ -5276,7 +5363,65 @@ class MainWindow(FluentWindow):
             bridge = self.yt_bridge = YtDownloadBridge(self.download_manager, self)
         return bridge
 
+    def _glide_home(self, target, start, end, kind, duration: int, overshoot: float, fade, done) -> None:
+        curve = QEasingCurve(kind)
+        if overshoot:
+            curve.setOvershoot(overshoot)
+        effect = QGraphicsOpacityEffect(target)
+        effect.setOpacity(fade[0])
+        target.setGraphicsEffect(effect)
+        group = QParallelAnimationGroup(target)
+        move = QPropertyAnimation(target, b'pos')
+        move.setEasingCurve(curve)
+        move.setDuration(duration)
+        move.setStartValue(start)
+        move.setEndValue(end)
+        alpha = QPropertyAnimation(effect, b'opacity')
+        alpha.setDuration(min(duration, 140))
+        alpha.setStartValue(fade[0])
+        alpha.setEndValue(fade[1])
+        group.addAnimation(move)
+        group.addAnimation(alpha)
+        group.finished.connect(done)
+        group.finished.connect(group.deleteLater)
+        target.move(start)
+        group.start()
+
+    def _sync_home_nav(self, animate: bool = False) -> None:
+        show = bool(settings.home_enabled)
+        if not show and settings.start_page == 'homePage':
+            settings.start_page = 'home'
+            save_settings(settings)
+        widget = getattr(self, '_nav_home', None)
+        if widget is None or widget.isHidden() != show:
+            return
+        animate = animate and animations_enabled() and self.isVisible()
+        panel = self.navigationInterface.panel
+        pix, pos = widget.grab(), widget.pos()
+        panel.setUpdatesEnabled(False)
+        try:
+            widget.setVisible(show)
+            panel.layout().activate()
+            self._center_scroll_nav_items()
+            panel.scrollLayout.activate()
+            end = widget.pos()
+        finally:
+            panel.setUpdatesEnabled(True)
+        if not animate:
+            return
+        if show:
+            self._glide_home(widget, QPoint(-widget.width(), end.y()), end,
+                             QEasingCurve.Type.OutBack, 300, 1.4, (0.0, 1.0),
+                             lambda: widget.setGraphicsEffect(None))
+            return
+        ghost = _NavGhost(pix, panel)
+        ghost.move(pos)
+        ghost.show()
+        self._glide_home(ghost, pos, QPoint(-ghost.width() - 6, pos.y()),
+                         QEasingCurve.Type.InCubic, 190, 0.0, (1.0, 0.0), ghost.deleteLater)
+
     def _sync_optional_pages(self, animate: bool = False) -> None:
+        self._sync_home_nav(animate)
         if self._nav_in_sync():
             if getattr(self, 'home_nav_page', None) is not None:
                 self.home_nav_page.on_features_changed()
@@ -5409,7 +5554,8 @@ class MainWindow(FluentWindow):
         pages = []
         attr_by_key = {key: attr for attr, _flag, key, *_rest in self._OPTIONAL_PAGES}
         optional = [attr_by_key[key] for key in nav_order() if key in attr_by_key]
-        for attr in ('home_nav_page', *optional, 'download_page', 'settings_page', 'about_page'):
+        head = ('home_nav_page',) if settings.home_enabled else ()
+        for attr in (*head, *optional, 'download_page', 'settings_page', 'about_page'):
             try:
                 page = getattr(self, attr, None)
             except Exception:
@@ -5443,7 +5589,9 @@ class MainWindow(FluentWindow):
             'ytPage': tr('nav.youtube'),
             'tvPageNav': tr('nav.tv'),
         }
-        choices = [('home', tr('settings.start_page_default', 'Default (Home)')),
+        default = (tr('settings.start_page_default', 'Default (Home)') if settings.home_enabled
+                   else tr('settings.start_page_default_first', 'Default (first page)'))
+        choices = [('home', default),
                    ('last', tr('settings.start_page_last', 'Where you last left'))]
         seen = {key for key, _label in choices}
         for page in self._ordered_pages():
@@ -5518,7 +5666,7 @@ class MainWindow(FluentWindow):
             name = want
         target = self._page_by_object_name(name) if name else None
         if target is None:
-            target = self.home_nav_page
+            target = next(iter(self._ordered_pages()), self.home_nav_page)
             state = {}
         self.switchTo(target)
         if not state:
@@ -5614,7 +5762,7 @@ class MainWindow(FluentWindow):
         if self._focused_in_text_edit():
             return
         try:
-            page = getattr(self, attr, None)
+            page = self._live_page(attr)
         except Exception:
             return
         if page is None:
@@ -6509,6 +6657,79 @@ class SyncPromptCard(CardWidget):
         pos_anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
         opacity_anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
         self._entry_anims = (pos_anim, opacity_anim)
+
+
+class _ThemePickerDialog(MessageBoxBase):
+    """Lists Dark, Light and every installed preset; previews live, reverts on cancel."""
+
+    def __init__(self, parent, current: str):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QListWidget, QListWidgetItem
+        self._window, self._current = parent, current
+        self.widget.setMinimumWidth(380)
+        self.viewLayout.addWidget(SubtitleLabel(tr('settings.theme_choose')))
+        self.viewLayout.addSpacing(8)
+        self._list = QListWidget()
+        self._list.setMinimumHeight(260)
+        self._list.setFrameShape(QFrame.Shape.NoFrame)
+        self._list.setStyleSheet(
+            'QListWidget{background:transparent;border:none;outline:none;}'
+            'QListWidget::item{padding:9px 12px;border-radius:6px;}')
+        entries = [('dark', 'Dark'), ('light', 'Light')]
+        for pid in all_preset_ids():
+            meta = preset_meta(pid)
+            if meta is not None:
+                label = getattr(meta, 'name', None) or getattr(meta, 'title', None) or str(pid)
+                entries.append((pid, str(label)))
+        for pid, label in entries:
+            item = QListWidgetItem(label)
+            item.setData(Qt.ItemDataRole.UserRole, pid)
+            self._list.addItem(item)
+            if pid == current:
+                self._list.setCurrentItem(item)
+        self.viewLayout.addWidget(self._list)
+        self.yesButton.setText(tr('common.ok') if tr('common.ok') != 'common.ok' else 'OK')
+        self._list.currentItemChanged.connect(self._preview)
+        self._list.itemDoubleClicked.connect(lambda _i: self.accept())
+
+    def _selected(self) -> str:
+        item = self._list.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item is not None else self._current
+
+    def _apply(self, option: str) -> None:
+        if option in ('dark', 'light'):
+            activate_theme(None, dark=(option == 'dark'))
+            apply_theme_font_families(None)
+            preset = None
+        else:
+            meta = preset_meta(option)
+            if meta is None:
+                return
+            activate_theme(option)
+            apply_theme_font_families(resolve_font_families(meta))
+            preset = option
+        hook = getattr(self._window, '_apply_theme_background', None)
+        if callable(hook):
+            with suppress(Exception):
+                hook(preset)
+
+    def _preview(self, *_):
+        with suppress(Exception):
+            self._apply(self._selected())
+
+    def revert(self) -> None:
+        with suppress(Exception):
+            self._apply(self._current)
+
+
+def pick_theme(parent, current: str, on_accept=None) -> None:
+    dialog = _ThemePickerDialog(parent, current)
+    if dialog.exec():
+        option = dialog._selected()
+        if on_accept is not None:
+            on_accept(option)
+    else:
+        dialog.revert()
 
 
 def _build_app_font() -> QFont:

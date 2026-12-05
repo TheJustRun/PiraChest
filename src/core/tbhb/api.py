@@ -79,9 +79,12 @@ _local = threading.local()
 def _session() -> requests.Session:
     s = getattr(_local, "session", None)
     if s is None:
-        s = requests.Session()
+        try:
+            from src.core.net import guarded_requests
+            s = guarded_requests(4)
+        except Exception:
+            s = requests.Session()
         s.headers.update(_HEADERS)
-        s.mount("https://", HTTPAdapter(pool_connections=2, pool_maxsize=4))
         _local.session = s
     return s
 

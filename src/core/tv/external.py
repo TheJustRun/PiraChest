@@ -7,7 +7,6 @@ import logging
 import os
 import re
 import shutil
-import ssl
 import subprocess
 import sys
 import tarfile
@@ -19,6 +18,7 @@ import zipfile
 from typing import Any, Optional
 
 from ..config import paths, settings
+from ..net import shared_ssl_context
 from ..system import clean_env
 from .streams import StreamSource, quality_of
 
@@ -189,7 +189,7 @@ def _download_node() -> Optional[str]:
     archive = os.path.join(_RUNTIME_DIR, asset)
     logger.info("Downloading Node.js runtime from %s", url)
     request = urllib.request.Request(url, headers={"User-Agent": "PiraChest"})
-    context = ssl.create_default_context()
+    context = shared_ssl_context()
     with urllib.request.urlopen(request, timeout=60, context=context) as response, open(archive, "wb") as fh:
         shutil.copyfileobj(response, fh, length=1024 * 256)
     extract_dir = os.path.join(_RUNTIME_DIR, "_extract")
@@ -329,7 +329,7 @@ def shutdown_external() -> None:
 def _download_file(url: str, target: str) -> None:
     request = urllib.request.Request(url, headers={"User-Agent": "PiraChest"})
     written = 0
-    with urllib.request.urlopen(request, timeout=60, context=ssl.create_default_context()) as response, \
+    with urllib.request.urlopen(request, timeout=60, context=shared_ssl_context()) as response, \
             open(target, "wb") as fh:
         while True:
             chunk = response.read(256 * 1024)
@@ -373,7 +373,7 @@ def update_vyla_sdk(only_if_newer: bool = False) -> str:
     try:
         with urllib.request.urlopen(
                 urllib.request.Request(_SDK_REGISTRY, headers={"User-Agent": "PiraChest"}),
-                timeout=30, context=ssl.create_default_context()) as response:
+                timeout=30, context=shared_ssl_context()) as response:
             meta = json.loads(response.read().decode("utf-8"))
         tarball = ((meta.get("dist") or {}).get("tarball") or "").strip()
         if not tarball.startswith(("http://", "https://")):

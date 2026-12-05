@@ -10,10 +10,11 @@ from collections import OrderedDict
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtCore import QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QImageReader, QPainter, QPainterPath, QPixmap
 from shiboken6 import isValid as _alive
 
+from src.core.cache import looks_image
 from src.core.config import paths
 from src.core.worker import CPU, IO, Priority, engine
 
@@ -31,7 +32,7 @@ _MISS_TTL = 6.0
 _COOLDOWN = 5.0
 _TOUCH_AFTER = 6 * 3600.0
 _SWATCH = 40
-_THUMB = 640
+_THUMB = 512
 _LQ_DPR = 1.25
 _COLOR_LIMIT = 512
 _AVIF_MAX_PIXELS = 20_000_000
@@ -39,7 +40,6 @@ _AVIF_ANIM_WIDTH = 480
 _AVIF_ANIM_FRAMES = 120
 _AVIF_ANIM_BUDGET = 32 * 1024 * 1024
 _TRIM_EVERY = 64 * 1024 * 1024
-_STEAM_IMAGE_HOSTS = ('steamstatic.com', 'steampowered.com', 'steamcommunity.com')
 _UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) '
        'Chrome/124.0 Safari/537.36')
 _WIKIMEDIA_UA = 'PiraChest/1.0 (desktop app; +https://github.com/) httpx'
@@ -115,6 +115,11 @@ def _slot(src: str) -> str:
     return os.path.join(_STORE, digest[:2], digest[2:])
 
 
+def _cached(path: str) -> bool:
+    root = os.path.normcase(os.path.abspath(paths.cache_dir)) + os.sep
+    return os.path.normcase(os.path.abspath(path)).startswith(root)
+
+
 def _rm(path: str) -> None:
     try:
         os.remove(path)
@@ -177,6 +182,8 @@ def _download_once(url: str, dest: str) -> None:
                     fh.write(chunk)
         if not size:
             raise ValueError('empty image response')
+        if not looks_image(tmp):
+            raise _Quiet('response is not an image')
         try:
             os.replace(tmp, dest)
         except PermissionError:
@@ -201,6 +208,10 @@ def _resolve(src: str) -> str:
     try:
         age = time.time() - os.stat(slot).st_mtime
     except OSError:
+        _download(src, slot)
+        return slot
+    if not looks_image(slot):
+        _rm(slot)
         _download(src, slot)
         return slot
     if age > _TOUCH_AFTER:
@@ -296,7 +307,7 @@ def _thumb(path: str, pw: int, ph: int) -> str:
         stamp = os.stat(path).st_mtime_ns
     except OSError:
         return path
-    out = _slot(f'{path}|{stamp}') + '.t'
+    out = _slot(f'{path}|{stamp}|{_THUMB}') + '.t'
     if os.path.isfile(out):
         return out
     reader = QImageReader(path)
@@ -313,7 +324,7 @@ def _thumb(path: str, pw: int, ph: int) -> str:
     tmp = f'{out}.{threading.get_ident()}.part'
     try:
         os.makedirs(os.path.dirname(out), exist_ok=True)
-        if image.save(tmp, 'PNG' if image.hasAlphaChannel() else 'JPEG', 85):
+        if image.save(tmp, 'PNG' if image.hasAlphaChannel() else 'JPEG', 80):
             os.replace(tmp, out)
             return out
     except OSError:
@@ -328,7 +339,7 @@ def _key(src, size, mode: int, hq: bool) -> tuple:
     return str(src), width, height, mode, _dpr() if hq else min(_dpr(), _LQ_DPR), hq
 
 
-def _decode(path: str, width: int, height: int, mode: int, dpr: float, hq: bool, src: str = "") -> QImage:
+def _decode(path: str, width: int, height: int, mode: int, dpr: float, hq: bool) -> QImage:
     pw, ph = round(width * dpr), round(height * dpr)
     if not hq:
         path = _thumb(path, pw, ph)
@@ -345,7 +356,7 @@ def _decode(path: str, width: int, height: int, mode: int, dpr: float, hq: bool,
         if mode == COVER:
             reader.setScaledClipRect(QRect((tw - pw) // 2, (th - ph) // 2, min(pw, tw), min(ph, th)))
     image = reader.read()
-    if image.isNull() and src and _steam_hosted(src):
+    if image.isNull():
         image = _decode_avif(path, pw, ph, mode)
         image = _fit(image, pw, ph, mode)
     if image.isNull():
@@ -389,14 +400,6 @@ def _fit(image: QImage, pw: int, ph: int, mode: int) -> QImage:
     if mode == COVER and (image.width() > pw or image.height() > ph):
         image = image.copy((image.width() - pw) // 2, (image.height() - ph) // 2, pw, ph)
     return image
-
-
-def _steam_hosted(src: str) -> bool:
-    try:
-        host = (urlsplit(src).hostname or '').casefold()
-    except ValueError:
-        return False
-    return any(host == suffix or host.endswith('.' + suffix) for suffix in _STEAM_IMAGE_HOSTS)
 
 
 def _avif_frame_image(frame, width: int = 0, height: int = 0) -> QImage:
@@ -570,6 +573,7 @@ class _Images:
         self._tokens: dict[int, tuple] = {}
         self._owned = weakref.WeakKeyDictionary()
         self._misses: dict[str, float] = {}
+        self._tries: dict[tuple, int] = {}
         self._colors: 'OrderedDict[tuple, list[QColor]]' = OrderedDict()
         self._color_waiters: dict[tuple, list[tuple[object, object]]] = {}
         self._seq = 0
@@ -706,7 +710,7 @@ class _Images:
             self._decode_stage(key, req, path)
 
     def _decode_stage(self, key: tuple, req: _Req, path: str) -> None:
-        req.job = engine().submit(_decode, (path, key[1], key[2], key[3], key[4], key[5], key[0]),
+        req.job = engine().submit(_decode, (path, key[1], key[2], key[3], key[4], key[5]),
                                   on_done=lambda img, k=key, p=path: self._on_decoded(k, p, img),
                                   on_error=lambda _e, k=key: self._fail(k), key=('dec',) + key,
                                   priority=req.prio, pool=CPU)
@@ -716,19 +720,35 @@ class _Images:
         if req is None or self._closed:
             return
         if image is None or image.isNull():
-            if not _is_local(key[0]):
+            tries = self._tries.get(key, 0)
+            try:
+                fresh = time.time() - os.stat(path).st_mtime < 10
+            except OSError:
+                fresh = False
+            if _is_local(key[0]) and tries < 4 and fresh:
+                self._tries[key] = tries + 1
+                QTimer.singleShot(300 * (tries + 1), lambda k=key, p=path: self._retry(k, p))
+                return
+            self._tries.pop(key, None)
+            if not _is_local(key[0]) or _cached(path):
                 engine().submit(_rm, (path,), priority=Priority.PREFETCH, pool=IO)
-            self._fail(key, ValueError('image could not be decoded'))
+            self._fail(key, _Quiet('image could not be decoded'))
             return
         del self._reqs[key]
+        self._tries.pop(key, None)
         pixmap = QPixmap.fromImage(image)
         if not pixmap.isNull():
             self._remember(key, pixmap)
         self._notify(req.waiters, pixmap)
 
+    def _retry(self, key: tuple, path: str) -> None:
+        req = self._reqs.get(key)
+        if req is not None and not self._closed:
+            self._decode_stage(key, req, path)
+
     def _fail(self, key: tuple, exc: Exception | None = None) -> None:
         if exc is not None:
-            logger.warning('image failed: %s -> %s: %s', key[0], type(exc).__name__, exc)
+            (logger.debug if getattr(exc, 'quiet', False) else logger.warning)('image failed: %s -> %s: %s', key[0], type(exc).__name__, exc)
         req = self._reqs.pop(key, None)
         now = time.monotonic()
         if len(self._misses) > 1024:

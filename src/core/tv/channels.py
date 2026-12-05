@@ -50,7 +50,11 @@ _FALLBACK_COUNTRIES = [
 
 _UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 
-_session = requests.Session()
+try:
+    from src.core.net import guarded_requests as _guarded_requests
+    _session = _guarded_requests(8)
+except Exception:
+    _session = requests.Session()
 _session.headers.update({"User-Agent": _UA})
 _session.trust_env = False
 
