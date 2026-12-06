@@ -2027,6 +2027,11 @@
     "settings.steam_logo_title": "Steam logo",
     "settings.steam_logo_content": "Show the game logo instead of the title text.",
     "settings.steam_description_title": "Steam description",
-    "settings.steam_description_content": "Replace the repack description with Steam's, including images. Uses more data and memory."
+    "settings.steam_description_content": "Replace the repack description with Steam's, including images. Uses more data and memory.",
+    "tbhb.col_cat": "Type",
+    "tbhb.col_age": "Added",
+    "tbhb.col_seeds": "↑ Seeds",
+    "tbhb.col_leech": "↓ Peers",
+    "tv.player.opengl_unavailable": "Video output needs OpenGL 3.3 here. Install VLC or mpv to play it externally."
   }
 }

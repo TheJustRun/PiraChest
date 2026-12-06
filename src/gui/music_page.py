@@ -424,7 +424,6 @@ class _TipFilter(QObject):
         return False
 
 
-
 class ElidedLabel(QLabel):
     def __init__(self, px=14, weight=QFont.Normal, color=None, parent=None):
         super().__init__(parent)

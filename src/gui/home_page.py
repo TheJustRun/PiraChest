@@ -1731,9 +1731,6 @@ class AccentColorMixin:
 
 
 class DetailsViewMixin:
-    def _deferred_apply_site_link_style(self) -> None:
-        QTimer.singleShot(0, self._apply_site_link_style)
-
     def _clear_meta(self) -> None:
         for field in self._meta_widgets:
             self._meta_grid.removeWidget(field)

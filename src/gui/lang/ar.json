@@ -2027,6 +2027,11 @@
     "settings.steam_logo_title": "شعار Steam",
     "settings.steam_logo_content": "عرض شعار اللعبة بدلاً من نص العنوان.",
     "settings.steam_description_title": "وصف Steam",
-    "settings.steam_description_content": "استبدال وصف الـ Repack بوصف Steam، بما في ذلك الصور. يستهلك قدراً أكبر من البيانات والذاكرة."
+    "settings.steam_description_content": "استبدال وصف الـ Repack بوصف Steam، بما في ذلك الصور. يستهلك قدراً أكبر من البيانات والذاكرة.",
+    "tbhb.col_cat": "النوع",
+    "tbhb.col_age": "تاريخ الإضافة",
+    "tbhb.col_seeds": "↑ المشاركون",
+    "tbhb.col_leech": "↓ الأقران",
+    "tv.player.opengl_unavailable": "يتطلب إخراج الفيديو هنا OpenGL 3.3. ثبّت VLC أو mpv لتشغيله خارجيًا."
   }
 }

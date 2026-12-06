@@ -2027,6 +2027,11 @@
     "settings.steam_logo_title": "Логотип Steam",
     "settings.steam_logo_content": "Показывать логотип игры вместо текста названия.",
     "settings.steam_description_title": "Описание Steam",
-    "settings.steam_description_content": "Заменять описание репака описанием из Steam вместе с изображениями. Расходует больше трафика и памяти."
+    "settings.steam_description_content": "Заменять описание репака описанием из Steam вместе с изображениями. Расходует больше трафика и памяти.",
+    "tbhb.col_cat": "Тип",
+    "tbhb.col_age": "Добавлен",
+    "tbhb.col_seeds": "↑ Сиды",
+    "tbhb.col_leech": "↓ Пиры",
+    "tv.player.opengl_unavailable": "Для вывода видео здесь нужен OpenGL 3.3. Установите VLC или mpv, чтобы воспроизводить во внешнем плеере."
   }
 }

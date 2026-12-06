@@ -514,6 +514,12 @@ class _Attacher(QObject):
             self.hide()
 
     def eventFilter(self, obj, event) -> bool:
+        try:
+            return self._filter(obj, event)
+        except RuntimeError:
+            return False
+
+    def _filter(self, obj, event) -> bool:
         kind = event.type()
         if kind in (QEvent.Type.Move, QEvent.Type.Resize):
             if (self.popup.isVisible() and isinstance(obj, QWidget)

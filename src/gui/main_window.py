@@ -150,15 +150,12 @@ from src.core.config import (
     APP_NAME,
     apply_settings,
     nav_order,
-    associations_available,
-    associations_need_repair,
     extract_cli_targets,
     ICON_FILE,
     is_admin,
     IS_CANARY,
     LOGO_FILE,
     paths,
-    register_associations,
     resolve_theme,
     save_settings,
     settings,
@@ -416,7 +413,6 @@ _GL_TEXTURE_2D = 0x0DE1
 _GL_TEXTURE0 = 0x84C0
 _GL_FRAMEBUFFER = 0x8D40
 _GL_BLEND = 0x0BE2
-_GL_ONE = 1
 _GL_SRC_ALPHA = 0x0302
 _GL_ONE_MINUS_SRC_ALPHA = 0x0303
 _GL_MULTISAMPLE = 0x809D
@@ -734,52 +730,54 @@ class _GLBackground(QOpenGLWidget):
     def _init_gl(self) -> bool:
         if self._gl is not None:
             return True
-        context = self.context()
-        functions = None
-        for major, minor, core in ((3, 3, True), (3, 2, True), (3, 3, False)):
-            profile = QOpenGLVersionProfile()
-            profile.setVersion(major, minor)
-            if core:
-                profile.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
-            functions = QOpenGLVersionFunctionsFactory.get(profile, context)
-            if functions is not None:
-                break
-        if functions is None:
+        profile = QOpenGLVersionProfile()
+        profile.setVersion(3, 3)
+        profile.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+        try:
+            functions = QOpenGLVersionFunctionsFactory.get(profile, self.context())
+            if functions is None:
+                return False
+            with suppress(Exception):
+                functions.initializeOpenGLFunctions()
+            if self._samples:
+                functions.glEnable(_GL_MULTISAMPLE)
+
+            quad = struct.pack(
+                '<16f',
+                -1.0, -1.0, 0.0, 0.0,
+                1.0, -1.0, 1.0, 0.0,
+                -1.0, 1.0, 0.0, 1.0,
+                1.0, 1.0, 1.0, 1.0,
+            )
+            vao = QOpenGLVertexArrayObject()
+            if not vao.create():
+                return False
+            vbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
+            if not vbo.create():
+                vao.destroy()
+                return False
+            vbo.bind()
+            vbo.allocate(quad, len(quad))
+
+            setup = QOpenGLShaderProgram()
+            if not setup.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Vertex, _VERTEX_SHADER):
+                vbo.destroy()
+                vao.destroy()
+                return False
+            vao.bind()
+            vbo.bind()
+            setup.enableAttributeArray(0)
+            setup.setAttributeBuffer(0, _GL_FLOAT, 0, 2, 16)
+            setup.enableAttributeArray(1)
+            setup.setAttributeBuffer(1, _GL_FLOAT, 8, 2, 16)
+            vao.release()
+            vbo.release()
+        except Exception:
+            logger.exception('OpenGL initialisation failed')
             return False
-        with suppress(Exception):
-            functions.initializeOpenGLFunctions()
         self._gl = functions
-        if self._samples:
-            self._gl.glEnable(_GL_MULTISAMPLE)
-
-        quad = struct.pack(
-            '<16f',
-            -1.0, -1.0, 0.0, 0.0,
-            1.0, -1.0, 1.0, 0.0,
-            -1.0, 1.0, 0.0, 1.0,
-            1.0, 1.0, 1.0, 1.0,
-        )
-        self._vao = QOpenGLVertexArrayObject()
-        if not self._vao.create():
-            self._vao = None
-            return False
-        self._vbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
-        if not self._vbo.create():
-            self._vbo = None
-            return False
-        self._vbo.bind()
-        self._vbo.allocate(quad, len(quad))
-
-        setup = QOpenGLShaderProgram()
-        setup.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Vertex, _VERTEX_SHADER)
-        self._vao.bind()
-        self._vbo.bind()
-        setup.enableAttributeArray(0)
-        setup.setAttributeBuffer(0, _GL_FLOAT, 0, 2, 16)
-        setup.enableAttributeArray(1)
-        setup.setAttributeBuffer(1, _GL_FLOAT, 8, 2, 16)
-        self._vao.release()
-        self._vbo.release()
+        self._vao = vao
+        self._vbo = vbo
         return True
 
     def _build_program(self, fragment_source: str):
@@ -1385,8 +1383,8 @@ class MediaBackgroundWidget(_GLBackground):
             return
         self._failed = True
         summary = message.strip().splitlines()[0][:120] if message.strip() else 'unknown error'
-        logger.warning('GPU media background disabled, using CPU path: %s', summary)
-        _report_bg_mode('CPU (GPU failed)', summary)
+        logger.warning('Media background disabled, using CPU path: %s', summary)
+        _report_bg_mode('CPU (OpenGL failed)', summary)
         QTimer.singleShot(0, self, lambda: self.failed.emit(message))
 
     def initializeGL(self) -> None:
@@ -1408,7 +1406,7 @@ class MediaBackgroundWidget(_GLBackground):
             self._fail(f'Overlay shader failed to compile: {log}')
             return
         aa = _shader_aa_samples()
-        _report_bg_mode('GPU', f'media, AA={str(aa) + "x" if aa else "off"}')
+        _report_bg_mode('OpenGL', f'media, AA={str(aa) + "x" if aa else "off"}')
 
     def paintGL(self) -> None:
         gl = self._gl
@@ -1908,7 +1906,6 @@ def _apply_switch_uplift() -> None:
 
     @patch(Indicator, '_onBackgroundColor')
     def _onBackgroundColor(self, isDark: bool):
-        color = self.darkCheckedColor if isDark else self.lightCheckedColor
         if not self.isEnabled():
             return QColor(255, 255, 255, 41) if isDark else QColor(0, 0, 0, 56)
         return ThemeColor.PRIMARY.color()
@@ -2607,9 +2604,6 @@ class _ToolSignals(QObject):
 
 
 def _fetch_tools(signals: _ToolSignals, cancelled: threading.Event) -> None:
-    todo = [n for n, has in (('yt-dlp', yt_provider.has_ytdlp), ('quickjs', yt_provider.has_runtime),
-                             ('ffmpeg', yt_provider.has_ffmpeg)) if not has()]
-
     state = {'name': '', 'base': 0, 'last': 0}
 
     def progress(name: str, done: int, total: int) -> None:
@@ -3336,7 +3330,13 @@ class MainWindow(FluentWindow):
         if self.isVisible() and chrome is not None:
             QTimer.singleShot(0, chrome.apply)
 
-    def _warn_no_opengl(self) -> None:
+    def _check_opengl(self) -> None:
+        widget = self._shader_bg
+        if opengl_available() and (widget is None or not widget.isVisible() or widget.isValid()):
+            return
+        if widget is not None:
+            widget.hide()
+            widget.clear()
         InfoBar.warning(
             title=self.tr_or('notifications.opengl_missing_title', 'OpenGL not available'),
             content=self.tr_or(
@@ -3347,10 +3347,8 @@ class MainWindow(FluentWindow):
             position=InfoBarPosition.TOP_RIGHT, duration=12000, parent=self)
 
     def _prepare_gl_surface(self) -> None:
-        if not opengl_available():
-            QTimer.singleShot(1500, self._warn_no_opengl)
-            return
-        if not _gl_surface_wanted():
+        QTimer.singleShot(1500, self._check_opengl)
+        if not opengl_available() or not _gl_surface_wanted():
             return
         try:
             self._ensure_shader_bg()
@@ -3416,7 +3414,7 @@ class MainWindow(FluentWindow):
             _mode = f'theme shader, AA={str(_aa) + "x" if _aa else "off"}'
             if getattr(self, '_last_bg_mode', None) != _mode:
                 self._last_bg_mode = _mode
-                _report_bg_mode('GPU', _mode)
+                _report_bg_mode('OpenGL', _mode)
             shader_bg.set_accent_color(palette()['accent'])
             shader_bg.set_fps(theme_shader_fps(preset))
             self.update()
@@ -3465,7 +3463,7 @@ class MainWindow(FluentWindow):
             self._bg_darken = darken
             ext = os.path.splitext(path)[1].lower()
             if ext in ('.mp4', '.webm', '.mov', '.mkv', '.avi'):
-                if self._start_gpu_background('video', path, blur, darken):
+                if self._start_media_background('video', path, blur, darken):
                     self._bg_fingerprint = key
                     return
                 self._start_background_video(path, darken)
@@ -3473,7 +3471,7 @@ class MainWindow(FluentWindow):
                 return
             movie = QMovie(path)
             if movie.isValid() and movie.frameCount() != 1:
-                if self._start_gpu_background('gif', path, blur, darken):
+                if self._start_media_background('gif', path, blur, darken):
                     movie.deleteLater()
                     self._bg_fingerprint = key
                     return
@@ -3507,7 +3505,7 @@ class MainWindow(FluentWindow):
         except Exception:
             logger.exception('Failed to show shader error notification')
 
-    def _start_gpu_background(self, kind: str, path: str, blur: int, darken: int) -> bool:
+    def _start_media_background(self, kind: str, path: str, blur: int, darken: int) -> bool:
         if os.environ.get('PIRACHEST_CPU_MEDIA_BG', '0') == '1':
             _report_bg_mode('CPU', 'forced by PIRACHEST_CPU_MEDIA_BG=1')
             return False
@@ -3524,7 +3522,7 @@ class MainWindow(FluentWindow):
             self.update()
             return True
         except Exception:
-            logger.exception('GPU media background failed to start; using CPU path')
+            logger.exception('Media background failed to start; using CPU path')
             media_bg = self._media_bg
             if media_bg is not None:
                 media_bg.hide()
@@ -3600,7 +3598,7 @@ class MainWindow(FluentWindow):
         self.update()
 
     def _start_background_video(self, path: str, darken: int) -> None:
-        _report_bg_mode('GPU', 'video')
+        _report_bg_mode('OpenGL', 'video')
         from src.core.playback import MpvPlayer
         self._bg_darken = darken
         player = MpvPlayer(self, video=True)
@@ -4438,15 +4436,6 @@ class MainWindow(FluentWindow):
             logger.exception('Failed to force foreground focus')
             self.raise_()
             self.activateWindow()
-
-    def _ensure_associations_registered(self) -> None:
-        try:
-            if not associations_available() or not settings.associations_enabled:
-                return
-            if not settings.associations_exe_path or associations_need_repair():
-                register_associations()
-        except Exception:
-            logger.exception('Failed to auto-register file associations on startup')
 
     def _add_donate_button(self) -> None:
         title_bar = getattr(self, 'titleBar', None)
@@ -6653,7 +6642,6 @@ class SyncPromptCard(CardWidget):
 
 
 class _ThemePickerDialog(MessageBoxBase):
-    """Lists Dark, Light and every installed preset; previews live, reverts on cancel."""
 
     def __init__(self, parent, current: str):
         super().__init__(parent)

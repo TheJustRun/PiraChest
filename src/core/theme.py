@@ -48,6 +48,7 @@ from PySide6.QtGui import (
     QImage,
     QKeySequence,
     QLinearGradient,
+    QOffscreenSurface,
     QOpenGLContext,
     QPainter,
     QPainterPath,
@@ -87,11 +88,14 @@ from qframelesswindow import TitleBarButton
 from qframelesswindow.titlebar.title_bar_buttons import TitleBarButtonState
 from qframelesswindow.utils import toggleMaxState
 
+from PySide6.QtOpenGL import QOpenGLVersionFunctionsFactory, QOpenGLVersionProfile
 from src.core.config import IS_CANARY
 
 
 @functools.cache
 def opengl_available() -> bool:
+    ctx = surface = None
+    made_current = False
     try:
         fmt = QSurfaceFormat()
         fmt.setRenderableType(QSurfaceFormat.RenderableType.OpenGL)
@@ -99,9 +103,28 @@ def opengl_available() -> bool:
         fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
         ctx = QOpenGLContext()
         ctx.setFormat(fmt)
-        return ctx.create() and ctx.format().version() >= (3, 3)
+        if not ctx.create() or ctx.isOpenGLES() or ctx.format().version() < (3, 3):
+            return False
+        surface = QOffscreenSurface()
+        surface.setFormat(ctx.format())
+        surface.create()
+        if not surface.isValid():
+            return False
+        made_current = ctx.makeCurrent(surface)
+        if not made_current:
+            return False
+        profile = QOpenGLVersionProfile()
+        profile.setVersion(3, 3)
+        profile.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+        return QOpenGLVersionFunctionsFactory.get(profile, ctx) is not None
     except Exception:
         return False
+    finally:
+        with suppress(Exception):
+            if made_current:
+                ctx.doneCurrent()
+            if surface is not None:
+                surface.destroy()
 
 
 _REDUCE_MOTION_SPI = 0x1042

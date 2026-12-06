@@ -2027,6 +2027,11 @@
     "settings.steam_logo_title": "Logotipo de Steam",
     "settings.steam_logo_content": "Muestra el logotipo del juego en lugar del texto del título.",
     "settings.steam_description_title": "Descripción de Steam",
-    "settings.steam_description_content": "Sustituye la descripción del repack por la de Steam, con imágenes. Consume más datos y memoria."
+    "settings.steam_description_content": "Sustituye la descripción del repack por la de Steam, con imágenes. Consume más datos y memoria.",
+    "tbhb.col_cat": "Tipo",
+    "tbhb.col_age": "Añadido",
+    "tbhb.col_seeds": "↑ Semillas",
+    "tbhb.col_leech": "↓ Pares",
+    "tv.player.opengl_unavailable": "La salida de vídeo necesita OpenGL 3.3 aquí. Instala VLC o mpv para reproducirlo de forma externa."
   }
 }

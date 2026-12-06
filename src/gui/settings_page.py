@@ -3908,8 +3908,6 @@ class _UpdatePopup(QWidget):
 
     def fill(self, d: dict) -> None:
         pal = palette()
-        # Gentle gradient: lighter top fading only to the base dialog color
-        # (not the much darker dialog_bottom), keeping the theme's hue/saturation.
         bg = ('qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 %s, stop:1 %s)'
               % (to_color(pal['dialog_top']).name(), to_color(pal['dialog_bg']).name()))
         border = pal.get('dialog_border') or pal.get('card_border') or 'rgba(255,255,255,0.10)'
@@ -4098,9 +4096,6 @@ class SettingsPage(QWidget):
     def prepare(self) -> None:
         if not self._built and not self._jobs and not self._prebuild_timer.isActive():
             self._prebuild_timer.start()
-
-    def _ensure_built(self) -> None:
-        self._ensure_category(self._selected_category)
 
     def __getattr__(self, name):
         key = self._ATTR_PAGES.get(name)
@@ -4704,9 +4699,6 @@ class SettingsPage(QWidget):
         target = getattr(group, 'iconWidget', None)
         if target is not None:
             self._icon_entries.setdefault(self._active_category, []).append((target, slot, icon, branded))
-
-    def _restyle_cards(self) -> None:
-        _restyle_setting_cards(self)
 
     def _on_theme_refresh(self) -> None:
         if not self.isVisible():

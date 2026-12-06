@@ -7,7 +7,6 @@ import re
 import sys
 import threading
 import time
-import difflib
 import unicodedata
 from collections import OrderedDict
 from contextlib import suppress
@@ -2975,11 +2974,6 @@ class SailSeekController(QObject):
                       category=_category_label(self._filter))
         return tr('sailseek.hint',
                   'Search PC Games, movies, TV, anime, manga and downloads.')
-
-    def _online_status(self) -> str:
-        if self._online_error:
-            return tr('sailseek.online_unavailable', 'Online search unavailable')
-        return tr('sailseek.local_online', 'Local + online')
 
     def set_filter(self, key: str, text: Optional[str] = None) -> None:
         self._chip_filter = key or 'all'

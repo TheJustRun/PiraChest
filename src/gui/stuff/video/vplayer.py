@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import html
 import logging
-import math
 import re
 import threading
 import time
@@ -14,33 +13,28 @@ from typing import Optional
 from urllib.parse import urljoin
 
 import httpx
-from PySide6.QtCore import QElapsedTimer, QEvent, QPoint, QRect, QRectF, QSettings, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QPoint, QRect, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
-    QActionGroup, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QIconEngine, QPainter,
-    QPainterPath, QPen, QPixmap,
+    QActionGroup, QColor, QIcon, QIconEngine, QPainter, QPainterPath, QPen, QPixmap,
 )
 from src.core.playback import MpvPlayer
 from PySide6.QtWidgets import (
-    QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QMenu, QSizePolicy, QSlider, QStyle, QToolButton, QToolTip,
-    QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QMenu, QSizePolicy, QSlider, QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
-from PySide6.QtWidgets import QPushButton as _QPushButton
 from qfluentwidgets import FluentIcon, InfoBar
-from qfluentwidgets import Theme as _Theme
 from shiboken6 import isValid as _qt_is_valid
 
 from src.core.config import settings
-from src.core.gpu import opengl_available
 from src.core.system import release_input_state
 from src.core.net import LazyHttpClient
-from src.core.theme import palette, register_theme_refresh, to_color
+from src.core.theme import opengl_available, palette, register_theme_refresh, to_color
 from src.core.translations import tr
 from src.core.tv import external_player
-from src.core.tv.relay import HlsRelayServer, _STREAM_INF_RE, _UA, get_relay
+from src.core.tv.relay import _STREAM_INF_RE, _UA, get_relay
 
 from .player_widgets import (
     _Bar, _LoadingOverlay, _PipWindow, _SeekSlider, _SkipBubble, _Spinner, _SubDelayPopup, _SubOverlay,
-    _accent, _avail_for, _bar_qss, _format_ms, _is_local_stream_url, _menu_qss, _wicon,
+    _accent, _bar_qss, _format_ms, _is_local_stream_url, _menu_qss, _wicon,
 )
 from .video_surface import VideoSurface
 
