@@ -10,7 +10,7 @@ permissions:
 
 env:
   FF: >-
-    --prefix=/opt/min --enable-shared --disable-static --enable-small --enable-lto --disable-debug --disable-autodetect --disable-everything --disable-programs --disable-doc --disable-avdevice --enable-network --enable-zlib --enable-libdav1d --enable-protocol=file,http,https,httpproxy,tcp,tls,crypto,data --enable-demuxer=avi,dts,truehd,sup,mov,matroska,mp3,flac,ogg,wav,aac,hls,mpegts,ac3,eac3,srt,ass,webvtt --enable-decoder=dca,truehd,mlp,mp2float,pgssub,dvdsub,movtext,aac,aac_latm,mp3float,flac,alac,vorbis,opus,ac3,eac3,pcm_s16le,pcm_s24le,pcm_f32le,h264,hevc,vp9,av1,libdav1d,mpeg4,subrip,ass,webvtt,mjpeg,png --enable-parser=dca,mlp,dvdsub,aac,aac_latm,mpegaudio,flac,vorbis,opus,ac3,h264,hevc,vp9,av1,mpeg4video,mjpeg,png --enable-bsf=mpeg4_unpack_bframes,aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe_split,av1_frame_split,extract_extradata --enable-filter=aresample,aformat,anull,atempo,asetrate,alimiter,equalizer,astats,format,scale,null
+    --prefix=/opt/min --enable-shared --disable-static --enable-small --enable-lto --disable-debug --disable-autodetect --disable-everything --disable-programs --disable-doc --disable-avdevice --enable-network --enable-zlib --enable-libdav1d --enable-protocol=file,http,https,httpproxy,tcp,udp,tls,crypto,data --enable-demuxer=avi,dts,truehd,sup,mov,matroska,mp3,flac,ogg,wav,aac,hls,mpegts,ac3,eac3,srt,ass,webvtt --enable-decoder=dca,truehd,mlp,mp2float,pgssub,dvdsub,movtext,aac,aac_latm,mp3float,flac,alac,vorbis,opus,ac3,eac3,pcm_s16le,pcm_s24le,pcm_f32le,h264,hevc,vp9,av1,libdav1d,mpeg4,subrip,ass,webvtt,mjpeg,png --enable-parser=dca,mlp,dvdsub,aac,aac_latm,mpegaudio,flac,vorbis,opus,ac3,h264,hevc,vp9,av1,mpeg4video,mjpeg,png --enable-bsf=mpeg4_unpack_bframes,aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe_split,av1_frame_split,extract_extradata --enable-filter=aresample,aformat,anull,atempo,asetrate,alimiter,equalizer,astats,format,scale,null
   MPV: >-
     --buildtype=release -Doptimization=2 --strip -Db_lto=true -Db_ndebug=true -Dauto_features=disabled -Dlibmpv=true -Dcplayer=false -Dgl=enabled -Dplain-gl=enabled -Drubberband=enabled -Dzlib=enabled
   HASH_FILES: .github/workflows/build-libmpv.yml, .github/scripts/build-libmpv-deps.sh
@@ -258,7 +258,14 @@ jobs:
           cp -L mpv/build/libmpv.2.dylib stage/
           dylibbundler -of -b -x stage/libmpv.2.dylib -d "$out" -p @loader_path/ -s /opt/min/lib
           cp stage/libmpv.2.dylib "$out/"
+          for f in "$out"/*.dylib; do
+            prev=""
+            otool -l "$f" | awk '/LC_RPATH/{r=1;next} r&&$1=="path"{print $2;r=0}' | sort | while read -r p; do
+              if [ "$p" = "$prev" ]; then install_name_tool -delete_rpath "$p" "$f" 2>/dev/null || true; else prev="$p"; fi
+            done
+          done
           ls "$out"/*.dylib | xargs -n1 strip -x
+          for f in "$out"/*.dylib; do codesign --force --sign - "$f" >/dev/null 2>&1 || true; done
 
           if otool -L "$out"/*.dylib | grep -E '/opt/min|/usr/local/(opt|Cellar)|/opt/homebrew'; then
             echo "::error::bundle references non-relocatable paths"; exit 1

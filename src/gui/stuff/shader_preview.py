@@ -15,7 +15,7 @@ from PySide6.QtOpenGL import (
 from PySide6.QtWidgets import QApplication
 
 from src.core.config import paths, settings
-from src.core.theme import preset_meta
+from src.core.theme import opengl_available, preset_meta
 
 logger = logging.getLogger(__name__)
 
@@ -210,7 +210,7 @@ class ShaderPreviews(QObject):
             if not pixmap.isNull():
                 self._stills[option_id] = (key, pixmap)
                 return pixmap
-        if path not in self._failed:
+        if path not in self._failed and opengl_available():
             self._queue[option_id] = path
             if not self._next.isActive():
                 self._next.start()
@@ -224,6 +224,8 @@ class ShaderPreviews(QObject):
         return None if image is None else QPixmap.fromImage(image)
 
     def _render(self, meta, seconds: float) -> QImage | None:
+        if not opengl_available():
+            return None
         try:
             if self._renderer is None:
                 self._renderer = _Renderer()

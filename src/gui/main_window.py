@@ -59,7 +59,6 @@ from PySide6.QtGui import (
     QMatrix4x4,
     QMouseEvent,
     QMovie,
-    QOpenGLContext,
     QPainter,
     QPainterPath,
     QPalette,
@@ -165,6 +164,7 @@ from src.core.config import (
     settings,
 )
 from src.core.theme import (
+    opengl_available,
     dialog_gradient,
     activate_theme,
     active_preset_id,
@@ -553,26 +553,6 @@ def _max_shader_aa_samples() -> int:
     except Exception:
         logger.exception('Could not scan themes for shader AA')
     return max(samples)
-
-
-_GL_PROBED = False
-_GL_OK = False
-
-
-def _gl_available() -> bool:
-    global _GL_PROBED, _GL_OK
-    if _GL_PROBED:
-        return _GL_OK
-    if QApplication.instance() is None:
-        return False
-    _GL_PROBED = True
-    try:
-        _GL_OK = bool(QOpenGLContext().create())
-    except Exception:
-        _GL_OK = False
-    if not _GL_OK:
-        logger.warning('OpenGL is unavailable; GPU-accelerated backgrounds are disabled')
-    return _GL_OK
 
 
 def _gl_surface_wanted() -> bool:
@@ -2730,7 +2710,7 @@ class _SplashFade(QWidget):
 
     finished = Signal()
 
-    def __init__(self, splash: QWidget, duration: int = 150) -> None:
+    def __init__(self, splash: QWidget, duration: int = 90) -> None:
         super().__init__(splash.parentWidget())
         self._pixmap = splash.grab()
         self._opacity = 1.0
@@ -3356,8 +3336,21 @@ class MainWindow(FluentWindow):
         if self.isVisible() and chrome is not None:
             QTimer.singleShot(0, chrome.apply)
 
+    def _warn_no_opengl(self) -> None:
+        InfoBar.warning(
+            title=self.tr_or('notifications.opengl_missing_title', 'OpenGL not available'),
+            content=self.tr_or(
+                'notifications.opengl_missing_content',
+                'OpenGL 3.3 is missing or outdated. Update your graphics drivers; '
+                'shader and animated backgrounds are disabled and the app will not function fully as intended.'),
+            orient=Qt.Orientation.Horizontal, isClosable=True,
+            position=InfoBarPosition.TOP_RIGHT, duration=12000, parent=self)
+
     def _prepare_gl_surface(self) -> None:
-        if not _gl_surface_wanted() or not _gl_available():
+        if not opengl_available():
+            QTimer.singleShot(1500, self._warn_no_opengl)
+            return
+        if not _gl_surface_wanted():
             return
         try:
             self._ensure_shader_bg()
@@ -3407,7 +3400,7 @@ class MainWindow(FluentWindow):
             if shader_frag is None:
                 self._clear_stale_background()
                 return
-        if shader_frag is not None and _gl_available():
+        if shader_frag is not None and opengl_available():
             self._drop_background_photo()
             shader_bg = self._ensure_shader_bg()
             shader_bg.setGeometry(self._shader_bg_rect())
@@ -3518,7 +3511,7 @@ class MainWindow(FluentWindow):
         if os.environ.get('PIRACHEST_CPU_MEDIA_BG', '0') == '1':
             _report_bg_mode('CPU', 'forced by PIRACHEST_CPU_MEDIA_BG=1')
             return False
-        if not _gl_available():
+        if not opengl_available():
             _report_bg_mode('CPU', 'OpenGL unavailable')
             return False
         try:
@@ -3949,7 +3942,7 @@ class MainWindow(FluentWindow):
         if self.splashScreen is None:
             return
         if tries < 400 and not self._page_loaded():
-            QTimer.singleShot(16, self, lambda: self._reveal_when_ready(tries + 1))
+            QTimer.singleShot(24, self, lambda: self._reveal_when_ready(tries + 1))
             return
         self._finish_splash()
 

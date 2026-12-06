@@ -6,6 +6,7 @@ __pycache__/
 .env
 dist/
 build/
+src/vendor/
 src/__init__.py
 /data
 README.md

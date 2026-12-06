@@ -48,6 +48,7 @@ from PySide6.QtGui import (
     QImage,
     QKeySequence,
     QLinearGradient,
+    QOpenGLContext,
     QPainter,
     QPainterPath,
     QPen,
@@ -57,6 +58,7 @@ from PySide6.QtGui import (
     QRadialGradient,
     QRegion,
     QShortcut,
+    QSurfaceFormat,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -86,6 +88,20 @@ from qframelesswindow.titlebar.title_bar_buttons import TitleBarButtonState
 from qframelesswindow.utils import toggleMaxState
 
 from src.core.config import IS_CANARY
+
+
+@functools.cache
+def opengl_available() -> bool:
+    try:
+        fmt = QSurfaceFormat()
+        fmt.setRenderableType(QSurfaceFormat.RenderableType.OpenGL)
+        fmt.setVersion(3, 3)
+        fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+        ctx = QOpenGLContext()
+        ctx.setFormat(fmt)
+        return ctx.create() and ctx.format().version() >= (3, 3)
+    except Exception:
+        return False
 
 
 _REDUCE_MOTION_SPI = 0x1042
@@ -6512,6 +6528,9 @@ class ThemeMaker(QWidget):
         card, cl = _card("Background")
         self._bg_type = ComboBox()
         self._bg_type.addItems(["none", "image", "shader"])
+        if not opengl_available():
+            self._bg_type.setItemEnabled(2, False)
+            self._bg_type.setToolTip("Shaders need OpenGL 3.3, which is not available on this system")
         self._bg_file = _PropRow("File", "file", placeholder="photo, GIF or shader file")
         self._bg_img = _PropRow("Shader texture", "file", placeholder="optional image for shaders")
         self._bg_scope = ComboBox()
@@ -6567,13 +6586,15 @@ class ThemeMaker(QWidget):
 
     def _update_bg_controls(self) -> None:
         kind = self._bg_type.currentText()
-        shader = kind == "shader"
+        shader = kind == "shader" and opengl_available()
         for w in (self._bg_fps, self._bg_aa, self._bg_example, self._bg_img):
             w.setEnabled(shader)
         for w in (self._bg_blur, self._bg_dark):
             w.setEnabled(kind == "image")
 
     def _write_example_shader(self) -> None:
+        if not opengl_available():
+            return self._toast("Shaders need OpenGL 3.3, which is not available on this system", False)
         path = os.path.join(self.workdir, "example.frag")
         try:
             os.makedirs(self.workdir, exist_ok=True)

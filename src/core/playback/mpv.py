@@ -821,7 +821,10 @@ class MpvPlayer(QObject):
         self._clock = (float(was), time.monotonic()) if self._clocked() and self._duration else None
         self._hint = was if self._clocked() else None
         self._apply_filters()
-        self._pitch_idle.stop()
+        if abs(self._pitch) <= 0.01:
+            self._pitch_idle.start()
+        else:
+            self._pitch_idle.stop()
 
     def _drop_idle_pitch(self) -> None:
         if abs(self._pitch) <= 0.01 and abs(self._speed - 1.0) <= 0.001 and self._keeps_rubberband():
@@ -886,7 +889,7 @@ class MpvPlayer(QObject):
         if self._safe:
             return
         pitched = abs(self._pitch) > 0.01
-        rubber = not self._rb_missing and (not self._video or pitched or (not force and self._keeps_rubberband()))
+        rubber = not self._rb_missing and (pitched or (not force and self._keeps_rubberband()))
         lim = rubber and not getattr(self, '_lim_missing', False)
         gains = tuple(getattr(self, '_eq', None) or ())
         label = 'lvl' if self._level_on else 'fx'

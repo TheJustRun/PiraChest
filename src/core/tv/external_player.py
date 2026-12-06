@@ -13,8 +13,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
 
-import httpx
-
 from ..config import paths, settings
 from ..system import clean_env
 
@@ -89,13 +87,14 @@ def _is_local(url: str) -> bool:
     return urllib.parse.urlsplit(url).hostname in ("127.0.0.1", "localhost")
 
 
-def _fetch_subtitle(client: httpx.Client, folder: str, index: int, track: dict) -> Optional[tuple[str, str]]:
+def _fetch_subtitle(client, folder: str, index: int, track: dict) -> Optional[tuple[str, str]]:
     url = str(track.get("url") or "")
     lang = str(track.get("srclang") or "")
     if os.path.isfile(url):
         return url, lang
     if not _is_http(url):
         return None
+    import httpx
     try:
         data = bytearray()
         with client.stream("GET", url) as response:

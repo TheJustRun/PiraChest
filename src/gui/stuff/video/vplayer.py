@@ -30,6 +30,7 @@ from qfluentwidgets import Theme as _Theme
 from shiboken6 import isValid as _qt_is_valid
 
 from src.core.config import settings
+from src.core.gpu import opengl_available
 from src.core.system import release_input_state
 from src.core.net import LazyHttpClient
 from src.core.theme import palette, register_theme_refresh, to_color
@@ -606,7 +607,16 @@ class AnimePlayerWidget(QWidget):
             self._sub_delay_ms = 0
         self._stream_gen += 1
         self._close_external()
-        if external_player.is_enabled():
+        external = external_player.is_enabled()
+        if not external and not opengl_available():
+            if not external_player.installed_players():
+                self._set_status(tr(
+                    "tv.player.opengl_unavailable",
+                    default="Video output needs OpenGL 3.3 here. Install VLC or mpv to play it externally."))
+                return
+            logger.warning("OpenGL 3.3 is unavailable; opening the stream in an external player")
+            external = True
+        if external:
             self._master_url = url
             self._play_external(url, title=self._title, subtitles=subtitles, headers=headers,
                                 referer=referer or "", start_ms=start_ms, live=self._is_live)
