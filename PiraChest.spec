@@ -43,6 +43,7 @@ def _mpv_key():
 _mpv_dir = os.path.join(_mpv_vendor, _mpv_key())
 if os.path.isdir(_mpv_dir):
     datas += _assets(_mpv_dir, os.path.join('vendor', 'mpv', _mpv_key()))
+datas += collect_data_files('ytmusicapi')
 datas += collect_data_files(
     'qfluentwidgets',
     excludes=['_rc/i18n', '_rc/js'],

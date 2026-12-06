@@ -88,7 +88,7 @@ from qframelesswindow import TitleBarButton
 from qframelesswindow.titlebar.title_bar_buttons import TitleBarButtonState
 from qframelesswindow.utils import toggleMaxState
 
-from PySide6.QtOpenGL import QOpenGLVersionFunctionsFactory, QOpenGLVersionProfile
+from PySide6.QtOpenGL import QOpenGLShader, QOpenGLShaderProgram, QOpenGLVersionFunctionsFactory, QOpenGLVersionProfile
 from src.core.config import IS_CANARY
 
 
@@ -116,7 +116,19 @@ def opengl_available() -> bool:
         profile = QOpenGLVersionProfile()
         profile.setVersion(3, 3)
         profile.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
-        return QOpenGLVersionFunctionsFactory.get(profile, ctx) is not None
+        if QOpenGLVersionFunctionsFactory.get(profile, ctx) is None:
+            return False
+        share = QOpenGLContext()
+        share.setFormat(ctx.format())
+        share.setShareContext(ctx)
+        if not share.create():
+            return False
+        prog = QOpenGLShaderProgram()
+        return (prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Vertex,
+                                             "#version 330 core\nvoid main(){gl_Position=vec4(0.0);}")
+                and prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Fragment,
+                                                 "#version 330 core\nout vec4 c;void main(){c=vec4(1.0);}")
+                and prog.link())
     except Exception:
         return False
     finally:

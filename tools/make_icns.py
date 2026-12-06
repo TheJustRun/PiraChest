@@ -88,16 +88,39 @@ def build_png(destination: str, source: str) -> str | None:
     return str(target)
 
 
+def _rounded(png: bytes, size: int) -> bytes:
+    from PySide6.QtCore import QBuffer, QIODevice, QRectF
+    from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath
+
+    src = QImage.fromData(png)
+    out = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
+    out.fill(0)
+    body = size * 0.805
+    rect = QRectF((size - body) / 2, (size - body) / 2, body, body)
+    path = QPainterPath()
+    path.addRoundedRect(rect, body * 0.2237, body * 0.2237)
+    bg = src.pixelColor(1, 1)
+    painter = QPainter(out)
+    painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+    painter.setClipPath(path)
+    painter.fillRect(rect, bg if bg.alpha() == 255 else QColor("#f5c542"))
+    painter.drawImage(rect, src)
+    painter.end()
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    out.save(buf, "PNG")
+    return bytes(buf.data())
+
+
 def build_icns(destination: str, source: str) -> str | None:
     frames = _read_ico(source)
-    chunks = []
-    for size in sorted(frames):
-        kind = _TYPES.get(size)
-        if kind is not None:
-            blob = frames[size]
-            chunks.append(kind + struct.pack(">I", len(blob) + 8) + blob)
-    if not chunks:
+    if not frames:
         return None
+    base = frames[max(frames)]
+    chunks = []
+    for size, kind in _TYPES.items():
+        blob = _rounded(base, size)
+        chunks.append(kind + struct.pack(">I", len(blob) + 8) + blob)
     payload = b"".join(chunks)
     output = b"icns" + struct.pack(">I", len(payload) + 8) + payload
     target = Path(destination)

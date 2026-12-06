@@ -125,6 +125,10 @@ RENDER_PARAM_OPENGL_INIT_PARAMS = 2
 RENDER_PARAM_OPENGL_FBO = 3
 RENDER_PARAM_FLIP_Y = 4
 RENDER_PARAM_BLOCK_FOR_TARGET_TIME = 12
+RENDER_PARAM_SW_SIZE = 17
+RENDER_PARAM_SW_FORMAT = 18
+RENDER_PARAM_SW_STRIDE = 19
+RENDER_PARAM_SW_POINTER = 20
 
 
 class _MpvEventProperty(C.Structure):
@@ -343,6 +347,7 @@ class MpvPlayer(QObject):
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._render = None
+        self._sw = False
         self._render_widget = None
         self._render_cb = None
         self._gl_get_proc = None
@@ -1079,22 +1084,41 @@ class MpvPlayer(QObject):
         self._gl_get_proc = _GET_PROC(self._get_proc)
         init = _MpvOpenGLInitParams(C.cast(self._gl_get_proc, C.c_void_p), None)
         self._gl_init = init
-        api = C.c_char_p(b'opengl')
-        params = (_MpvRenderParam * 3)(
-            _MpvRenderParam(RENDER_PARAM_API_TYPE, C.cast(api, C.c_void_p)),
-            _MpvRenderParam(RENDER_PARAM_OPENGL_INIT_PARAMS, C.cast(C.pointer(init), C.c_void_p)),
-            _MpvRenderParam(0, None),
-        )
-        self._gl_ctx = api
         ctx = C.c_void_p()
-        code = lib.mpv_render_context_create(C.byref(ctx), C.c_void_p(self._handle), params)
-        if code < 0:
-            logger.warning('mpv render context failed: %s', self._lib.error(code))
+        self._sw = False
+        for kind in (b'opengl', b'sw'):
+            api = C.c_char_p(kind)
+            params = (_MpvRenderParam * 3)(
+                _MpvRenderParam(RENDER_PARAM_API_TYPE, C.cast(api, C.c_void_p)),
+                _MpvRenderParam(RENDER_PARAM_OPENGL_INIT_PARAMS, C.cast(C.pointer(init), C.c_void_p)) if kind == b'opengl'
+                else _MpvRenderParam(0, None),
+                _MpvRenderParam(0, None),
+            )
+            self._gl_ctx = api
+            code = lib.mpv_render_context_create(C.byref(ctx), C.c_void_p(self._handle), params)
+            if code >= 0:
+                self._sw = kind == b'sw'
+                break
+            logger.warning('mpv %s render context failed: %s', kind.decode(), self._lib.error(code))
+        else:
             return False
         self._render = ctx
         self._update_pending = False
         self._render_cb = _UPDATE_CB(self._on_mpv_update)
         lib.mpv_render_context_set_update_callback(ctx, self._render_cb, None)
+        if self._sw:
+            self._sw_size = (C.c_int * 2)(1, 1)
+            self._sw_fmt = C.c_char_p(b'bgr0')
+            self._sw_stride = C.c_size_t(0)
+            self._sw_ptr = C.c_void_p()
+            self._rf_params = (_MpvRenderParam * 5)(
+                _MpvRenderParam(RENDER_PARAM_SW_SIZE, C.cast(self._sw_size, C.c_void_p)),
+                _MpvRenderParam(RENDER_PARAM_SW_FORMAT, C.cast(self._sw_fmt, C.c_void_p)),
+                _MpvRenderParam(RENDER_PARAM_SW_STRIDE, C.cast(C.pointer(self._sw_stride), C.c_void_p)),
+                _MpvRenderParam(RENDER_PARAM_SW_POINTER, C.cast(C.pointer(self._sw_ptr), C.c_void_p)),
+                _MpvRenderParam(0, None),
+            )
+            return True
         self._rf_target = _MpvOpenGLFBO(0, 1, 1, 0)
         self._rf_flip = C.c_int(1)
         self._rf_block = C.c_int(0)
@@ -1147,6 +1171,20 @@ class MpvPlayer(QObject):
                 logger.debug('mpv render free failed', exc_info=True)
         self._render_cb = None
         self._render_widget = None
+
+    @property
+    def software(self) -> bool:
+        return self._sw
+
+    def render_frame_sw(self, image: QImage) -> bool:
+        if self._render is None or self._rf_params is None:
+            return False
+        lib = self._lib_c
+        lib.mpv_render_context_update(self._render)
+        self._sw_size[0], self._sw_size[1] = image.width(), image.height()
+        self._sw_stride.value = image.bytesPerLine()
+        self._sw_ptr.value = C.addressof(C.c_char.from_buffer(image.bits()))
+        return lib.mpv_render_context_render(self._render, self._rf_params) >= 0
 
     def render_frame(self, fbo: int, width: int, height: int) -> bool:
         if self._render is None or self._rf_params is None:

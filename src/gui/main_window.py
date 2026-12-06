@@ -1747,9 +1747,10 @@ def _apply_switch_uplift() -> None:
         self._isDragging, self._pressX, self._pressSliderX = False, None, Indicator.offSliderX
         curve = Indicator._fastOutSlowInCurve()
         self.slideAni = QPropertyAnimation(self, b'sliderX', self)
-        self.checkedAni = QPropertyAnimation(self, b'checkedProgress', self)
-        self.knobWidthAni = QPropertyAnimation(self, b'knobWidth', self)
-        self.knobHeightAni = QPropertyAnimation(self, b'knobHeight', self)
+        self.checkedAni, self.knobWidthAni, self.knobHeightAni = (QVariantAnimation(self) for _ in range(3))
+        self.checkedAni.valueChanged.connect(self.setCheckedProgress)
+        self.knobWidthAni.valueChanged.connect(self.setKnobWidth)
+        self.knobHeightAni.valueChanged.connect(self.setKnobHeight)
         for ani, duration, easing in [
             (self.slideAni, Indicator.controlFastDuration, curve),
             (self.checkedAni, Indicator.controlFasterDuration, QEasingCurve.Linear),
@@ -3733,7 +3734,7 @@ class MainWindow(FluentWindow):
         except Exception:
             logger.exception('Failed to restore debug console visibility')
         app_icon_path = _photo_path(LOGO_FILE, ICON_FILE, 'icon.png', 'logo.png')
-        if app_icon_path:
+        if app_icon_path and not host.MACOS:
             self.setWindowIcon(QIcon(app_icon_path))
         self._apply_taskbar_icon()
         self._enlarge_title_bar_branding()
@@ -6759,13 +6760,16 @@ def create_application(argv: list | None=None):
         if 70 <= scale <= 150 and scale != 100:
             os.environ['QT_SCALE_FACTOR'] = f'{scale / 100:g}'
     app = QApplication(argv if argv is not None else sys.argv)
+    if '--sailseek' in (argv if argv is not None else sys.argv):
+        from .sailseek import send_toggle
+        sys.exit(0 if send_toggle() else 1)
     if host.LINUX and getattr(sys, 'frozen', False):
         _install_clean_url_opener()
     app.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
     app.setApplicationName(APP_NAME)
     app.setApplicationDisplayName(APP_NAME)
     _logo = _photo_path(LOGO_FILE)
-    if _logo:
+    if _logo and not host.MACOS:
         app.setWindowIcon(QIcon(_logo))
     app.setOrganizationName('PiraChest')
     app.setQuitOnLastWindowClosed(False)

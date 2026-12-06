@@ -27,7 +27,7 @@ from src.core.config import (
 )
 from src.core.theme import (
     dialog_gradient,
-    activate_theme, all_preset_ids, animations_enabled, palette, preset_label, preset_meta,
+    activate_theme, all_preset_ids, animations_enabled, opengl_available, palette, preset_label, preset_meta,
     register_theme_refresh, resolve_font_families, themed_icon, to_color,
 )
 from src.core.translations import current_language, register_locale_refresh, set_language, tr, tr_for
@@ -1819,11 +1819,7 @@ class _OverlayDialog(QDialog):
         self._request_refit()
 
     def _preferred_width(self) -> int:
-        fm = QFontMetrics(self._font)
-        factor = 44 if self._metrics.compact else 46
-        preferred = max(520, round(fm.height() * factor))
-        max_w, _max_h = self._available()
-        return max(1, min(max_w, min(840, preferred)))
+        return max(1, min(self._available()[0], 840))
 
     def _scrollbar_width(self) -> int:
         return max(1, self._body.verticalScrollBar().sizeHint().width())
@@ -2503,6 +2499,8 @@ def _build_theme_sections(page: '_Page', metrics: '_Metrics', current: str,
         for option_id, label, swatch, media, kind in items:
             card = _ThemeCard(option_id, label, swatch, media, kind, metrics, grid)
             card.set_selected(option_id == current)
+            if kind == 'shader' and not opengl_available():
+                card.setEnabled(False)
             card.clicked.connect(lambda _checked=False, o=option_id: on_pick(o))
             grid.add(card)
             cards[option_id] = card

@@ -4,11 +4,12 @@ import logging
 from typing import Optional
 
 from PySide6.QtCore import QSize, QTimer, Qt, Signal
-from PySide6.QtGui import QOpenGLContext, QSurfaceFormat
+from PySide6.QtGui import QImage, QOpenGLContext, QPainter, QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from src.core.playback.mpv import gl_get_proc_address
+from src.core.theme import opengl_available
 
 logger = logging.getLogger(__name__)
 
@@ -28,11 +29,15 @@ class VideoSurface(QOpenGLWidget):
         fmt.setDepthBufferSize(0)
         fmt.setStencilBufferSize(0)
         fmt.setSamples(0)
+        if opengl_available():
+            fmt.setVersion(3, 3)
+            fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
         self.setFormat(fmt)
         self.setTextureFormat(0x8058)
         self._player = None
         self._attached = False
         self._last_size = QSize()
+        self._frame = QImage()
 
     def attach(self, player) -> None:
         valid = self.isValid()
@@ -140,8 +145,16 @@ class VideoSurface(QOpenGLWidget):
         player = self._player
         if player is not None and self._attached:
             ratio = self.devicePixelRatioF()
-            if player.render_frame(self.defaultFramebufferObject(),
-                                   int(self.width() * ratio), int(self.height() * ratio)):
+            w, h = max(1, int(self.width() * ratio)), max(1, int(self.height() * ratio))
+            if player.software:
+                if self._frame.size() != QSize(w, h):
+                    self._frame = QImage(w, h, QImage.Format.Format_RGB32)
+                if player.render_frame_sw(self._frame):
+                    painter = QPainter(self)
+                    painter.drawImage(self.rect(), self._frame)
+                    painter.end()
+                    return
+            elif player.render_frame(self.defaultFramebufferObject(), w, h):
                 return
         self._fill_black()
 

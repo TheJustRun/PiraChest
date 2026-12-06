@@ -35,7 +35,12 @@ def client():
             session = requests.Session()
             session.mount('https://', HTTPAdapter(pool_connections=4, pool_maxsize=32))
             session.request = functools.partial(session.request, timeout=(4, 10))
-            _client = YTMusic(requests_session=session)
+            try:
+                _client = YTMusic(requests_session=session)
+            except OSError:
+                import gettext
+                gettext.translation = functools.partial(gettext.translation, fallback=True)
+                _client = YTMusic(requests_session=session)
         return _client
 
 

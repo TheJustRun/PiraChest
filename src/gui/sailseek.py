@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, Callable, Optional
 
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtCore import (
     QAbstractListModel,
     QAbstractNativeEventFilter,
@@ -1180,6 +1181,8 @@ class SailSeekWindow(QWidget):
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.NoDropShadowWindowHint)
         self._controller = controller
+        if sys.platform == 'darwin':
+            self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)
         self._menu_open = False
         self._background_path = ''
         self._background_key = None
@@ -2356,6 +2359,35 @@ class GlobalHotkey(QObject):
         self.triggered.emit()
 
 
+_TRIGGER = f"pirachest-sailseek-{os.environ.get('USER') or os.environ.get('USERNAME') or ''}"
+
+
+def send_toggle() -> bool:
+    sock = QLocalSocket()
+    sock.connectToServer(_TRIGGER)
+    if not sock.waitForConnected(800):
+        return False
+    sock.write(b'1')
+    sock.waitForBytesWritten(800)
+    sock.disconnectFromServer()
+    return True
+
+
+def _activate_app() -> None:
+    if sys.platform != 'darwin':
+        return
+    try:
+        objc = ctypes.cdll.LoadLibrary('/usr/lib/libobjc.A.dylib')
+        objc.objc_getClass.restype = objc.sel_registerName.restype = ctypes.c_void_p
+        objc.objc_getClass.argtypes = objc.sel_registerName.argtypes = [ctypes.c_char_p]
+        send = ctypes.cast(objc.objc_msgSend, ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p))
+        app = send(objc.objc_getClass(b'NSApplication'), objc.sel_registerName(b'sharedApplication'))
+        ctypes.cast(objc.objc_msgSend, ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool))(
+            app, objc.sel_registerName(b'activateIgnoringOtherApps:'), True)
+    except Exception:
+        logger.debug('Could not activate the app', exc_info=True)
+
+
 class SailSeekController(QObject):
     status_changed = Signal(str)
 
@@ -2365,6 +2397,10 @@ class SailSeekController(QObject):
         self._window: Optional[SailSeekWindow] = None
         self._hotkey = GlobalHotkey(self)
         self._hotkey.triggered.connect(self.toggle)
+        self._trigger = QLocalServer(self)
+        QLocalServer.removeServer(_TRIGGER)
+        if self._trigger.listen(_TRIGGER):
+            self._trigger.newConnection.connect(self._on_trigger)
         self._fallback: Optional[QShortcut] = None
         self._suspended = False
         self._status = ''
@@ -2417,6 +2453,11 @@ class SailSeekController(QObject):
 
     def status_text(self) -> str:
         return self._status
+
+    def _on_trigger(self) -> None:
+        while self._trigger.hasPendingConnections():
+            self._trigger.nextPendingConnection().deleteLater()
+            self.toggle()
 
     def _set_status(self, text: str) -> None:
         if text != self._status:
@@ -2523,6 +2564,7 @@ class SailSeekController(QObject):
         self._art_requested.clear()
         self._art_gen = self._generation
         self._show_quick_actions()
+        _activate_app()
         window.show()
         window.raise_()
         window.activateWindow()
@@ -2562,6 +2604,7 @@ class SailSeekController(QObject):
 
     def shutdown(self) -> None:
         self._closed = True
+        self._trigger.close()
         self.hide()
         self._teardown_shortcut()
         window, self._window = self._window, None
