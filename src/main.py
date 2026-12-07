@@ -1,4 +1,5 @@
 import atexit
+import gc
 import logging
 import multiprocessing
 import os
@@ -135,6 +136,8 @@ def main() -> int:
         QTimer.singleShot(6000, _deferred_assoc)
 
     logger.info('GUI application started')
+    if hasattr(gc, 'freeze'):
+        gc.freeze()
     return app.exec()
 
 

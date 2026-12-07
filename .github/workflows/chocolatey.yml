@@ -39,11 +39,11 @@ jobs:
             "skip=false" >> $env:GITHUB_OUTPUT
           }
 
-      - name: Download MSI checksum from the release
+      - name: Download installer checksum from the release
         if: steps.gate.outputs.skip != 'true' && env.CHOCO_KEY != ''
         shell: pwsh
         run: |
-          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern '*-Windows-x64.msi.sha256' --dir release-files
+          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern '*-Windows-x64-Setup.exe.sha256' --dir release-files
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package and push
@@ -54,13 +54,13 @@ jobs:
           $owner = "${{ github.repository_owner }}"
           $tag = $env:TAG
 
-          $shaFile = Get-ChildItem release-files -Filter '*-Windows-x64.msi.sha256' | Select-Object -First 1
-          if (-not $shaFile) { throw "No Windows MSI checksum found on release $tag." }
-          $msi = $shaFile.Name -replace '\.sha256$', ''
-          $baseBuild = $msi -replace '^PiraChest-', '' -replace '-Windows-x64\.msi$', ''
+          $shaFile = Get-ChildItem release-files -Filter '*-Windows-x64-Setup.exe.sha256' | Select-Object -First 1
+          if (-not $shaFile) { throw "No Windows installer checksum found on release $tag." }
+          $setup = $shaFile.Name -replace '\.sha256$', ''
+          $baseBuild = $setup -replace '^PiraChest-', '' -replace '-Windows-x64-Setup\.exe$', ''
           $ver = $baseBuild -replace '-', '.'
           $sha = (Get-Content $shaFile.FullName).Split()[0]
-          $url = "https://github.com/$repo/releases/download/$tag/$msi"
+          $url = "https://github.com/$repo/releases/download/$tag/$setup"
           $iconUrl = "https://github.com/$repo/releases/download/$tag/PiraChest-icon.png"
 
           New-Item -ItemType Directory -Force pkg/tools | Out-Null
@@ -70,12 +70,12 @@ jobs:
           if (-not [Environment]::Is64BitOperatingSystem) { throw 'PiraChest is x64 only.' }
           Install-ChocolateyPackage `
             -PackageName $env:ChocolateyPackageName `
-            -FileType 'msi' `
-            -SilentArgs '/qn /norestart' `
+            -FileType 'exe' `
+            -SilentArgs '--silent' `
             -Url64bit '__URL__' `
             -Checksum64 '__CHECKSUM__' `
             -ChecksumType64 'sha256' `
-            -ValidExitCodes @(0, 3010)
+            -ValidExitCodes @(0)
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\PiraChest'
           $exe = Join-Path $dir 'PiraChest.exe'
           if (-not (Test-Path $exe)) { throw "PiraChest.exe missing at $exe after install." }
@@ -88,7 +88,9 @@ jobs:
           Uninstall-BinFile -Name 'pirachest'
           $keys = Get-UninstallRegistryKey -SoftwareName 'PiraChest*'
           foreach ($key in $keys) {
-            Start-ChocolateyProcessAsAdmin -Statements "/x $($key.PSChildName) /qn /norestart" -ExeToRun 'msiexec.exe' -ValidExitCodes @(0, 3010, 1605, 1614, 1641)
+            $dir = $key.InstallLocation
+            $exe = Join-Path $dir 'Uninstall.exe'
+            if (Test-Path $exe) { Start-Process -FilePath $exe -ArgumentList '--silent' -Wait }
           }
           '@ | Set-Content pkg/tools/chocolateyuninstall.ps1 -Encoding utf8NoBOM
 

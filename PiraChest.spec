@@ -81,12 +81,15 @@ excludes = [
     'PySide6.QtQuickControls2', 'PySide6.QtQuickTest', 'PySide6.QtStateMachine',
     'PySide6.QtPrintSupport', 'PySide6.QtConcurrent',
     'PySide6.QtQml', 'PySide6.QtQuick', 'PySide6.QtQuickWidgets', 'PySide6.QtMultimediaQuick',
-    'fake_useragent',
+    'PySide6.QtMultimediaWidgets', 'PySide6.QtSvgWidgets',
+    'fake_useragent', 'pytest', 'pip', 'wheel',
 ]
 
 if sys.platform.startswith('linux'):
     excludes = [name for name in excludes if name != 'PySide6.QtDBus']
     hiddenimports.append('PySide6.QtDBus')
+else:
+    excludes.append('PySide6.QtDBus')
 
 a = Analysis(
     ['src/main.py'],
@@ -145,7 +148,7 @@ exe = EXE(
     name=APP_NAME,
     debug=False,
     bootloader_ignore_signals=False,
-    strip=False,
+    strip=not IS_WIN,
     upx=False,
     console=False,
     disable_windowed_traceback=False,
@@ -160,7 +163,7 @@ coll = COLLECT(
     exe,
     a.binaries,
     a.datas,
-    strip=False,
+    strip=not IS_WIN,
     upx=False,
     upx_exclude=[],
     name=SLUG,

@@ -72,66 +72,14 @@ if errorlevel 1 (
 
 if defined SKIP_MSI goto :done
 
-where wix >nul 2>nul
+echo [build] Building Windows setup installer...
+python installer\build_installer.py
 if errorlevel 1 (
-    echo [warn] WiX Toolset not found, skipping MSI.
-    echo        Install it with: dotnet tool install --global wix --version 5.0.2
-    goto :done
-)
-
-echo [build] Reading app info...
-set "BRAND="
-for /f "usebackq tokens=1-6 delims=|" %%A in (`python -c "import sys;sys.path.insert(0,'.');from src.core.config import APP_NAME,COMPANY_NAME,EXE_NAME,UPGRADE_CODE,VERSION,VERSION_TAG;print('|'.join([APP_NAME,EXE_NAME,COMPANY_NAME,UPGRADE_CODE,VERSION,VERSION_TAG]))"`) do (
-    set "BRAND=%%A"
-    set "EXENAME=%%B"
-    set "COMPANY=%%C"
-    set "UPGRADECODE=%%D"
-    set "MSIVER=%%E"
-    set "VERTEXT=%%F"
-)
-if not defined BRAND (
-    echo [error] Could not read app info. VERSION must start with x.y.z
-    exit /b 1
-)
-
-set "ASSETS=%CD%\installer\assets"
-set "ICO=%CD%\src\gui\photos\icon.ico"
-if not exist "%ASSETS%\dialog.bmp" (
-    echo [error] Missing %ASSETS%\dialog.bmp
-    exit /b 1
-)
-if not exist "%ASSETS%\banner.bmp" (
-    echo [error] Missing %ASSETS%\banner.bmp
-    exit /b 1
-)
-if not exist "%ICO%" (
-    echo [error] Missing %ICO%
-    exit /b 1
-)
-
-set "MSI=%CD%\dist\%SLUG%-v%VERTEXT%-Windows-x64.msi"
-if exist "%MSI%" del /q "%MSI%"
-
-echo [build] Building MSI from installer\PiraChest.wxs...
-wix extension add -g WixToolset.UI.wixext/5.0.2 >nul 2>nul
-wix build installer\PiraChest.wxs -arch x64 -pdbtype none -ext WixToolset.UI.wixext ^
-  -d Brand="%BRAND%" ^
-  -d ExeName="%EXENAME%" ^
-  -d UpgradeCode="%UPGRADECODE%" ^
-  -d Manufacturer="%COMPANY%" ^
-  -d Version="%MSIVER%" ^
-  -d ProjectUrl="https://github.com/PiraChest/PiraChest" ^
-  -d SourceDir="%CD%\dist\%SLUG%" ^
-  -d IconFile="%ICO%" ^
-  -d DialogBmp="%ASSETS%\dialog.bmp" ^
-  -d BannerBmp="%ASSETS%\banner.bmp" ^
-  -o "%MSI%"
-if errorlevel 1 (
-    echo [error] WiX MSI build failed.
+    echo [error] Installer build failed.
     exit /b 1
 )
 
 :done
 echo [done] dist\%SLUG%
-for %%f in ("dist\%SLUG%-*-Windows-x64.msi") do @if exist "%%f" echo [done] %%~ff
+for %%f in ("dist\*-Windows-x64-Setup.exe") do @if exist "%%f" echo [done] %%~ff
 exit /b 0

@@ -2,13 +2,14 @@ from __future__ import annotations
 from qfluentwidgets import Action, CaptionLabel, CheckBox, FluentIcon, IconWidget, ComboBox, IndeterminateProgressBar, IndeterminateProgressRing, TreeWidget, InfoBar, InfoBarPosition, LineEdit, ListWidget, MessageBox, MessageBoxBase, PasswordLineEdit, Pivot, PrimaryPushButton, PushButton, RoundMenu, SearchLineEdit, StrongBodyLabel, SmoothScrollArea, SubtitleLabel, Theme, TransparentToolButton, isDarkTheme, themeColor
 from src.core.worker import CPU, DL, Priority, cancel, spawn, submit, wrap_callback
 from src.core.theme import LAYOUT, animations_enabled, fade_in, register_theme_refresh, palette as _theme_palette, _palette_color
+from src.core.music.backdrop import AMLBackdrop
 from .stuff.grid import PosterGrid, Wave, _matches as _tm_contains, _peek
-from PySide6.QtWidgets import QGraphicsOpacityEffect, QLayout, QAbstractItemView, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QProxyStyle, QTreeWidgetItem, QScrollArea, QSizePolicy, QSlider, QStackedWidget, QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QBoxLayout, QGraphicsOpacityEffect, QLayout, QAbstractItemView, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QProxyStyle, QTreeWidgetItem, QScrollArea, QSizePolicy, QSlider, QStackedWidget, QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget
 from PySide6.QtGui import QBrush, QColor, QFont, QFontDatabase, QFontMetrics, QFontMetricsF, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRegion
 from PySide6.QtCore import QByteArray, QEasingCurve, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QUrl, QThreadPool, QTimer, QVariantAnimation, Signal
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtGui import QCursor, QStaticText
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QToolTip
 from qfluentwidgets import ToolTip as _FluentTip
 from shiboken6 import isValid as _alive
 from src.core.models import MusicItem as Song
@@ -17,6 +18,7 @@ from src.core.config import continue_store, settings as app_settings
 from bisect import bisect_right
 from src.core import credentials, system
 from src.core.artwork import images
+import sys
 import json
 import math
 try:
@@ -49,6 +51,7 @@ _SVG.update({'m_pitch': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24
 
 _SVG['m_cloud'] = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#fff" d="M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z"/></svg>'
 
+_SVG.update({'m_fullscreen': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#fff" d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>', 'm_fullscreen_exit': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#fff" d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/></svg>'})
 _ALIGN_ICON = {'left': 'm_align_left', 'center': 'm_align_center', 'right': 'm_align_right'}
 
 _icon_cache: dict = {}
@@ -355,6 +358,7 @@ _tipw = None
 _tip_owner = None
 _tip_pending = ('', None)
 _tip_timer = None
+_tip_filter = None
 
 
 def _place_tip():
@@ -367,6 +371,7 @@ def _place_tip():
         _tipw.setDuration(-1)
     elif _tipw.parent() is not owner.window():
         _tipw.setParent(owner.window())
+    QToolTip.hideText()
     _tipw.setText(text)
     _tipw.adjustSize()
     _tipw.move(QCursor.pos() + QPoint(10, 14))
@@ -384,6 +389,7 @@ def _show_tip(text, pos, widget, delay=500):
     if _tip_pending == (text, widget) and (_tip_timer.isActive() or (_tipw is not None and _tipw.isVisible())):
         return
     _tip_owner, _tip_pending = widget, (text, widget)
+    QToolTip.hideText()
     if _tipw is not None:
         _tipw.hide()
     if delay:
@@ -401,6 +407,41 @@ def _hide_tip():
         _tipw.hide()
 
 
+_NAV = {}
+
+
+def _seg_at(text, fm, dx):
+    parts, x = text.split(', '), 0
+    for i, s in enumerate(parts):
+        w = fm.horizontalAdvance(s)
+        if x <= dx <= x + w:
+            return s
+        x += w + fm.horizontalAdvance(', ')
+    return None
+
+
+def _row_nav(song, col, dx, fm):
+    if col == 1:
+        s = _seg_at(song.singers or '', fm, dx)
+        return s and (lambda: _NAV['artist'](s))
+    t = song.album or ''
+    return t and 0 <= dx <= fm.horizontalAdvance(t) and (lambda: _NAV['album'](t, _first_artist(song)))
+
+
+def _paint_nav(vp, r):
+    if r:
+        p = QPainter(vp)
+        c = themeColor()
+        p.setRenderHint(QPainter.Antialiasing)
+        c.setAlpha(46)
+        p.setPen(Qt.NoPen)
+        p.setBrush(c)
+        p.drawRoundedRect(QRectF(r).adjusted(-3, -1, 3, 1), 4, 4)
+        c.setAlpha(255)
+        p.setPen(QPen(c, 1.5))
+        p.drawLine(r.bottomLeft() + QPoint(0, 1), r.bottomRight() + QPoint(0, 1))
+
+
 class _TipFilter(QObject):
     _HIDE = (QEvent.Type.MouseButtonPress, QEvent.Type.Wheel, QEvent.Type.KeyPress, QEvent.Type.WindowDeactivate)
 
@@ -411,10 +452,10 @@ class _TipFilter(QObject):
     def eventFilter(self, o, e):
         t = e.type()
         if t == QEvent.Type.ToolTip:
-            if isinstance(o, QWidget) and o.toolTip() and self._page.isAncestorOf(o):
+            if isinstance(o, QWidget) and o.toolTip():
                 return True
         elif t == QEvent.Type.MouseMove:
-            if isinstance(o, QWidget) and o.toolTip() and self._page.isAncestorOf(o):
+            if isinstance(o, QWidget) and o.toolTip():
                 _show_tip(o.toolTip(), None, o)
         elif t == QEvent.Type.Leave:
             if o is _tip_owner:
@@ -509,6 +550,27 @@ class ElidedLabel(QLabel):
         _draw_scroll(p, rect, self._text, self._font, self._color, self._tick)
 
 
+class ArtistLabel(ElidedLabel):
+    clicked = Signal(str)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton and self._text:
+            e.accept()
+            return
+        super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self._text and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit(self._text.split(',')[0].strip())
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
+
+
 class ClickWidget(QWidget):
     clicked = Signal()
 
@@ -526,6 +588,7 @@ class IconButton(QToolButton):
         super().__init__(parent)
         self._name, self._px, self._rot = (name, px, rotate)
         self._hover = self._down = False
+        self._tip_text = ''
         self.tint, self.fill, self.accent = (QColor('white'), None, QColor('white'))
         self.setFixedSize(size, size)
         self.setCursor(Qt.PointingHandCursor)
@@ -542,17 +605,31 @@ class IconButton(QToolButton):
             self.accent = QColor(accent)
         self.update()
 
+    def setToolTip(self, text: str) -> None:
+        self._tip_text = text or ''
+
     def enterEvent(self, e):
         self._hover = True
         self.update()
+        if self._tip_text:
+            _show_tip(self._tip_text, None, self)
 
     def leaveEvent(self, e):
         self._hover = self._down = False
         self.update()
+        if _tip_pending[1] is self:
+            _hide_tip()
+
+    def hideEvent(self, e):
+        if _tip_pending[1] is self:
+            _hide_tip()
+        super().hideEvent(e)
 
     def mousePressEvent(self, e):
         self._down = True
         self.update()
+        if _tip_pending[1] is self:
+            _hide_tip()
         super().mousePressEvent(e)
 
     def mouseReleaseEvent(self, e):
@@ -1007,6 +1084,41 @@ def _song_menu(view, song, global_pos) -> None:
 
 
 class _SongView(_Ticker):
+    _nav = None
+
+    def _nav_at(self, pt):
+        it = self.itemAt(pt)
+        if it is None or not _NAV:
+            return None
+        row, song = self.visualItemRect(it), it.data(Qt.UserRole)
+        fm = QFontMetrics(self.itemDelegate()._body)
+        for i, (x, w) in enumerate(_columns(row.width())[1:3], 1):
+            if not w or not QRect(row.x() + x, row.y(), max(0, w - 12), row.height()).contains(pt):
+                continue
+            t = (song.singers if i == 1 else song.album) or ''
+            s = _seg_at(t, fm, pt.x() - row.x() - x) if i == 1 else (t if 0 <= pt.x() - row.x() - x <= fm.horizontalAdvance(t) else None)
+            if s:
+                act = _row_nav(song, i, pt.x() - row.x() - x, fm)
+                off = fm.horizontalAdvance(t[:t.find(s)]) if i == 1 else 0
+                return QRect(row.x() + x + off, row.center().y() - fm.height() // 2, fm.horizontalAdvance(s), fm.height()), act
+        return None
+
+    def mouseMoveEvent(self, e):
+        super().mouseMoveEvent(e)
+        hit = self._nav_at(e.position().toPoint())
+        if (hit and hit[0]) != self._nav:
+            self._nav = hit and hit[0]
+            self.viewport().setCursor(Qt.PointingHandCursor if hit else Qt.ArrowCursor)
+            self.viewport().update()
+
+    def leaveEvent(self, e):
+        super().leaveEvent(e)
+        self._nav = None
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        _paint_nav(self.viewport(), self._nav)
+
     def _init_view(self, removable: bool) -> None:
         self._tick_init()
         _SONGLISTS.add(self)
@@ -1059,6 +1171,9 @@ class _SongView(_Ticker):
             if name:
                 {'play': self.play, 'add': self.add, 'dl': self.download, 'rm': self.remove}[name].emit(song)
                 return
+            hit = self._nav_at(e.position().toPoint())
+            if hit:
+                return hit[1]()
         super().mouseReleaseEvent(e)
 
     def mouseDoubleClickEvent(self, e):
@@ -1190,8 +1305,27 @@ class SongGrid(_Ticker, _CoverGrid):
             self._btn = btn
             self.viewport().update()
 
+    def _nav_at(self, pt):
+        pos = self._hit(pt) if _NAV else None
+        if pos is None:
+            return None
+        cell, fm = self._cell_rect(pos), QFontMetrics(self._sub_font)
+        t, x0 = self._entry(pos).singers or '', cell.x() + 6
+        s = _seg_at(t, fm, pt.x() - x0) if QRect(x0, cell.y() + self.cover_px + 36, self.cover_px, 18).contains(pt) else None
+        if not s:
+            return None
+        r = QRect(x0 + fm.horizontalAdvance(t[:t.find(s)]), cell.y() + self.cover_px + 36, fm.horizontalAdvance(s), 18)
+        return r, (lambda: _NAV['artist'](s))
+
+    def paintEvent(self, e) -> None:
+        super().paintEvent(e)
+        _paint_nav(self.viewport(), getattr(self, '_nav', None))
+
     def mouseMoveEvent(self, e) -> None:
         super().mouseMoveEvent(e)
+        hit = self._nav_at(e.position().toPoint())
+        self._nav = hit and hit[0]
+        self.viewport().setCursor(Qt.PointingHandCursor if hit else Qt.ArrowCursor)
         self._set_btn(None if self.is_scrolling else self._btn_at(e.position().toPoint()))
 
     def leaveEvent(self, e) -> None:
@@ -1211,6 +1345,10 @@ class SongGrid(_Ticker, _CoverGrid):
     def mouseReleaseEvent(self, e) -> None:
         press, self._btn_press = (self._btn_press, None)
         if press is None:
+            pt = e.position().toPoint()
+            hit = self._nav_at(pt) if e.button() == Qt.LeftButton else None
+            if hit:
+                return hit[1]()
             super().mouseReleaseEvent(e)
             return
         self.viewport().update()
@@ -1596,10 +1734,9 @@ class SaveToPlaylistDialog(MessageBoxBase):
 
 
 class FilterDialog(MessageBoxBase):
-    def __init__(self, sources: list, sel_sources: list, sel_quality: list, parent=None):
+    def __init__(self, sel_quality: list, parent=None):
         super().__init__(parent)
-        self.viewLayout.addWidget(SubtitleLabel(tr('music.search_filters'), self))
-        self.viewLayout.addWidget(StrongBodyLabel(tr('music.quality'), self))
+        self.viewLayout.addWidget(SubtitleLabel(tr('music.filter'), self))
         labels = {'lossless': tr('music.quality_lossless'), 'mp3': 'MP3', 'aac': 'AAC / M4A', 'other': tr('music.quality_other')}
         self._q = {}
         for t in QUALITY_TIERS:
@@ -1607,30 +1744,9 @@ class FilterDialog(MessageBoxBase):
             cb.setChecked(t in sel_quality)
             self._q[t] = cb
             self.viewLayout.addWidget(cb)
-        self.viewLayout.addWidget(StrongBodyLabel(tr('music.sources'), self))
-        sc = SmoothScrollArea(self)
-        sc.setFixedHeight(220)
-        sc.setWidgetResizable(True)
-        sc.setStyleSheet('background:transparent;border:none;')
-        box = QWidget(sc)
-        box.setStyleSheet('background:transparent;')
-        lay = QVBoxLayout(box)
-        lay.setSpacing(4)
-        self._s = {}
-        for s in sorted(sources, key=lambda s: (s in SLOW_OR_GATED_SOURCES, s)):
-            cb = CheckBox(tr('music.source_slow_setup', source=s) if s in SLOW_OR_GATED_SOURCES else s, box)
-            cb.setChecked(s in sel_sources)
-            self._s[s] = cb
-            lay.addWidget(cb)
-        lay.addStretch(1)
-        sc.setWidget(box)
-        self.viewLayout.addWidget(sc)
         self.yesButton.setText(tr('music.apply'))
         self.cancelButton.setText(tr('music.cancel'))
-        self.widget.setMinimumWidth(360)
-
-    def selected_sources(self) -> list:
-        return [s for s, c in self._s.items() if c.isChecked()]
+        self.widget.setMinimumWidth(300)
 
     def selected_quality(self) -> list:
         return [t for t, c in self._q.items() if c.isChecked()]
@@ -1701,6 +1817,7 @@ class _BarCover(Cover):
 class PlayBar(QWidget):
     open_playing = Signal(int)
     add_requested = Signal()
+    artist_requested = Signal(str)
 
     def __init__(self, player: MusicPreviewPlayer, parent=None):
         super().__init__(parent)
@@ -1721,7 +1838,8 @@ class PlayBar(QWidget):
         col = QVBoxLayout()
         col.setSpacing(1)
         self.title = ElidedLabel(16, QFont.DemiBold, parent=left)
-        self.artist = ElidedLabel(14, color=QColor(255, 255, 255, 240), parent=left)
+        self.artist = ArtistLabel(14, color=QColor(255, 255, 255, 240), parent=left)
+        self.artist.clicked.connect(self.artist_requested)
         self.detail = ElidedLabel(13, color=QColor(255, 255, 255, 225), parent=left)
         col.addStretch(1)
         for w in (self.title, self.artist, self.detail):
@@ -1912,200 +2030,181 @@ def _smooth(x: float) -> float:
     return x * x * (3 - 2 * x)
 
 
-class LyricLine(QLabel):
-    clicked = Signal(int)
-    hovered = Signal(object)
+class _Ln:
+    __slots__ = ('ms', 'text', 'words', 'y', 'h', 'cur', 'frm', 'to', 't0', 'dist', 'pm', 'pmk', 'arr', 'sts', 'msn', 'hover')
 
-    def __init__(self, text: str, ms: int, parent=None):
-        super().__init__(text, parent)
-        self.ms, self.dist, self.hover, self.view = (ms, 9, False, None)
-        self._cur = self._from = self._to = (0.66, 0.0, 0.0)
-        self._pm = self._pmk = None
-        self._ani = QVariantAnimation(self, duration=560, valueChanged=self._step)
-        self._ani.setEasingCurve(_glide())
-        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.setCursor(Qt.PointingHandCursor)
+    def __init__(self, ms, text, words):
+        self.ms, self.text, self.words = ms, text, words
+        self.y = self.h = self.t0 = 0.0
+        self.cur = self.frm = self.to = (0.66, 0.0, 0.0)
+        self.dist, self.msn, self.hover = 9, -1, False
+        self.pm = self.pmk = self.arr = None
+        self.sts = {}
 
-    def setFont(self, f) -> None:
-        super().setFont(f)
-        h = QFontMetricsF(f).height()
-        self.setContentsMargins(round(h * 0.2), round(h * 0.07), round(h * 0.2), round(h * 0.07))
 
-    def hasHeightForWidth(self) -> bool:
-        return False
+class LyricView(QWidget):
+    seek = Signal(int)
 
-    def fit(self, w: int) -> None:
-        m = self.contentsMargins()
-        box = QRectF(0, 0, max(1, w - m.left() - m.right()), 1e5)
-        h = QFontMetricsF(self.font()).boundingRect(box, int(Qt.TextWordWrap), self.text()).height()
-        self.setFixedHeight(int(h) + m.top() + m.bottom() + 1)
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.family = ''
+        self.scale = max(0.7, min(2.0, music_settings.lyrics_font_scale or 1.0))
+        self.align = music_settings.lyrics_align if music_settings.lyrics_align in _ALIGN else 'center'
+        self.setMouseTracking(True)
+        self._ls, self._ys, self._times, self._anim = [], [], [], []
+        self._active, self._fitted, self._fi, self._maxh = -1, None, 16, 0.0
+        self._free_until = self._pos = self._target = self._vel = self._tt = 0.0
+        self._ref = self._cal = self._hov = None
+        self._rate, self._last_ms = 1.0, -1
+        self._moving = self._snap_next = self._running = self._vs = False
+        self._wf = None
+        self._clock = QTimer(self, timerType=Qt.PreciseTimer, timeout=self._tick)
+        self.status = QLabel('', self)
+        self.status.setAlignment(Qt.AlignCenter)
+        self.status.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.status.setStyleSheet('color:rgba(255,255,255,150);font-size:14px;background:transparent;')
+        self._set_font()
 
-    def set_state(self, scale: float, alpha: float, act: float, animate: bool=True) -> None:
-        if self._to == (scale, alpha, act) and self._ani.state() != QVariantAnimation.Running:
+    def _set_font(self) -> None:
+        f = _font(max(8, int(50 * self.scale)), QFont.Weight(700), self.family)
+        f.setHintingPreference(QFont.PreferNoHinting)
+        self._font, self._fm = f, QFontMetricsF(f)
+        for l in self._ls:
+            l.pm = l.pmk = l.arr = None
+        self._fitted = None
+
+    def _rd(self, v: float) -> float:
+        d = self.devicePixelRatioF()
+        return round(v * d) / d
+
+    def _mg(self) -> tuple:
+        h = self._fm.height()
+        return round(h * 0.2), round(h * 0.07)
+
+    def _cof(self, i: int) -> float:
+        l = self._ls[i]
+        return self._rd(l.y + l.h / 2 - self.height() * 0.46)
+
+    def _fit(self) -> None:
+        key = (self.width(), self.height(), len(self._ls))
+        if key == self._fitted:
             return
-        self._ani.stop()
-        self._from, self._to = (self._cur, (scale, alpha, act))
-        if animate and self.isVisible() and (not _reduced_motion()):
-            self._ani.setStartValue(0.0)
-            self._ani.setEndValue(1.0)
-            self._ani.start()
-        else:
-            self._cur = self._to
-            self.update()
+        self._fitted = key
+        fm = self._fm
+        mx, my = self._mg()
+        iw = max(1, self.width() - 40 - 2 * mx)
+        y = mh = 0.0
+        ys = []
+        for l in self._ls:
+            if l.words:
+                n = len(self._arrange(l, iw))
+                lh = int(n * fm.lineSpacing()) + 2 * my + 1
+            else:
+                lh = int(fm.boundingRect(QRectF(0, 0, iw, 1e5), int(Qt.TextWordWrap), l.text).height()) + 2 * my + 1
+            l.y, l.h = y, lh
+            ys.append(y)
+            y += lh + 2
+            mh = max(mh, lh)
+        self._ys, self._maxh = ys, mh
+        self._moving = False
+        self._vel = 0.0
+        self._pos = self._target = self._cof(max(self._active, 0)) if self._ls else 0.0
 
-    def _step(self, k) -> None:
-        k = float(k)
-        self._cur = tuple((a + (b - a) * k for a, b in zip(self._from, self._to)))
+    def _arrange(self, l: _Ln, w: int) -> tuple:
+        if l.arr is not None and l.arr[0] == w:
+            return l.arr[1]
+        fm, text = self._fm, l.text
+        gap, groups, prev = fm.horizontalAdvance(' '), [], None
+        for i, (_, _, a, b) in enumerate(l.words):
+            if prev is None or ' ' in text[prev:a]:
+                groups.append([])
+            groups[-1].append((i, fm.horizontalAdvance(text[a:b])))
+            prev = b
+        lines, cur, x = [], [], 0.0
+        for g in groups:
+            width = sum(t for _, t in g)
+            if cur and x + gap + width > w:
+                lines.append((x, cur))
+                cur, x = [], 0.0
+            x += gap if cur else 0.0
+            for i, t in g:
+                cur.append((i, x, t))
+                x += t
+        lines.append((x, cur))
+        l.arr, l.sts = (w, tuple(lines)), {}
+        return l.arr[1]
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.status.setGeometry(0, 0, self.width(), self.height())
+        self._fitted = None
         self.update()
 
     def paintEvent(self, e):
-        edge = 1.0
-        if self.view is not None:
-            vh = max(1, self.view.viewport().height())
-            top = self.mapTo(self.view.viewport(), QPoint(0, 0)).y()
-            sb = self.view.verticalScrollBar()
-            kt = min(1.0, (sb.value() - sb.minimum()) / (vh * 0.2))
-            kb = min(1.0, (sb.maximum() - sb.value()) / (vh * 0.2))
-            edge = (1 - kt * (1 - _smooth((top + self.height()) / (vh * 0.16)))) * (1 - kb * (1 - _smooth((vh - top) / (vh * 0.16))))
-        scale, alpha, act = self._cur
-        if edge <= 0.004 or alpha < 1:
+        if not self._ls:
             return
-        r = QRectF(self.contentsRect())
-        al = int(self.alignment())
-        ox = r.left() if al & int(Qt.AlignLeft) else r.right() if al & int(Qt.AlignRight) else r.center().x()
+        self._fit()
+        H, v = self.height(), self._pos
+        mx, my = self._mg()
+        al, vh, dpr = int(_ALIGN[self.align]), H * 0.16, self.devicePixelRatioF()
         p = QPainter(self)
         p.setRenderHints(QPainter.TextAntialiasing | QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-        p.setOpacity(edge)
-        p.setFont(self.font())
-        if self.view is not None:
-            p.translate(0, self.view._off)
-        scale = scale if scale != 1.0 else 1.0001
-        p.translate(ox, r.center().y())
-        p.scale(scale, scale)
-        p.translate(-ox, -r.center().y())
-        if self._live(act):
-            self._draw(p, r, alpha, act)
-        else:
-            p.setOpacity(edge * alpha / 255)
-            p.drawPixmap(r.topLeft(), self._pixmap(r))
+        p.setFont(self._font)
+        for i in range(max(0, bisect_right(self._ys, v - self._maxh) - 1), len(self._ls)):
+            l = self._ls[i]
+            top = l.y - v
+            if top > H:
+                break
+            scale, alpha, act = l.cur
+            if alpha < 1 or top + l.h < 0:
+                continue
+            edge = _smooth((top + l.h) / vh) * _smooth((H - top) / vh)
+            if edge <= 0.004:
+                continue
+            r = QRectF(0, 0, self.width() - 40 - 2 * mx, l.h - 2 * my)
+            ox = r.left() if al & int(Qt.AlignLeft) else r.right() if al & int(Qt.AlignRight) else r.center().x()
+            cy = r.center().y()
+            s = scale if scale != 1.0 else 1.0001
+            p.save()
+            p.translate(20 + mx, top + my)
+            p.translate(ox, cy)
+            p.scale(s, s)
+            p.translate(-ox, -cy)
+            if l.words and act > 0.0:
+                p.setOpacity(edge)
+                self._words(p, l, r, alpha, act, al)
+            else:
+                p.setOpacity(edge * alpha / 255)
+                key = (round(r.width()), round(r.height()), al, dpr)
+                if key != l.pmk:
+                    pm = QPixmap(max(1, int(r.width() * dpr) + 1), max(1, int(r.height() * dpr) + 1))
+                    pm.setDevicePixelRatio(dpr)
+                    pm.fill(Qt.transparent)
+                    q = QPainter(pm)
+                    q.setRenderHints(QPainter.TextAntialiasing | QPainter.Antialiasing)
+                    q.setFont(self._font)
+                    if l.words:
+                        self._words(q, l, r, 255.0, 0.0, al)
+                    else:
+                        q.setPen(QColor(255, 255, 255))
+                        q.drawText(r, al | int(Qt.TextWordWrap), l.text)
+                    q.end()
+                    l.pm, l.pmk = pm, key
+                p.drawPixmap(QPointF(0, 0), l.pm)
+            p.restore()
         p.end()
 
-    def _live(self, act: float) -> bool:
-        return False
-
-    def _pixmap(self, r: QRectF) -> QPixmap:
-        dpr = self.devicePixelRatioF()
-        key = (round(r.width()), round(r.height()), self.text(), self.font().key(), int(self.alignment()), dpr)
-        if key != self._pmk:
-            pm = QPixmap(max(1, int(r.width() * dpr) + 1), max(1, int(r.height() * dpr) + 1))
-            pm.setDevicePixelRatio(dpr)
-            pm.fill(Qt.transparent)
-            q = QPainter(pm)
-            q.setRenderHints(QPainter.TextAntialiasing | QPainter.Antialiasing)
-            q.setFont(self.font())
-            self._draw(q, QRectF(0, 0, r.width(), r.height()), 255.0, 0.0)
-            q.end()
-            self._pm, self._pmk = pm, key
-        return self._pm
-
-    def drop_cache(self) -> None:
-        self._pm = self._pmk = None
-
-    def _draw(self, p, r: QRectF, alpha: float, act: float) -> None:
-        p.setPen(QColor(255, 255, 255, int(alpha)))
-        p.drawText(r, int(self.alignment()) | Qt.TextWordWrap, self.text())
-
-    def enterEvent(self, e):
-        self.hover = True
-        self.hovered.emit(self)
-
-    def leaveEvent(self, e):
-        self.hover = False
-        self.hovered.emit(self)
-
-    def mouseReleaseEvent(self, e):
-        if e.button() == Qt.LeftButton:
-            self.clicked.emit(self.ms)
-
-
-class WordLine(LyricLine):
-    def __init__(self, text: str, ms: int, words: list, parent=None):
-        super().__init__(text, ms, parent)
-        self.words, self._ms, self._key, self._lines, self._fm = (words, -1, None, (), None)
-
-    def _live(self, act: float) -> bool:
-        return act > 0.0
-
-    def set_ms(self, ms: int) -> None:
-        ms += _LEAD
-        lo, hi = (self.words[0][0], self.words[-1][1] + 340)
-        if not self.dist and (lo <= ms <= hi or lo <= self._ms <= hi) and (ms != self._ms):
-            self._dirty(min(ms, self._ms), max(ms, self._ms))
-        self._ms = ms
-
-    def _dirty(self, a: int, b: int) -> None:
-        if not self._lines or self._fm is None or self._cur[0] != 1.0 or self._ms < 0:
-            self.update()
-            return
-        fm, r, al = (self._fm, self.contentsRect(), int(self.alignment()))
-        step, pad = (fm.lineSpacing(), fm.height() * 0.4)
-        top = r.top() + (r.height() - len(self._lines) * step) / 2
-        box = QRectF()
-        for li, (width, toks) in enumerate(self._lines):
-            x0 = r.left() + (0 if al & int(Qt.AlignLeft) else r.width() - width if al & int(Qt.AlignRight) else (r.width() - width) / 2)
-            for i, tx, tw in toks:
-                s, e = self.words[i][:2]
-                if s <= b and e + 340 >= a:
-                    box = box.united(QRectF(x0 + tx - pad, top + li * step - pad, tw + 2 * pad, step + 2 * pad))
-        if box.isNull():
-            self.update()
-        else:
-            self.update(box.toAlignedRect())
-
-    def _arrange(self, w: int) -> tuple:
-        key = (w, self.font().key())
-        if key != self._key:
-            fm, text = (QFontMetricsF(self.font()), self.text())
-            gap, groups, prev = (fm.horizontalAdvance(' '), [], None)
-            for i, (_, _, a, b) in enumerate(self.words):
-                if prev is None or ' ' in text[prev:a]:
-                    groups.append([])
-                groups[-1].append((i, fm.horizontalAdvance(text[a:b])))
-                prev = b
-            lines, cur, x = ([], [], 0.0)
-            for g in groups:
-                width = sum((t for _, t in g))
-                if cur and x + gap + width > w:
-                    lines.append((x, cur))
-                    cur, x = ([], 0.0)
-                x += gap if cur else 0.0
-                for i, t in g:
-                    cur.append((i, x, t))
-                    x += t
-            lines.append((x, cur))
-            self._lines, self._key, self._fm, self._sts = (tuple(lines), key, fm, {})
-        return self._lines
-
-    def fit(self, w: int) -> None:
-        self.setFixedHeight(self.heightForWidth(w))
-
-    def heightForWidth(self, w: int) -> int:
-        m = self.contentsMargins()
-        n = len(self._arrange(w - m.left() - m.right()))
-        return int(n * self._fm.lineSpacing()) + m.top() + m.bottom() + 1
-
-    def _draw(self, p, r: QRectF, alpha: float, act: float) -> None:
-        text, ms = (self.text(), self._ms)
-        lines, al = (self._arrange(int(r.width())), int(self.alignment()))
-        fm = self._fm
-        sts, asc = (self._sts, fm.ascent())
-        step, rise = (fm.lineSpacing(), fm.height() * 0.07)
-        dim, white = (alpha * (1 - 0.64 * act), QColor(255, 255, 255))
-        y = r.top() + (r.height() - len(lines) * step) / 2 + (step - fm.height()) / 2 + fm.ascent()
+    def _words(self, p, l: _Ln, r: QRectF, alpha: float, act: float, al: int) -> None:
+        text, ms, words = l.text, l.msn, l.words
+        lines, fm = self._arrange(l, int(r.width())), self._fm
+        sts, asc = l.sts, fm.ascent()
+        step, rise = fm.lineSpacing(), fm.height() * 0.07
+        dim, white = alpha * (1 - 0.64 * act), QColor(255, 255, 255)
+        y = r.top() + (r.height() - len(lines) * step) / 2 + (step - fm.height()) / 2 + asc
         for width, toks in lines:
             x0 = r.left() + (0 if al & int(Qt.AlignLeft) else r.width() - width if al & int(Qt.AlignRight) else (r.width() - width) / 2)
             for i, tx, tw in toks:
-                s, e, a, b = self.words[i]
+                s, e, a, b = words[i]
                 span = max(1, e - s)
                 prog = max(0.0, min(1.0, (ms - s) / span)) if act else 0.0
                 bump = act * (_smooth((ms - s) / span) if ms < e else 1 - _smooth((ms - e) / 340))
@@ -2147,216 +2246,186 @@ class WordLine(LyricLine):
                 p.restore()
             y += step
 
-
-class LyricView(QScrollArea):
-    seek = Signal(int)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.family = ''
-        self.scale = max(0.7, min(2.0, music_settings.lyrics_font_scale or 1.0))
-        self.align = music_settings.lyrics_align if music_settings.lyrics_align in _ALIGN else 'center'
-        self.setWidgetResizable(True)
-        self.setFrameShape(QScrollArea.NoFrame)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setStyleSheet('QScrollArea,QScrollArea>QWidget>QWidget{background:transparent;}')
-        self._box = QWidget()
-        self._lay = QVBoxLayout(self._box)
-        self._lay.setSpacing(2)
-        self.setWidget(self._box)
-        self._labels: list = []
-        self._times: list = []
-        self._active = -1
-        self._fitted = None
-        self._free_until = 0.0
-        self._ref = self._cal = None
-        self._rate = 1.0
-        self._last_ms = -1
-        self._target = self._pos = self._vel = self._tt = self._off = 0.0
-        self._moving = self._snap_next = False
-        self._hooked = None
-        self._clock = QTimer(self, interval=16, timeout=self._tick, timerType=Qt.PreciseTimer)
-        self._glider = QTimer(self, timeout=self._chase, timerType=Qt.PreciseTimer)
-        self._recenter = QTimer(self, singleShot=True, interval=0, timeout=self._settle)
-        self.verticalScrollBar().valueChanged.connect(self._refade)
-        self.status = QLabel('', self)
-        self.status.setAlignment(Qt.AlignCenter)
-        self.status.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.status.setStyleSheet('color:rgba(255,255,255,150);font-size:14px;background:transparent;')
-
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        h = self.height()
-        self._lay.setContentsMargins(20, 0, 20, 0)
-        self.status.setGeometry(0, 0, self.width(), h)
-        self._recenter.start()
-        self._refade()
-
-    def _fit(self) -> None:
-        w = self.viewport().width()
-        key = (w, self.scale, self.family, len(self._labels))
-        if key != self._fitted:
-            self._lay.activate()
-            lw = w - 40
-            for l in self._labels:
-                l.fit(lw)
-            self._lay.invalidate()
-            self._lay.activate()
-            self._box.resize(w, self._lay.sizeHint().height())
-            self._lay.setGeometry(self._box.rect())
-            self._fitted = key
-
-    def _settle(self) -> None:
-        self._fitted = None
-        self._fit()
-        if self._active < 0:
-            self._go(0, snap=True)
-        else:
-            self._center(self._active, animate=False, force=True)
-
-    def _refade(self, *_) -> None:
-        top = self.verticalScrollBar().value()
-        bottom = top + self.height()
-        for l in self._labels:
-            y = l.y()
-            if y > bottom:
-                break
-            if y + l.height() >= top:
-                l.update()
+    def _kick(self) -> None:
+        s = self.screen()
+        hz = s.refreshRate() if s is not None else 60.0
+        fi = max(4, round(1000 / (hz if hz > 20 else 60)))
+        if not self._clock.isActive() or fi != self._fi:
+            self._fi = fi
+            self._clock.start(fi)
 
     def eventFilter(self, o, e):
-        if e.type() == QEvent.Type.UpdateRequest and o is self._hooked and self._moving:
-            self._chase()
+        if self._vs and e.type() == QEvent.UpdateRequest:
+            self._tick()
         return False
 
-    def _kick(self) -> None:
-        w = self.window().windowHandle() if self.isVisible() else None
-        if w is None:
-            if not self._glider.isActive():
-                scr = self.screen()
-                hz = scr.refreshRate() if scr is not None else 60.0
-                self._glider.start(max(4, round(1000 / (hz if hz > 20 else 60))))
+    def _tick(self) -> None:
+        if not self.isVisible():
+            self._vs = False
+            self._clock.stop()
             return
-        if self._hooked is not w:
-            if self._hooked is not None:
-                self._hooked.removeEventFilter(self)
-            w.installEventFilter(self)
-            self._hooked = w
-        self._glider.stop()
-        w.requestUpdate()
+        now, w = time.monotonic(), self.window()
+        i, n = self._active, len(self._times)
+        ms = self._last_ms
+        if self._running and self._ref and self.isVisible() and w.isActiveWindow() and not w.isMinimized():
+            ms, t = self._ref
+            ms += int(min(1.0, now - t) * 1000 * self._rate)
+            if ms != self._last_ms:
+                self._last_ms = ms
+                self.set_position(ms)
+                i = self._active
+        if self._anim:
+            keep = []
+            for l in self._anim:
+                k = (now - l.t0) / 0.45
+                if k >= 1.0:
+                    l.cur = l.to
+                else:
+                    e = 1 - (1 - k) ** 4
+                    l.cur = tuple(a + (b - a) * e for a, b in zip(l.frm, l.to))
+                    keep.append(l)
+            self._anim = keep
+        if self._moving:
+            dt = min(0.05, now - self._tt)
+            self._tt = now
+            k0 = 2 / 0.3
+            x = k0 * dt
+            k = 1 / (1 + x + 0.48 * x * x + 0.235 * x ** 3)
+            d = self._pos - self._target
+            t = (self._vel + k0 * d) * dt
+            self._vel = (self._vel - k0 * t) * k
+            self._pos = self._target + (d + t) * k
+            if abs(self._pos - self._target) < 0.05 and abs(self._vel) < 0.5:
+                self._moving = False
+                self._pos = self._target
+        word = self._running and 0 <= i < len(self._ls) and self._ls[i].words is not None
+        if self._moving or self._anim:
+            self.update()
+        elif word:
+            l = self._ls[i]
+            pad = int(self._fm.height() * 0.5)
+            self.update(0, int(l.y - self._pos) - pad, self.width(), int(l.h) + 2 * pad)
+        wh = self.window().windowHandle()
+        if (self._moving or self._anim or word) and wh is not None:
+            self._vs = True
+            wh.requestUpdate()
+            iv = self._fi * 3
+        elif self._moving or self._anim or word:
+            self._vs = False
+            iv = self._fi
+        elif self._running:
+            self._vs = False
+            iv = max(16, min(250, int((self._times[i + 1] - ms) / max(0.25, self._rate)))) if i + 1 < n else 250
+        else:
+            self._vs = False
+            self._clock.stop()
+            return
+        if iv != self._clock.interval():
+            self._clock.setInterval(iv)
 
     def wheelEvent(self, e):
         self._free_until = time.monotonic() + 3
-        base = self._target if self._moving else self.verticalScrollBar().value()
-        self._go(base - e.angleDelta().y())
+        self._go((self._target if self._moving else self._pos) - (e.pixelDelta().y() or e.angleDelta().y()))
         e.accept()
 
     def _go(self, target: float, snap: bool=False) -> None:
-        sb = self.verticalScrollBar()
-        self._target = float(max(sb.minimum(), min(sb.maximum(), target)))
+        if not self._ls:
+            return
+        self._fit()
+        self._target = self._rd(min(self._cof(len(self._ls) - 1), max(self._cof(0), target)))
         if snap or _reduced_motion():
             self._moving = False
-            self._glider.stop()
-            self._pos, self._vel, self._off = (self._target, 0.0, 0.0)
-            sb.setValue(round(self._target))
-        elif not self._moving:
+            self._pos, self._vel = self._target, 0.0
+            self.update()
+        elif not self._moving and self._pos != self._target:
             self._moving = True
-            self._pos, self._vel, self._tt = (float(sb.value()), 0.0, time.monotonic())
-            self._kick()
+            self._tt = time.monotonic()
+            if not self._vs:
+                self._kick()
+            else:
+                self.window().windowHandle().requestUpdate()
 
-    def _chase(self) -> None:
-        if not self._moving:
-            self._glider.stop()
+    def _at(self, y: float):
+        v = y + self._pos
+        i = bisect_right(self._ys, v) - 1
+        return self._ls[i] if i >= 0 and v <= self._ls[i].y + self._ls[i].h else None
+
+    def _hover(self, l) -> None:
+        o, self._hov = self._hov, l
+        if o is l:
             return
-        now = time.monotonic()
-        if now - self._tt < 0.002:
-            return
-        dt, self._tt = (min(0.05, now - self._tt), now)
-        w = 2 / 0.32
-        x = w * dt
-        k = 1 / (1 + x + 0.48 * x * x + 0.235 * x ** 3)
-        d = self._pos - self._target
-        t = (self._vel + w * d) * dt
-        self._vel = (self._vel - w * t) * k
-        self._pos = self._target + (d + t) * k
-        sb = self.verticalScrollBar()
-        v = round(self._pos)
-        self._off = v - self._pos
-        if v != sb.value():
-            sb.setValue(v)
-        else:
-            self._refade()
-        if abs(self._pos - self._target) < 0.05 and abs(self._vel) < 0.5:
-            self._moving = False
-            self._glider.stop()
-            self._pos, self._off = (self._target, 0.0)
-            sb.setValue(round(self._target))
-            self._refade()
-        elif self._hooked is not None and not self._glider.isActive():
-            self._hooked.requestUpdate()
+        for x, f in ((o, False), (l, True)):
+            if x is not None:
+                x.hover = f
+                self._style(x, x.dist)
+        self.setCursor(Qt.PointingHandCursor if l is not None else Qt.ArrowCursor)
+
+    def mouseMoveEvent(self, e):
+        self._hover(self._at(e.position().y()))
+
+    def leaveEvent(self, e):
+        self._hover(None)
+
+    def mouseReleaseEvent(self, e):
+        l = self._at(e.position().y()) if e.button() == Qt.LeftButton else None
+        if l is not None:
+            self._free_until = 0.0
+            self.seek.emit(l.ms)
+            self.set_position(l.ms)
 
     def clear(self, msg: str='') -> None:
-        for l in self._labels:
-            self._lay.removeWidget(l)
-            l.deleteLater()
-        self._labels, self._times, self._active, self._free_until = ([], [], -1, 0.0)
+        self._ls, self._ys, self._times, self._anim = [], [], [], []
+        self._active, self._free_until, self._hov = -1, 0.0, None
         self.status.setText(msg)
         self._ref = self._cal = None
         self._moving = False
         self._snap_next = True
         self._last_ms = -1
-        self._glider.stop()
-        self._target = self._pos = self._vel = self._off = 0.0
-        self.verticalScrollBar().setValue(0)
-
-    def _base_font(self) -> QFont:
-        f = _font(max(8, int(50 * self.scale)), QFont.Weight(700), self.family)
-        f.setHintingPreference(QFont.PreferNoHinting)
-        return f
+        self._target = self._pos = self._vel = 0.0
+        self._fitted = None
+        self.update()
 
     def set_lines(self, lines: list) -> None:
         self.clear('' if lines else tr('music.no_lyrics_found'))
-        font = self._base_font()
+        self._set_font()
         for ms, text, words in lines:
-            l = WordLine(text, ms, words, self._box) if words and text else LyricLine(text or '♪', ms, self._box)
-            l.view = self
-            l.setFont(font)
-            l.setAlignment(_ALIGN[self.align])
-            l.clicked.connect(self._on_click)
-            l.hovered.connect(lambda lab: self._style(lab, lab.dist))
-            self._style(l, 9)
-            self._lay.addWidget(l)
-            self._labels.append(l)
+            l = _Ln(ms, text, words) if words and text else _Ln(ms, text or '♪', None)
+            self._ls.append(l)
             self._times.append(ms)
+            self._style(l, 9, False)
         self._ref = None
-        self._go(0, snap=True)
-        self._recenter.start()
+        self.update()
 
-    def _on_click(self, ms: int) -> None:
-        self._free_until = 0.0
-        self.seek.emit(ms)
-        self.set_position(ms)
-
-    def _style(self, l: LyricLine, dist: int) -> None:
+    def _style(self, l: _Ln, dist: int, animate: bool=True) -> None:
         l.dist = dist
         scale, alpha = _FOCUS[min(dist, 4)]
-        l.set_state(scale, max(alpha, 200) if l.hover else alpha, float(dist == 0), animate=dist < 6)
+        to = (scale, max(alpha, 200) if l.hover else alpha, float(dist == 0))
+        if l.to == to:
+            return
+        l.to = to
+        if animate and dist < 6 and self.isVisible() and not _reduced_motion():
+            l.frm, l.t0 = l.cur, time.monotonic()
+            if l not in self._anim:
+                self._anim.append(l)
+            if self._vs:
+                self.window().windowHandle().requestUpdate()
+            else:
+                self._kick()
+        else:
+            l.cur = to
+            if l in self._anim:
+                self._anim.remove(l)
+            self.update()
 
     def restyle(self) -> None:
-        font = self._base_font()
-        for i, l in enumerate(self._labels):
-            l.setFont(font)
-            d = abs(i - self._active) if self._active >= 0 else 9
-            scale, alpha = _FOCUS[min(d, 4)]
-            l.dist = d
-            l.set_state(scale, max(alpha, 200) if l.hover else alpha, float(d == 0), animate=False)
-        self._settle()
+        self._set_font()
+        for i, l in enumerate(self._ls):
+            self._style(l, abs(i - self._active) if self._active >= 0 else 9, False)
+        self.update()
 
     def set_align(self, align: str) -> None:
         self.align = align
-        for l in self._labels:
-            l.setAlignment(_ALIGN[align])
+        self.update()
 
     def sync(self, ms: int, rate: float) -> None:
         now, cal = (time.monotonic(), self._cal)
@@ -2365,7 +2434,8 @@ class LyricView(QScrollArea):
         elif now - cal[1] >= 0.5:
             self._cal = (ms, now)
         self._ref = (ms, now)
-        self.set_position(ms)
+        if self.window().isActiveWindow():
+            self.set_position(ms)
 
     def reset_rate(self, rate: float) -> None:
         self._cal, self._rate = (None, rate)
@@ -2376,67 +2446,67 @@ class LyricView(QScrollArea):
         self._cal = None
         self._running = on
         if on and self.isVisible():
-            self._clock.start()
-        else:
-            self._clock.stop()
+            self._kick()
 
     def showEvent(self, e):
         super().showEvent(e)
-        if getattr(self, '_running', False):
-            self._clock.start()
+        wh = self.window().windowHandle()
+        if wh is not None and wh is not self._wf:
+            if self._wf is not None:
+                self._wf.removeEventFilter(self)
+            wh.installEventFilter(self)
+            self._wf = wh
+        if self._running or self._moving or self._anim:
+            self._kick()
+        QTimer.singleShot(0, self._resync)
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() in (QEvent.ActivationChange, QEvent.WindowStateChange):
+            self._resync()
+
+    def _resync(self) -> None:
+        w = self.window()
+        if not self.isVisible() or w.isMinimized() or not w.isActiveWindow():
+            return
+        self._free_until = 0.0
+        if self._ref:
+            ms, t = self._ref
+            self._last_ms = ms = ms + int(min(1.0, time.monotonic() - t) * 1000 * self._rate) if self._running else ms
+            self.set_position(ms)
+        if self._active >= 0:
+            self._center(self._active, animate=False, force=True)
 
     def hideEvent(self, e):
         super().hideEvent(e)
+        self._vs = False
         self._clock.stop()
-
-    def _tick(self) -> None:
-        if self._ref and self.isVisible() and not self.window().isMinimized():
-            ms, t = self._ref
-            ms += int(min(1.0, time.monotonic() - t) * 1000 * self._rate)
-            if ms != self._last_ms:
-                self._last_ms = ms
-                self.set_position(ms)
-            i, n = (self._active, len(self._times))
-            if i >= 0 and isinstance(self._labels[i], WordLine):
-                iv = 16
-            elif i + 1 < n:
-                iv = max(16, min(250, int((self._times[i + 1] - ms) / max(0.25, self._rate))))
-            else:
-                iv = 250
-            if iv != self._clock.interval():
-                self._clock.setInterval(iv)
 
     def set_position(self, ms: int) -> None:
         if not self._times:
             return
         i = bisect_right(self._times, ms) - 1
-        if i >= 0 and isinstance(self._labels[i], WordLine):
-            self._labels[i].set_ms(ms)
+        if i >= 0 and self._ls[i].words:
+            self._ls[i].msn = ms + _LEAD
         if i == self._active:
-            if i < 0 and self.verticalScrollBar().value() and (not self._glider.isActive()):
-                self._center(i)
+            if i < 0 and not self._moving:
+                self._fit()
+                if abs(self._pos - self._cof(0)) > 0.5:
+                    self._center(i)
             return
-        prev, self._active = (self._active, i)
-        touched = {j for k in (prev, i) if k >= 0 for j in range(k - 4, k + 5) if 0 <= j < len(self._labels)}
-        for j in touched:
-            self._style(self._labels[j], abs(j - i) if i >= 0 else 9)
-        snap, self._snap_next = (self._snap_next, False)
-        for k, l in enumerate(self._labels):
-            if l._pm is not None and abs(k - i) > 10:
-                l.drop_cache()
+        prev, self._active = self._active, i
+        for j in {j for k in (prev, i) if k >= 0 for j in range(k - 4, k + 5) if 0 <= j < len(self._ls)}:
+            self._style(self._ls[j], abs(j - i) if i >= 0 else 9)
+        snap, self._snap_next = self._snap_next, False
+        for k, l in enumerate(self._ls):
+            if l.pm is not None and abs(k - i) > 10:
+                l.pm = l.pmk = None
         self._center(i, animate=not snap)
 
     def _center(self, i: int, animate: bool=True, force: bool=False) -> None:
-        if not force and time.monotonic() < self._free_until:
-            return
-        if i < 0:
-            self._go(0, snap=not animate)
-            return
-        if i >= len(self._labels):
-            return
-        self._fit()
-        l = self._labels[i]
-        self._go(l.y() + l.height() // 2 - int(self.height() * 0.46), snap=not animate)
+        if (force or time.monotonic() >= self._free_until) and self._ls:
+            self._fit()
+            self._go(self._cof(max(i, 0)), snap=not animate)
 
 
 class _Surface(QWidget):
@@ -3047,20 +3117,6 @@ class SizePopup(_Surface):
         self._pct.setText(f'{v}%')
         self.changed.emit(v)
 
-_MESH_WIDTH = 48
-
-_MESH_GX, _MESH_GY = (11, 6)
-
-_MESH_SLOTS = 5
-
-_MESH_FALLBACK = ('#8a2a4a', '#2a4a9a', '#9a4a1a', '#4a2a8a', '#1a6a6a')
-
-_MESH_CENTERS = ((0.8, 0.3, 0.3, 0.32, 0.31, 0.23, 1.1, 5.0), (0.18, 0.22, 0.28, 0.3, 0.27, 0.37, 0.0, 1.3), (0.55, 0.88, 0.34, 0.26, 0.35, 0.29, 2.1, 0.4), (0.22, 0.8, 0.26, 0.28, 0.29, 0.41, 4.0, 2.2), (0.92, 0.88, 0.24, 0.3, 0.39, 0.33, 5.2, 3.1))
-
-_MESH_U = tuple((i / (_MESH_GX - 1) for i in range(_MESH_GX)))
-
-_MESH_V = tuple((i / (_MESH_GY - 1) for i in range(_MESH_GY)))
-
 _GRAIN = None
 
 
@@ -3080,269 +3136,15 @@ def _grain_brush():
     return _GRAIN
 
 
-def _mesh_palette(colors: list) -> list:
-    src = [(c, s) for c, s in colors if c.isValid()][:_MESH_SLOTS]
-    src = src or [(QColor(c), 1 / _MESH_SLOTS) for c in _MESH_FALLBACK]
-    spare = _MESH_SLOTS - len(src)
-    out = []
-    for i, (color, share) in enumerate(src):
-        n = 1 + (spare if i == 0 else 0)
-        c = _cap_luma(color, 118)
-        out += [[float(c.red()), float(c.green()), float(c.blue()), share * share / n]] * n
-    return [list(slot) for slot in out]
-
-
-def _bspline(count: int, size: int) -> list:
-    rows = []
-    for k in range(size):
-        pos = k / max(size - 1, 1) * (count - 1)
-        i = min(int(pos), count - 2)
-        t = pos - i
-        w = ((1 - t) ** 3 / 6, (3 * t ** 3 - 6 * t ** 2 + 4) / 6, (-3 * t ** 3 + 3 * t ** 2 + 3 * t + 1) / 6, t ** 3 / 6)
-        idx = tuple((min(max(i + d, 0), count - 1) for d in (-1, 0, 1, 2)))
-        rows.append(idx + w)
-    return rows
-
-
-def _dense(spec: list, count: int):
-    m = _np.zeros((len(spec), count))
-    for k, row in enumerate(spec):
-        for d in range(4):
-            m[k, row[d]] += row[4 + d]
-    return m
-
-
-def _vignette(width: int, height: int) -> list:
-    rows = []
-    for y in range(height):
-        ny = (y / max(height - 1, 1) - 0.5) * 2
-        row = []
-        for x in range(width):
-            nx = (x / max(width - 1, 1) - 0.5) * 2
-            r = math.hypot(nx, ny) / 1.35
-            k = min(max((r - 0.5) / 0.5, 0.0), 1.0)
-            row.append(1.0 - 0.3 * k * k * (3 - 2 * k))
-        rows.append(row)
-    return rows
-
-
-class _Mesh(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setAttribute(Qt.WA_OpaquePaintEvent, True)
-        self._cur = _mesh_palette([])
-        self._tgt = [list(c) for c in self._cur]
-        self._from = [list(c) for c in self._cur]
-        self._mix, self._mix_dur = (1.0, 0.9)
-        self._time, self._last, self._still = (0.0, 0.0, False)
-        self._speed = self._goal = 0.0
-        self._level, self._level_at, self._avg, self._peak, self._energy = (0.0, 0.0, 0.0, 0.05, 0.0)
-        self._buf = b''
-        self._img = QImage()
-        self._xs = _bspline(_MESH_GX, _MESH_WIDTH)
-        self._ys, self._vig, self._out_h = ([], [], 0)
-        self._np = None
-        if _np is not None:
-            self._np = {'mx': _dense(self._xs, _MESH_GX), 'u': _np.array(_MESH_U), 'v': _np.array(_MESH_V),
-                        'c': _np.array(_MESH_CENTERS)}
-        self._filtered = False
-        self._fit(16, 9)
-        self._timer = QTimer(self, interval=100, timeout=self._tick)
-        self._timer.setTimerType(Qt.CoarseTimer)
-        self._render()
-
-    def _fit(self, w: int, h: int) -> None:
-        out_h = max(4, round(_MESH_WIDTH * h / max(w, 1)))
-        if out_h != self._out_h:
-            self._out_h = out_h
-            self._ys = _bspline(_MESH_GY, out_h)
-            self._vig = _vignette(_MESH_WIDTH, out_h)
-            if self._np is not None:
-                self._np['my'] = _dense(self._ys, _MESH_GY)
-                self._np['vig'] = _np.array(self._vig)
-
-    def set_colors(self, colors: list, ms: int=900) -> None:
-        self._tgt = _mesh_palette(colors)
-        if self._still or ms <= 0 or (not self.isVisible()):
-            self._cur = [list(c) for c in self._tgt]
-            self._mix = 1.0
-            self._render()
-            self.update()
-        else:
-            self._from = [list(c) for c in self._cur]
-            self._mix, self._mix_dur = (0.0, max(0.2, ms / 1000))
-            self._sync()
-
-    def set_playing(self, on: bool) -> None:
-        self._goal = 1.0 if on else 0.0
-        self._sync()
-
-    def set_level(self, value: float) -> None:
-        if self._still:
-            return
-        self._level = value
-        self._level_at = time.monotonic()
-
-    def _idle(self) -> bool:
-        return self._speed == self._goal == 0.0 and self._energy < 0.004 and (self._mix >= 1.0)
-
-    def _sync(self) -> None:
-        live = self.isVisible() and (not self.window().isMinimized()) and (not self._still) and (not self._idle())
-        if live and (not self._timer.isActive()):
-            self._last = time.monotonic()
-            self._timer.start()
-        elif not live:
-            self._timer.stop()
-
-    def _tick(self) -> None:
-        now = time.monotonic()
-        dt, self._last = (min(now - self._last, 0.1), now)
-        self._speed += (self._goal - self._speed) * (1.0 - math.exp(-dt / 0.5))
-        if self._goal == 0.0 and self._speed < 0.003:
-            self._speed = 0.0
-        lvl = self._level if now - self._level_at < 0.25 and self._goal else 0.0
-        self._avg += (lvl - self._avg) * (1.0 - math.exp(-dt / 1.6))
-        self._peak = max(lvl, self._peak * math.exp(-dt / 8.0), 0.04)
-        punch = max(0.0, (lvl - self._avg) / max(self._avg, 0.02))
-        target = min(1.0, 0.3 * lvl / self._peak + 0.9 * punch) if lvl else 0.0
-        tau = 0.05 if target > self._energy else 0.35
-        self._energy += (target - self._energy) * (1.0 - math.exp(-dt / tau))
-        if target == 0.0 and self._energy < 0.004:
-            self._energy = 0.0
-        self._time += dt * self._speed * (1.0 + 1.4 * self._energy)
-        if self._mix < 1.0:
-            self._mix = min(1.0, self._mix + dt / self._mix_dur)
-            k = self._mix * self._mix * (3 - 2 * self._mix)
-            for cur, a, b in zip(self._cur, self._from, self._tgt):
-                for j in range(4):
-                    cur[j] = a[j] + (b[j] - a[j]) * k
-        self._render()
-        self.update()
-        if self._idle():
-            self._timer.stop()
-
-    def _nodes(self) -> list:
-        t, e = (self._time, self._energy)
-        amp = 1.0 + 0.45 * e
-        pts = []
-        for cx, cy, ax, ay, fx, fy, px, py in _MESH_CENTERS:
-            spread = 1.0 + 0.12 * e
-            pts.append((cx + spread * ax * math.sin(fx * t + px) + 0.08 * math.sin(2.3 * fx * t + py), cy + spread * ay * math.sin(fy * t + py) + 0.08 * math.sin(1.9 * fy * t + px)))
-        rows_a = [amp * (0.1 * math.sin(2.3 * v + 0.31 * t + 0.7) + 0.05 * math.sin(4.1 * v - 0.23 * t)) for v in _MESH_V]
-        cols_b = [amp * (0.12 * math.sin(1.9 * u - 0.27 * t + 2.1) + 0.05 * math.sin(3.7 * u + 0.19 * t)) for u in _MESH_U]
-        fold_amp = 0.06 + 0.05 * e
-        lift = 1.0 + 0.06 * e
-        grid = []
-        for gy, v in enumerate(_MESH_V):
-            wa = rows_a[gy]
-            row = []
-            for gx, u in enumerate(_MESH_U):
-                wu = u + wa
-                wv = v + cols_b[gx]
-                tot = r = g = b = 0.0
-                for (x, y), (cr, cg, cb, share) in zip(pts, self._cur):
-                    d = (wu - x) ** 2 + ((wv - y) * 0.75) ** 2 + 0.03
-                    w = share / (d * d * d)
-                    tot += w
-                    r += cr * w
-                    g += cg * w
-                    b += cb * w
-                f = lift * (1.0 + fold_amp * math.sin(3.1 * wu + 1.7 * wv + 0.4 * t))
-                k = f / tot
-                row.append((r * k, g * k, b * k))
-            grid.append(row)
-        return grid
-
-    def _render_np(self) -> None:
-        d, t, e = (self._np, self._time, self._energy)
-        c, u, v = (d['c'], d['u'], d['v'])
-        amp, spread = (1.0 + 0.45 * e, 1.0 + 0.12 * e)
-        px = c[:, 0] + spread * c[:, 2] * _np.sin(c[:, 4] * t + c[:, 6]) + 0.08 * _np.sin(2.3 * c[:, 4] * t + c[:, 7])
-        py = c[:, 1] + spread * c[:, 3] * _np.sin(c[:, 5] * t + c[:, 7]) + 0.08 * _np.sin(1.9 * c[:, 5] * t + c[:, 6])
-        ra = amp * (0.1 * _np.sin(2.3 * v + 0.31 * t + 0.7) + 0.05 * _np.sin(4.1 * v - 0.23 * t))
-        cb = amp * (0.12 * _np.sin(1.9 * u - 0.27 * t + 2.1) + 0.05 * _np.sin(3.7 * u + 0.19 * t))
-        wu = u[None, :] + ra[:, None]
-        wv = v[:, None] + cb[None, :]
-        cur = _np.array(self._cur)
-        dist = (wu[..., None] - px) ** 2 + ((wv[..., None] - py) * 0.75) ** 2 + 0.03
-        w = cur[:, 3] / dist ** 3
-        tot = w.sum(-1)
-        rgb = w @ cur[:, :3]
-        fold = 0.06 + 0.05 * e
-        f = (1.0 + 0.06 * e) * (1.0 + fold * _np.sin(3.1 * wu + 1.7 * wv + 0.4 * t))
-        grid = rgb * (f / tot)[..., None]
-        out = _np.tensordot(_np.tensordot(d['my'], grid, axes=(1, 0)), d['mx'], axes=(1, 1))
-        out = (out.transpose(0, 2, 1) * d['vig'][..., None]).clip(0, 255).astype(_np.uint8)
-        self._buf = out.tobytes()
-        self._img = QImage(self._buf, _MESH_WIDTH, self._out_h, _MESH_WIDTH * 3, QImage.Format_RGB888)
-
-    def _render(self) -> None:
-        if self._np is not None and 'my' in self._np:
-            return self._render_np()
-        grid = self._nodes()
-        xs, ys, vig, ow, oh = (self._xs, self._ys, self._vig, _MESH_WIDTH, self._out_h)
-        planes = []
-        for ch in range(3):
-            rows = []
-            for row in grid:
-                vals = [n[ch] for n in row]
-                rows.append([w0 * vals[i0] + w1 * vals[i1] + w2 * vals[i2] + w3 * vals[i3] for i0, i1, i2, i3, w0, w1, w2, w3 in xs])
-            planes.append(rows)
-        data = bytearray(ow * oh * 3)
-        stride = ow * 3
-        for y, (j0, j1, j2, j3, v0, v1, v2, v3) in enumerate(ys):
-            line = bytearray(stride)
-            vf = vig[y]
-            for ch in range(3):
-                p = planes[ch]
-                line[ch::3] = bytes([min(255, int((v0 * a + v1 * b + v2 * c + v3 * d) * f)) for a, b, c, d, f in zip(p[j0], p[j1], p[j2], p[j3], vf)])
-            data[y * stride:(y + 1) * stride] = line
-        self._buf = bytes(data)
-        self._img = QImage(self._buf, ow, oh, stride, QImage.Format_RGB888)
-
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        if self.width() > 0 and self.height() > 0:
-            before = self._out_h
-            self._fit(self.width(), self.height())
-            if self._out_h != before:
-                self._render()
-
-    def showEvent(self, e):
-        super().showEvent(e)
-        self._still = _reduced_motion()
-        if not self._filtered:
-            self._filtered = True
-            self.window().installEventFilter(self)
-        if self._still:
-            self._cur = [list(c) for c in self._tgt]
-            self._mix = 1.0
-            self._render()
-        self._sync()
-
-    def hideEvent(self, e):
-        self._timer.stop()
-        super().hideEvent(e)
-
-    def eventFilter(self, o, e):
-        if e.type() == QEvent.WindowStateChange:
-            self._sync()
-        return False
-
-    def paintEvent(self, _):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.SmoothPixmapTransform)
-        p.drawImage(self.rect(), self._img)
-        p.fillRect(self.rect(), _grain_brush())
-
-
 class PlayingView(QWidget):
     active = Signal(bool)
     online_toggled = Signal(bool)
+    full_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._bg = _Mesh(self)
+        self._full = self._colors = self._cover = None
+        self._bg = AMLBackdrop(self, _reduced_motion)
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 0, 24, 0)
         self._tools = QWidget(self)
@@ -3354,6 +3156,9 @@ class PlayingView(QWidget):
         self.b_align = _ToolButton(_ALIGN_ICON.get(music_settings.lyrics_align, 'm_align_center'), 36, 20)
         self.b_size = _ToolButton('m_fontsize', 36, 20)
         self.b_font = _ToolButton('m_font', 36, 20)
+        self.b_full = _ToolButton('m_fullscreen', 36, 20)
+        self.b_full.setToolTip('Full screen')
+        self.b_full.clicked.connect(lambda: (self.show_tab(0), self.full_requested.emit()))
         self.b_online = _ToolButton('m_cloud', 36, 20)
         self.b_online.setCheckable(True)
         self.b_online.setChecked(bool(music_settings.prefer_online_lyrics))
@@ -3361,7 +3166,7 @@ class PlayingView(QWidget):
             b.setToolTip(tr(tip))
         self.b_online.setToolTip(tr('music.prefer_online_lyrics'))
         self.b_online.setVisible(False)
-        for b in (self.b_online, self.b_align, self.b_size, self.b_font):
+        for b in (self.b_online, self.b_align, self.b_size, self.b_font, self.b_full):
             top.addWidget(b)
         self.stack = QStackedWidget()
         self.lyrics = LyricView()
@@ -3371,8 +3176,16 @@ class PlayingView(QWidget):
         qwrap = QWidget()
         ql = QHBoxLayout(qwrap)
         ql.setContentsMargins(0, 0, 0, 0)
+        col = QWidget()
+        cl = QVBoxLayout(col)
+        cl.setContentsMargins(0, 56, 0, 12)
+        cl.setSpacing(10)
+        hd = QLabel('Queue')
+        hd.setStyleSheet('color:rgba(255,255,255,235);font-size:22px;font-weight:700;background:transparent;padding-left:8px;')
+        cl.addWidget(hd)
+        cl.addWidget(self.queue, 1)
         ql.addStretch(1)
-        ql.addWidget(self.queue, 5)
+        ql.addWidget(col, 5)
         ql.addStretch(1)
         self.stack.addWidget(self.lyrics)
         self.stack.addWidget(qwrap)
@@ -3392,6 +3205,9 @@ class PlayingView(QWidget):
 
     def show_tab(self, i: int) -> None:
         self.stack.setCurrentIndex(i)
+        it = self.queue.currentItem() if i else None
+        if it is not None:
+            self.queue.scrollToItem(it, QAbstractItemView.PositionAtCenter)
 
     def _toggle(self, pop: QWidget, anchor: QWidget) -> None:
         other = self._font_pop if pop is self._size_pop else self._size_pop
@@ -3402,8 +3218,8 @@ class PlayingView(QWidget):
             return
         if pop is self._font_pop:
             pop.prepare(self.lyrics.family)
-        pt = anchor.mapTo(self, anchor.rect().bottomRight())
-        pop.move(max(8, min(pt.x() - pop.width(), self.width() - pop.width() - 8)), pt.y() + 6)
+        pt = anchor.mapTo(self, anchor.rect().bottomLeft())
+        pop.move(max(8, min(pt.x() + anchor.width() // 2 - pop.width() // 2, self.width() - pop.width() - 8)), pt.y() + 6)
         pop.raise_()
         pop.show()
         if not _reduced_motion():
@@ -3464,14 +3280,25 @@ class PlayingView(QWidget):
             self.active.emit(False)
         super().hideEvent(e)
 
+    def _active_bg(self):
+        f = self._full
+        return f._bg if f is not None and f.isVisible() else self._bg
+
     def set_colors(self, colors: list, ms: int=900) -> None:
-        self._bg.set_colors(colors, max(ms, 900) if ms else 0)
+        self._colors = colors
+        self._active_bg().set_colors(colors, max(ms, 900) if ms else 0)
+
+    def set_cover(self, pm, seed: str='') -> None:
+        self._cover = (pm, seed)
+        self._active_bg().set_cover(pm, seed)
 
     def set_level(self, value: float) -> None:
-        self._bg.set_level(value)
+        self._active_bg().set_level(value)
 
     def set_playing(self, on: bool) -> None:
         self._bg.set_playing(on)
+        if self._full is not None:
+            self._full._bg.set_playing(on)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -3486,6 +3313,182 @@ class PlayingView(QWidget):
     def _place_tools(self) -> None:
         self._tools.move(self.width() - self._tools.width() - 24, 14)
         self._tools.raise_()
+
+
+class FullLyrics(QWidget):
+    artist_requested = Signal(str)
+
+    def __init__(self, view, player, bar):
+        super().__init__(None, Qt.Window)
+        self._view, self._p, self._bar = (view, player, bar)
+        self._bg = view._bg
+        root = QHBoxLayout(self)
+        root.setContentsMargins(64, 0, 64, 0)
+        root.setSpacing(56)
+        self._col = QWidget(self)
+        left = QVBoxLayout(self._col)
+        left.setContentsMargins(0, 48, 0, 48)
+        left.setSpacing(8)
+        self.cover = Cover(400, 12, self._col)
+        self.cover.set_previewable(True)
+        self.cover.clicked.connect(lambda url: _preview_cover(self.cover, url, self.title._text))
+        self.title = ElidedLabel(22, QFont.DemiBold, parent=self._col)
+        self.artist = ArtistLabel(16, color=QColor(255, 255, 255, 210), parent=self._col)
+        self.artist.clicked.connect(self.artist_requested)
+        self.seek = HollowSlider(self._col)
+        self.seek.seeked.connect(player.seek)
+        self.t_cur, self.t_tot = (QLabel('0:00', self._col), QLabel('0:00', self._col))
+        for t in (self.t_cur, self.t_tot):
+            t.setStyleSheet('color:rgba(255,255,255,220);background:transparent;font-size:13px;')
+        prog = QHBoxLayout()
+        prog.setSpacing(10)
+        for w, s in ((self.t_cur, 0), (self.seek, 1), (self.t_tot, 0)):
+            prog.addWidget(w, s)
+        self.b_prev, self.b_play, self.b_next = (IconButton('m_prev', 44, 26), IconButton('m_play', 60, 34), IconButton('m_next', 44, 26))
+        self.b_align = _ToolButton(_ALIGN_ICON.get(view.lyrics.align, 'm_align_center'), 36, 20)
+        self.b_size, self.b_font = (_ToolButton('m_fontsize', 36, 20), _ToolButton('m_font', 36, 20))
+        self.b_exit = _ToolButton('m_fullscreen_exit', 36, 20)
+        row, tools = QHBoxLayout(), QHBoxLayout()
+        row.setSpacing(18)
+        tools.setSpacing(6)
+        for lay, bs in ((row, (self.b_prev, self.b_play, self.b_next)), (tools, (self.b_align, self.b_size, self.b_font, self.b_exit))):
+            lay.addStretch(1)
+            for b in bs:
+                lay.addWidget(b)
+            lay.addStretch(1)
+        self.b_prev.clicked.connect(player.previous)
+        self.b_next.clicked.connect(player.next)
+        self.b_play.clicked.connect(player.toggle_play_pause)
+        left.addStretch(1)
+        left.addWidget(self.cover, 0, Qt.AlignHCenter)
+        left.addSpacing(14)
+        left.addWidget(self.title)
+        left.addWidget(self.artist)
+        left.addSpacing(8)
+        left.addLayout(prog)
+        left.addLayout(row)
+        left.addSpacing(4)
+        left.addLayout(tools)
+        left.addStretch(1)
+        self._right = QVBoxLayout()
+        root.addWidget(self._col)
+        root.addLayout(self._right, 1)
+        self._size_pop = SizePopup(int(view.lyrics.scale * 100), self)
+        self._size_pop.changed.connect(view._on_scale)
+        self._font_pop = FontPopup(self)
+        self._font_pop.chosen.connect(view._on_font)
+        self._font_pop.reset.connect(lambda: view._on_font('', ''))
+        self._size_pop.hide()
+        self._font_pop.hide()
+        self.b_align.clicked.connect(self._align)
+        self.b_size.clicked.connect(lambda: self._toggle(self._size_pop, self.b_size))
+        self.b_font.clicked.connect(lambda: self._toggle(self._font_pop, self.b_font))
+        self.b_exit.clicked.connect(self.close)
+        player.state_changed.connect(lambda s: self.isVisible() and self.b_play.setIconName('m_pause' if s == 'playing' else 'm_play'))
+        player.song_changed.connect(self._song)
+        player.position_changed.connect(self._pos)
+        player.duration_changed.connect(self._dur)
+
+    def _align(self) -> None:
+        self._view._cycle_align()
+        self.b_align.setIconName(_ALIGN_ICON[self._view.lyrics.align])
+
+    def _toggle(self, pop: QWidget, anchor: QWidget) -> None:
+        (self._font_pop if pop is self._size_pop else self._size_pop).hide()
+        if pop.isVisible():
+            return pop.hide()
+        if pop is self._font_pop:
+            pop.prepare(self._view.lyrics.family)
+        pt = anchor.mapTo(self, anchor.rect().topLeft())
+        pop.move(max(8, min(pt.x() + anchor.width() // 2 - pop.width() // 2, self.width() - pop.width() - 8)), max(8, pt.y() - pop.height() - 8))
+        pop.raise_()
+        pop.show()
+        if not _reduced_motion():
+            fade_in(pop, 120)
+
+    def _song(self, song) -> None:
+        if not self.isVisible():
+            return
+        self.cover.set_song(song)
+        self.title.setText(song.song_name if song else '')
+        self.artist.setText(song.singers if song else '')
+
+    def _pos(self, ms: int) -> None:
+        if self.isVisible() and not self.seek.isSliderDown():
+            self.seek.setValue(ms)
+            self.t_cur.setText(_format_ms(ms))
+
+    def _dur(self, ms: int) -> None:
+        if self.isVisible():
+            self.seek.setRange(0, max(0, ms))
+            self.t_tot.setText(_format_ms(ms))
+
+    def open(self) -> None:
+        v, size = self._view, self.screen().size()
+        n = int(min(480, size.height() * 0.5, size.width() * 0.32))
+        self.cover.setFixedSize(n, n)
+        self._col.setFixedWidth(n)
+        self._right.addWidget(v.lyrics, 1)
+        v.lyrics.show()
+        self._bg.setParent(self)
+        self._bg.lower()
+        self._bg.setGeometry(self.rect())
+        self._bg.show()
+        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        g = self.screen().geometry()
+        self.setGeometry(g.x(), g.y(), g.width(), g.height() + 1)
+        self.show()
+        self.activateWindow()
+        self.setFocus()
+        self._rebind(v)
+        self._sync_bg()
+        QTimer.singleShot(0, self._sync_bg)
+        QTimer.singleShot(120, self._sync_bg)
+        self._song(self._p.current_song)
+        self._dur(self._bar.seek.maximum())
+        self._pos(self._bar.seek.value())
+        self.b_play.setIconName('m_pause' if self._p.is_playing else 'm_play')
+
+    def _sync_bg(self) -> None:
+        if self.isVisible():
+            self._bg.setGeometry(self.rect())
+            self._bg.lower()
+            self._bg.update()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._sync_bg()
+
+    def mousePressEvent(self, e):
+        self._size_pop.hide()
+        self._font_pop.hide()
+        super().mousePressEvent(e)
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            return self.close()
+        super().keyPressEvent(e)
+
+    def closeEvent(self, e):
+        self._size_pop.hide()
+        self._font_pop.hide()
+        v = self._view
+        v.stack.insertWidget(0, v.lyrics)
+        v.stack.setCurrentIndex(0)
+        v._bg.setParent(v)
+        v._bg.lower()
+        v._bg.setGeometry(v.rect())
+        v._bg.show()
+        self._rebind(v)
+        super().closeEvent(e)
+
+    def _rebind(self, v) -> None:
+        bg = v._bg
+        if v._colors:
+            bg.set_colors(v._colors, 0)
+        if v._cover:
+            bg.set_cover(*v._cover)
+        bg.set_playing(self._p.is_playing)
 
 
 class SlideStack(QWidget):
@@ -3694,7 +3697,7 @@ class _CardActions(QWidget):
 
 
 class _Card(ClickWidget):
-    def __init__(self, title: str, sub: str, url, round_cover: bool, on_click, menu=None, actions=None, explicit: bool=False):
+    def __init__(self, title: str, sub: str, url, round_cover: bool, on_click, menu=None, actions=None, explicit: bool=False, on_sub=None):
         super().__init__()
         self._url, self._art, self._title, self._menu = (url, url, title, menu)
         self.setFixedWidth(_DCARD)
@@ -3703,7 +3706,9 @@ class _Card(ClickWidget):
         lay.setSpacing(3)
         self.cover = Cover(_DCARD, _DCARD // 2 if round_cover else 8, self)
         name = ElidedLabel(14, QFont.DemiBold, _fg, self)
-        info = ElidedLabel(12, color=lambda: _dim(0.6), parent=self)
+        info = (ArtistLabel if on_sub else ElidedLabel)(12, color=lambda: _dim(0.6), parent=self)
+        if on_sub:
+            info.clicked.connect(on_sub)
         register_theme_refresh(self, lambda: (name.update(), info.update()))
         name.setText(title)
         name.setExplicit(explicit)
@@ -3791,9 +3796,281 @@ class _Grid(QWidget):
         self.setFixedHeight(((len(self._cards) - 1) // cols + 1) * (ch + _DGAP))
 
 
+class _Clamp(QLabel):
+    fitted = Signal()
+
+    def __init__(self, lines: int, parent=None):
+        super().__init__(parent)
+        self._n, self._full, self._sig, self._anim = lines, '', None, None
+        self._clip = self._all = ''
+        self._k = 0
+        self.truncated = self.expanded = False
+        f = self.font()
+        f.setPixelSize(14)
+        self.setFont(f)
+        self.setTextFormat(Qt.PlainText)
+        self.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.setFixedHeight(self._h(lines))
+
+    def _h(self, n: int) -> int:
+        return QFontMetrics(self.font()).lineSpacing() * n + 2
+
+    def set_full(self, text: str) -> None:
+        self._full, self._sig, self.expanded, self.truncated = ' '.join((text or '').split()), None, False, False
+        self._fit()
+
+    def _fit(self) -> None:
+        from PySide6.QtGui import QTextLayout
+        w = self.width()
+        if w < 40 or not self._full or self._anim is not None:
+            return self.setText('') if not self._full else None
+        lay, spans = QTextLayout(self._full, self.font()), []
+        lay.beginLayout()
+        while True:
+            ln = lay.createLine()
+            if not ln.isValid():
+                break
+            ln.setLineWidth(w)
+            spans.append((ln.textStart(), ln.textLength()))
+        lay.endLayout()
+        self._k, self.truncated = len(spans), len(spans) > self._n
+        self._all = '\n'.join(self._full[s:s + n].strip() for s, n in spans)
+        head = [self._full[s:s + n].strip() for s, n in spans[:self._n]]
+        if self.truncated:
+            head[-1] = QFontMetrics(self.font()).elidedText(self._full[spans[self._n - 1][0]:], Qt.ElideRight, w)
+        self._clip = '\n'.join(head)
+        show = self.expanded and self.truncated
+        self.setText(self._all if show else self._clip)
+        self.setFixedHeight(self._h(self._k if show else len(head)))
+        self.setCursor(Qt.PointingHandCursor if self.truncated else Qt.ArrowCursor)
+        if self._sig != (show, self.truncated, w):
+            self._sig = (show, self.truncated, w)
+            self.fitted.emit()
+
+    def toggle(self) -> None:
+        if not self.truncated or self._anim is not None:
+            return
+        self.expanded = opening = not self.expanded
+        if opening:
+            self.setText(self._all)
+        end = self._h(self._k if opening else self._n)
+        a = self._anim = QVariantAnimation(self)
+        a.setStartValue(self.height())
+        a.setEndValue(end)
+        a.setDuration(220 if animations_enabled() else 0)
+        a.setEasingCurve(QEasingCurve.OutCubic)
+
+        def step(v):
+            self.setFixedHeight(int(v))
+            self.fitted.emit()
+
+        def done():
+            self._anim = None
+            self.setFixedHeight(end)
+            if not opening:
+                self.setText(self._clip)
+            self._sig = None
+            self.fitted.emit()
+        a.valueChanged.connect(step)
+        a.finished.connect(done)
+        a.start()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.toggle()
+        super().mouseReleaseEvent(e)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit()
+
+
+class _Chevron(QWidget):
+    clicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(32, 32)
+        self.setCursor(Qt.PointingHandCursor)
+        self._t, self._hot = 0.0, False
+        self._a = QVariantAnimation(self)
+        self._a.setDuration(220)
+        self._a.setEasingCurve(QEasingCurve.OutCubic)
+        self._a.valueChanged.connect(lambda v: (setattr(self, '_t', v), self.update()))
+
+    def set_open(self, on: bool) -> None:
+        self._a.stop()
+        self._a.setStartValue(self._t)
+        self._a.setEndValue(1.0 if on else 0.0)
+        self._a.setDuration(220 if animations_enabled() else 0)
+        self._a.start()
+
+    def enterEvent(self, e):
+        self._hot = True
+        self.update()
+
+    def leaveEvent(self, e):
+        self._hot = False
+        self.update()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        if self._hot:
+            c = _fg()
+            c.setAlpha(24)
+            p.setPen(Qt.NoPen)
+            p.setBrush(c)
+            p.drawEllipse(self.rect())
+        p.translate(self.width() / 2, self.height() / 2)
+        p.rotate(180 * self._t)
+        p.setPen(QPen(_fg() if self._hot else _dim(0.7), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawPolyline([QPointF(-5, -2.5), QPointF(0, 2.5), QPointF(5, -2.5)])
+
+
+class ArtistHeader(QWidget):
+    _SIDE_MIN = 940
+    _ID_MIN, _ID_MAX = 180, 380
+    _BIO_MAX = 880
+
+    @property
+    def H(self) -> int:
+        return self._cur
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._h = self._cur = 0
+        self._side = None
+        self._card = QWidget(self)
+        lay = QHBoxLayout(self._card)
+        lay.setContentsMargins(0, 8, 0, 8)
+        lay.setSpacing(24)
+        self.cover = Cover(120, 60, self._card)
+        self.cover.setFixedSize(120, 120)
+        ident = QVBoxLayout()
+        ident.setSpacing(2)
+        ident.setContentsMargins(0, 0, 0, 0)
+        self.eyebrow = ElidedLabel(11, QFont.DemiBold, lambda: _dim(0.5), self._card)
+        self.eyebrow.setText('ARTIST')
+        self.name = ElidedLabel(34, QFont.Bold, _fg, self._card)
+        self.meta = ElidedLabel(13, color=lambda: _dim(0.6), parent=self._card)
+        for w in (self.eyebrow, self.name, self.meta):
+            ident.addWidget(w)
+        self._ident = QWidget(self._card)
+        self._ident.setLayout(ident)
+        self.about = _Clamp(4, self._card)
+        self.chev = _Chevron(self._card)
+        self.chev.clicked.connect(self.about.toggle)
+        self.about.fitted.connect(self._refit)
+        brow = QHBoxLayout()
+        brow.setContentsMargins(0, 0, 0, 0)
+        brow.setSpacing(4)
+        brow.addWidget(self.about, 1)
+        brow.addWidget(self.chev, 0, Qt.AlignTop)
+        self._bio = QWidget(self._card)
+        self._bio.setLayout(brow)
+        self._bio.setMaximumWidth(self._BIO_MAX)
+        self._flow = QBoxLayout(QBoxLayout.LeftToRight)
+        self._flow.setContentsMargins(0, 0, 0, 0)
+        self._flow.setSpacing(40)
+        self._flow.addWidget(self._ident, 0, Qt.AlignVCenter)
+        self._flow.addWidget(self._bio, 1000, Qt.AlignVCenter)
+        self._flow.addStretch(1)
+        lay.addWidget(self.cover, 0, Qt.AlignTop)
+        lay.addLayout(self._flow, 1)
+        register_theme_refresh(self, self._style)
+        self._style()
+        self.setFixedHeight(0)
+        self.hide()
+
+    def _layout_mode(self) -> None:
+        side = self.width() - 48 >= self._SIDE_MIN
+        if side != self._side:
+            self._side = side
+            self._flow.setDirection(QBoxLayout.LeftToRight if side else QBoxLayout.TopToBottom)
+            self._flow.setSpacing(40 if side else 6)
+            self._flow.setAlignment(self._ident, Qt.AlignVCenter if side else Qt.AlignTop)
+            self._flow.setAlignment(self._bio, Qt.AlignVCenter if side else Qt.AlignTop)
+            self._bio.setMaximumWidth(self._BIO_MAX if side else 16777215)
+        if side:
+            fm = QFontMetrics(self.name._font)
+            w = max(fm.horizontalAdvance(self.name._text), QFontMetrics(self.meta._font).horizontalAdvance(self.meta._text)) + 8
+            self._ident.setFixedWidth(max(self._ID_MIN, min(self._ID_MAX, w)))
+        else:
+            self._ident.setMinimumWidth(0)
+            self._ident.setMaximumWidth(16777215)
+
+    def _style(self) -> None:
+        self.about.setStyleSheet(f'color:{_dim(0.7).name(QColor.HexArgb)};background:transparent;')
+        self.chev.update()
+
+    def attach(self, *views) -> None:
+        for v in views:
+            v.installEventFilter(self)
+
+    def eventFilter(self, o, e):
+        if e.type() == QEvent.Wheel and self.isVisible():
+            dy = e.angleDelta().y()
+            sb = getattr(o.parent(), 'verticalScrollBar', None)
+            top = sb is None or sb().value() == 0
+            if (dy < 0 and self._h > 0) or (dy > 0 and self._h < self._cur and top):
+                self._set(self._h + dy)
+                return True
+        return False
+
+    def _set(self, h: int) -> None:
+        self._h = max(0, min(self._cur, int(h)))
+        self.setFixedHeight(self._h)
+        self._place()
+
+    def _full_h(self) -> int:
+        return self._card.sizeHint().height() + 16
+
+    def _refit(self) -> None:
+        self.chev.setVisible(self.about.truncated)
+        self.chev.set_open(self.about.expanded) if self.chev._a.endValue() != float(self.about.expanded) else None
+        was = self._h == self._cur
+        self._cur = self._full_h()
+        if was:
+            self._set(self._cur)
+
+    def _place(self) -> None:
+        self._card.setGeometry(24, self._h - self._cur + 8, max(0, self.width() - 48), self._cur - 16)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        prev = self._side
+        self._layout_mode()
+        self._place()
+        if prev is not None and prev != self._side:
+            QTimer.singleShot(0, self._refit)
+
+    def show_info(self, info: dict) -> None:
+        self.name.setText(info['name'])
+        subs = info.get('subscribers')
+        self.meta.setText(f'{subs} subscribers' if subs else '')
+        self.meta.setVisible(bool(subs))
+        self.about.set_full(info.get('description') or '')
+        self.about.setVisible(bool(info.get('description')))
+        self._bio.setVisible(bool(info.get('description')))
+        self._layout_mode()
+        self.cover.set_url(info.get('cover_url'))
+        self.chev.setVisible(self.about.truncated)
+        self.chev.set_open(False)
+        self._cur = self._full_h()
+        self._set(self._cur)
+        self.show()
+
+
 class DiscoverView(SmoothScrollArea):
     song = Signal(object, object)
     collection = Signal(str, str)
+    artist = Signal(str)
     add = Signal(object)
     download = Signal(object)
     album_query = Signal(str, str)
@@ -3868,7 +4145,7 @@ class DiscoverView(SmoothScrollArea):
         self.verticalScrollBar().setValue(0)
 
     def _song_cards(self, items: list) -> list:
-        return [lambda x=x: _Card(x.song_name, x.singers, x.cover_url, False, partial(self.song.emit, x, items), partial(self._song_menu, x, items), {'play': partial(self.song.emit, x, items), 'add': partial(self.add.emit, x), 'dl': partial(self.download.emit, x)}, ytmusic.is_explicit(x)) for x in items]
+        return [lambda x=x: _Card(x.song_name, x.singers, x.cover_url, False, partial(self.song.emit, x, items), partial(self._song_menu, x, items), {'play': partial(self.song.emit, x, items), 'add': partial(self.add.emit, x), 'dl': partial(self.download.emit, x)}, ytmusic.is_explicit(x), self.artist.emit) for x in items]
 
     def _album_open(self, a: dict):
         if a.get('id'):
@@ -3876,7 +4153,7 @@ class DiscoverView(SmoothScrollArea):
         return partial(self.album_query.emit, a['title'], a['artist'])
 
     def _album_cards(self, albums: list) -> list:
-        return [lambda a=a: _Card(a['title'], a['artist'], a['cover_url'], False, self._album_open(a), partial(self._collection_menu, 'Album', a.get('id'), a['cover_url'], a['title'], a)) for a in albums]
+        return [lambda a=a: _Card(a['title'], a['artist'], a['cover_url'], False, self._album_open(a), partial(self._collection_menu, 'Album', a.get('id'), a['cover_url'], a['title'], a), None, False, self.artist.emit) for a in albums]
 
     def _songs_as_albums(self, songs: list) -> list:
         seen, out = (set(), [])
@@ -4864,7 +5141,12 @@ class MusicPage(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        QApplication.instance().installEventFilter(_TipFilter(self))
+        global _tip_filter
+        if _tip_filter is not None and _alive(_tip_filter):
+            QApplication.instance().removeEventFilter(_tip_filter)
+            _tip_filter.deleteLater()
+        _tip_filter = _TipFilter(self)
+        QApplication.instance().installEventFilter(_tip_filter)
         self._player = MusicPreviewPlayer(self)
         self._store = PlaylistStore(self)
         self._dl_manager = None
@@ -4980,11 +5262,15 @@ class MusicPage(QWidget):
         sl = QVBoxLayout(st)
         sl.setContentsMargins(0, 0, 0, 0)
         sl.setSpacing(0)
+        self._artist_hdr = ArtistHeader(st)
+        self._artist_cur = ''
+        sl.addWidget(self._artist_hdr)
         self.results = SongSwitch(parent=st)
         for view in (self.results.list, self.results.tiles):
             bar = view.verticalScrollBar()
             bar.valueChanged.connect(partial(self._scrolled, bar))
         self._grid_mode = False
+        self._artist_hdr.attach(self.results.list.viewport(), self.results.tiles.viewport())
         sl.addWidget(self.results, 1)
         self._empty = _EmptyState(st)
         sl.addWidget(self._empty, 1)
@@ -5076,6 +5362,7 @@ class MusicPage(QWidget):
         self._main.set_base(lib)
         self.view = PlayingView()
         self._main.set_over(self.view)
+        self._full = None
         for name, lst in (('results', self.results), ('pl', self.pl_songs), ('queue', self.view.queue), ('recent', self.recent), ('local', self.local_songs)):
             lst.play.connect(partial(self._on_play_song, name))
             lst.download.connect(self._on_download)
@@ -5092,6 +5379,10 @@ class MusicPage(QWidget):
         b_del.clicked.connect(lambda: self._delete_playlist(self._cur_pl))
         self._store.playlists_changed.connect(self._refresh_playlists)
         self.bar.open_playing.connect(self._open_playing)
+        _NAV.update(artist=self._open_artist_by_name, album=self._open_album_by_name)
+        self.bar.artist_requested.connect(self._open_artist_by_name)
+        self._discover.artist.connect(self._open_artist_by_name)
+        self.view.full_requested.connect(self._open_full)
         self.bar.cover.loaded.connect(self._extract_colors)
         self.bar.add_requested.connect(self._add_current)
         self.bar.hide()
@@ -5208,8 +5499,12 @@ class MusicPage(QWidget):
             self._on_song_changed(None)
 
     def _open_playing(self, tab: int=0) -> None:
-        if self._main.is_open and (self.view.stack.currentIndex() == 1) == bool(tab):
-            self._main.set_open(False)
+        cur = self.view.stack.currentIndex()
+        if self._main.is_open and cur == tab:
+            if tab:
+                self.view.show_tab(0)
+            else:
+                self._main.set_open(False)
             return
         self.view.show_tab(tab)
         self._main.set_open(True)
@@ -5526,6 +5821,8 @@ class MusicPage(QWidget):
             cancel(self._token)
             self._token = None
         self._sid += 1
+        self._artist_cur = ''
+        self._artist_hdr.hide()
         self._songs, self._keys = ([], set())
         self.results.clear()
         self._loading.stop()
@@ -5533,13 +5830,34 @@ class MusicPage(QWidget):
         self._search.clear()
         self._show_empty('start')
 
+    def _open_full(self) -> None:
+        if self._full is None:
+            self._full = self.view._full = FullLyrics(self.view, self._player, self.bar)
+            self._full.artist_requested.connect(lambda n: (self._full.close(), self._open_artist_by_name(n)))
+        self._full.open()
+
+    def _open_artist_by_name(self, name: str) -> None:
+        if self._main.is_open:
+            self._main.set_open(False)
+        self._loading.start()
+        submit(ytmusic.search_artists, args=(name, 1), on_done=self._artist_found, on_error=lambda e: (self._loading.stop(), self._toast('error', 'YouTube Music', str(e)[:120], 4000)))
+
+    def _artist_found(self, hits: list) -> None:
+        self._loading.stop()
+        if hits:
+            self._open_collection('Artist', hits[0]['id'])
+
     def _open_collection(self, kind: str, cid: str) -> None:
         fn = {'Album': ytmusic.album_songs, 'Artist': _artist_all, 'Playlist': ytmusic.playlist_songs}[kind]
+        self._artist_hdr.hide()
+        self._artist_cur = cid if kind == 'Artist' else ''
         self._loading.start()
-        submit(fn, args=(cid,), on_done=self._on_collection, on_error=lambda e: (self._loading.stop(), self._toast('error', 'YouTube Music', str(e)[:120], 4000)))
+        submit(fn, args=(cid,), on_done=partial(self._on_collection, cid=cid), on_error=lambda e: (self._loading.stop(), self._toast('error', 'YouTube Music', str(e)[:120], 4000)))
 
-    def _on_collection(self, songs: list) -> None:
+    def _on_collection(self, songs: list, cid: str='') -> None:
         self._loading.stop()
+        if cid and cid == self._artist_cur:
+            submit(ytmusic.artist_info, args=(cid,), on_done=lambda info, c=cid: info.get('name') and c == self._artist_cur and self._artist_hdr.show_info(info))
         if not songs:
             return self._toast('info', 'YouTube Music', tr('music.sls_none'))
         self._sid += 1
@@ -5549,7 +5867,7 @@ class MusicPage(QWidget):
         self._pivot.setCurrentItem('songs')
         self._tabs.setCurrentIndex(0)
         self._hide_empty()
-        submit(stream.warm, args=(self._songs[:3],))
+        submit(stream.warm, args=(self._songs[:8],))
 
     def _on_discover_failed(self, _err) -> None:
         QTimer.singleShot(8000, self._retry_discover)
@@ -5642,6 +5960,8 @@ class MusicPage(QWidget):
 
     def _on_search(self) -> None:
         q = _clean_query(self._search.text())
+        self._artist_cur = ''
+        self._artist_hdr.hide()
         if not q:
             return
         kind, _, rest = q.partition(':')
@@ -5695,7 +6015,7 @@ class MusicPage(QWidget):
         if not self._songs:
             self._show_empty('none')
         else:
-            submit(stream.warm, args=(self._songs[:3],))
+            submit(stream.warm, args=(self._songs[:8],))
 
     def _on_error(self, sid: int, error: str) -> None:
         if sid != self._sid:
@@ -5710,14 +6030,14 @@ class MusicPage(QWidget):
         self._end_search()
 
     def _on_filters(self) -> None:
-        dlg = FilterDialog(music_service.available_sources(), music_settings.preferred_sources, music_settings.quality_filters, self.window())
+        dlg = FilterDialog(music_settings.quality_filters, self.window())
         if not dlg.exec():
             return
-        src, qual = (dlg.selected_sources(), dlg.selected_quality())
-        if not src or not qual:
+        qual = dlg.selected_quality()
+        if not qual:
             self._toast('warning', tr('music.filters_not_applied_title'), tr('music.filters_not_applied_content'))
             return
-        apply_music_settings(preferred_sources=src, quality_filters=qual)
+        apply_music_settings(quality_filters=qual)
         if self._search.text().strip():
             self._on_search()
 
@@ -5866,17 +6186,21 @@ class MusicPage(QWidget):
             cached = _PALETTE_CACHE.get(song.cover_url)
             if cached:
                 self._show_colors(cached)
-            else:
-                images.get(song.cover_url, (_BAR_H, _BAR_H), partial(self._on_art, song.key, song.cover_url), owner=self, hq=True)
+            images.get(song.cover_url, (_BAR_H, _BAR_H), partial(self._on_art, song.key, song.cover_url), owner=self, hq=True)
 
     def _on_art(self, key, url, pm) -> None:
         if pm is None or pm.isNull():
             return
-        colors = _PALETTE_CACHE[url] = _dominant(pm)
-        if len(_PALETTE_CACHE) > 64:
-            _PALETTE_CACHE.pop(next(iter(_PALETTE_CACHE)))
+        colors = _PALETTE_CACHE.get(url)
+        fresh = colors is None
+        if fresh:
+            colors = _PALETTE_CACHE[url] = _dominant(pm)
+            if len(_PALETTE_CACHE) > 64:
+                _PALETTE_CACHE.pop(next(iter(_PALETTE_CACHE)))
         if key == self._cur_key:
-            self._show_colors(colors)
+            if fresh:
+                self._show_colors(colors)
+            self.view.set_cover(pm, url)
 
     def _on_crossfade(self, ms: int) -> None:
         self._fade_until = time.monotonic() + ms / 1000

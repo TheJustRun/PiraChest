@@ -15,7 +15,7 @@ from src.core.worker import spawn
 logger = logging.getLogger(__name__)
 
 SOURCE = 'YouTube Music'
-_NS = 'music_yt3'
+_NS = 'music_yt4'
 _EXPLICIT: set[str] = set()
 _TTL = 6 * 60 * 60
 
@@ -60,6 +60,13 @@ def sized(url, px: int = 360):
         return f'{url[:m.start()]}=s0'
     k = px / max(int(m[1]), int(m[2]))
     return f'{url[:m.start()]}=w{round(int(m[1]) * k)}-h{round(int(m[2]) * k)}{url[m.end():]}'
+
+
+_ATTR = re.compile(r'\s*From Wikipedia.*$', re.S)
+
+
+def _bio(text) -> str:
+    return _ATTR.sub('', (text or '').strip()).strip()
 
 
 def _thumbnails(item: dict) -> str | None:
@@ -242,10 +249,25 @@ def artist_songs(artist_id: str, limit: int = 50) -> list[MusicItem]:
         return []
     name = data.get('name') or ''
     cover = _thumbnails(data)
+    _store(f'artistinfo:{artist_id}', {'name': name, 'cover_url': cover, 'description': _bio(data.get('description')),
+                                       'subscribers': data.get('subscribers') or ''})
     tracks = ((data.get('songs') or {}).get('results') or [])[:limit]
     songs = [s for s in (to_song(t, name, '', cover) for t in tracks) if s is not None]
     _store(key, [s.to_dict() for s in songs])
     return songs
+
+
+def artist_info(artist_id: str) -> dict:
+    if not artist_id:
+        return {}
+    key = f'artistinfo:{artist_id}'
+    cached = _cached(key)
+    if cached is not None:
+        return cached
+    data = _safe(client().get_artist, artist_id)
+    out = {'name': data.get('name') or '', 'cover_url': _thumbnails(data), 'description': _bio(data.get('description')),
+           'subscribers': data.get('subscribers') or ''}
+    return _store(key, out) if out['name'] else out
 
 
 def playlist_songs(playlist_id: str) -> list[MusicItem]:
@@ -304,7 +326,7 @@ def _with_explicit(songs: list[MusicItem], probe: int = 5) -> list[MusicItem]:
         jobs = [(s, spawn(_explicit_twin, s)) for s in todo]
         for s, job in jobs:
             try:
-                hit = job.result(8)
+                hit = job.result(3)
             except Exception:
                 hit = None
             if hit is not None:
@@ -344,6 +366,7 @@ def _unique(songs: list[MusicItem]) -> list[MusicItem]:
             names.append(name)
         elif is_explicit(song) and not is_explicit(kept[hit[2]]):
             kept[hit[2]] = song
+    return kept
 
 
 def discover(country: str = 'ZZ') -> dict[str, list]:

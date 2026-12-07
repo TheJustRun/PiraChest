@@ -28,6 +28,19 @@ def _mb(n: int) -> str:
     return f"{n / 1048576:.1f}"
 
 
+class _AutoRing(IndeterminateProgressRing):
+    def __init__(self, parent=None):
+        super().__init__(parent, start=False)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.start()
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        self.stop()
+
+
 class _ToolSignals(QObject):
     progress = Signal(str, int, int)
     finished = Signal()
@@ -146,7 +159,7 @@ class YtPage(QWidget):
         self._empty_lbl = BodyLabel(tr("yt.empty_state"))
         self._empty_lbl.setStyleSheet(self._muted())
         self._empty = self._status_card(160, themed_icon("yt.empty_state", FluentIcon.LINK, size=36).pixmap(36, 36), self._empty_lbl)
-        self._spinner = IndeterminateProgressRing()
+        self._spinner = _AutoRing()
         self._spinner.setFixedSize(32, 32)
         self._loading_lbl = CaptionLabel(tr("yt.fetching"))
         self._loading_lbl.setStyleSheet(self._muted())

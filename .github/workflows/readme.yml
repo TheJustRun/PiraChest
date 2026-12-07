@@ -58,9 +58,9 @@ jobs:
             exit 0
           fi
 
-          MSI="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '[.assets[].name | select(endswith("-Windows-x64.msi"))][0] // empty')"
-          [ -n "$MSI" ] || { echo "::error::No Windows MSI found on $TAG."; exit 1; }
-          PREFIX="${MSI%-Windows-x64.msi}"
+          MSI="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '[.assets[].name | select(endswith("-Windows-x64-Setup.exe"))][0] // empty')"
+          [ -n "$MSI" ] || { echo "::error::No Windows installer found on $TAG."; exit 1; }
+          PREFIX="${MSI%-Windows-x64-Setup.exe}"
           BASE="https://github.com/$REPO/releases/download/$TAG/$PREFIX"
           VERSION="${TAG#v}"
 
@@ -70,7 +70,7 @@ jobs:
 
           | Platform | Architecture | Download |
           | --- | --- | --- |
-          | **Windows** | x64 | [Installer (.msi)]($BASE-Windows-x64.msi) · [Portable (.zip)]($BASE-Windows-x64.zip) |
+          | **Windows** | x64 | [Installer (.exe)]($BASE-Windows-x64-Setup.exe) · [Portable (.zip)]($BASE-Windows-x64.zip) |
           | **macOS** | Apple Silicon (arm64) | [Disk image (.dmg)]($BASE-macOS-arm64.dmg) · [Archive (.zip)]($BASE-macOS-arm64.zip) |
           | **macOS** | Intel (x64) | [Disk image (.dmg)]($BASE-macOS-x64.dmg) · [Archive (.zip)]($BASE-macOS-x64.zip) |
           | **Linux** | x64 | [Package (.deb)]($BASE-Linux-x64.deb) · [Archive (.tar.gz)]($BASE-Linux-x64.tar.gz) |

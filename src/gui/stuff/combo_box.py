@@ -31,21 +31,61 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.core.theme import (
-    _HOVER_SOFTEN,
-    _MENU_ROW,
-    _apply_tm_rules,
-    _class_chain,
-    _css_to_dict,
-    _menu_opaque,
-    _menu_radius,
-    _menu_text_pad,
-    _nav_state_css,
-    _parse_rgba,
-    _palette_color,
-    _tm_hits,
-    manager,
-)
+# Stand-ins for src.core.theme, so the installer does not have to import the app.
+_HOVER_SOFTEN = 0.6
+_MENU_ROW = 32
+_PALETTE: dict[str, str] = {}
+
+
+def set_palette(**colors: str) -> None:
+    _PALETTE.clear()
+    _PALETTE.update(colors)
+
+
+class _Manager:
+    def palette(self) -> dict:
+        return _PALETTE
+
+
+manager = _Manager()
+
+
+def _palette_color(palette, key):
+    return QColor(palette[key]) if key in palette else None
+
+
+def _menu_opaque(key, fallback):
+    color = QColor(_PALETTE.get(key, fallback))
+    color.setAlpha(255)
+    return color
+
+
+def _menu_radius():
+    return 9
+
+
+def _menu_text_pad(_anchor):
+    return 11
+
+
+def _class_chain(widget):
+    return [cls.__name__ for cls in type(widget).__mro__]
+
+
+def _tm_hits(_widget):
+    return []
+
+
+def _css_to_dict(_css):
+    return {}
+
+
+def _parse_rgba(_value):
+    return None
+
+
+def _apply_tm_rules(_widget):
+    return None
 
 
 _POPUP_GAP = 4
@@ -638,33 +678,3 @@ def patch_arrow_animation() -> None:
 
 patch_combobox_menu_embedded()
 patch_arrow_animation()
-
-
-_COMBO_MENU_TPL = """
-RoundMenu, ComboBoxMenu { background: transparent; border: none; }
-MenuActionListWidget {
-    background-color: @dialog_bg; border: 1px solid @dialog_border; border-radius: 9px;
-    padding: 3px 0px; outline: none;
-}
-MenuActionListWidget::item { border-radius: 6px; margin: 1px 5px; padding-left: 8px; }
-MenuActionListWidget::item { color: @primary_text; }
-MenuActionListWidget::item:hover { background-color: @nav_hover_bg; color: @primary_text; }
-MenuActionListWidget::item:selected,
-MenuActionListWidget::item:selected:active { background-color: @nav_selected_bg; color: @primary_text; }
-MenuActionListWidget::item:disabled { color: @faint_text; }
-"""
-
-
-def combo_menu_qss() -> str:
-    return manager.qss(("combo_menu",), _COMBO_MENU_TPL)
-
-
-def combo_state_css(tag: str) -> str:
-    hover = _nav_state_css("nav_selected_bg", "#333333", _HOVER_SOFTEN)
-    sel = f'*[tmRule="{tag}"]'
-    return (f"{sel}:hover {{ background-color: {hover}; }}\n"
-            f"{sel}:pressed {{ background-color: {hover}; }}")
-
-
-def is_combo_button(w) -> bool:
-    return "ComboBox" in _class_chain(w) and "ComboBoxMenu" not in _class_chain(w)

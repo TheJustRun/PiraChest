@@ -79,8 +79,6 @@ jobs:
           python -m pip install -r requirements.txt pyinstaller==6.22.2 pyinstaller-hooks-contrib==2026.9
 
       - name: Build with PyInstaller
-        env:
-          SKIP_MSI: "1"
         run: python -m PyInstaller --noconfirm PiraChest.spec
 
       - name: Verify glibc floor

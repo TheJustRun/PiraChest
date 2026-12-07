@@ -573,7 +573,7 @@ class MusicPreviewPlayer(QObject):
         gen = self._generation
         self._pre = {'key': song.key, 'song': song, 'idx': nxt, 'deck': deck, 'ready': False}
         if stream.is_sentinel(url):
-            submit(stream.prepare, args=(song, True), on_done=partial(self._preload_url, song.key, gen), on_error=warm)
+            submit(stream.prepare, args=(song,), on_done=partial(self._preload_url, song.key, gen), on_error=warm)
         else:
             self._preload_url(song.key, gen, url)
 
@@ -820,6 +820,8 @@ def _format_ms(ms: int) -> str:
 
 
 def _format_source(src: str) -> str:
+    if src == ytmusic.SOURCE:
+        return ''
     for suf in ('MusicClient', 'Client'):
         if src and src.endswith(suf):
             return src[:-len(suf)] or src

@@ -72,6 +72,12 @@ KILL = (
     "PySide6/Qt6ShaderTools*",
     "PySide6/Qt6MultimediaQuick*",
     "PySide6/plugins/tls/qcertonlybackend.dll",
+    "PySide6/plugins/tls/qopensslbackend.dll",
+    "PySide6/plugins/multimedia/qtmultimediaquickbackend.dll",
+    "PySide6/Qt6NetworkAuth*",
+    "PySide6/Qt6HttpServer*",
+    "PySide6/Qt6WebSockets*",
+    "PySide6/Qt6VirtualKeyboard*",
 )
 
 DIRS = (
@@ -112,6 +118,9 @@ def main() -> int:
 
     for pattern in KILL:
         for path in INTERNAL.glob(pattern):
+            _remove(path)
+    if not sys.platform.startswith("linux"):
+        for path in INTERNAL.glob("PySide6/Qt6DBus*"):
             _remove(path)
     for name in DIRS:
         _remove(INTERNAL / name)

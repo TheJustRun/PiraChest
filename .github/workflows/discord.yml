@@ -66,7 +66,7 @@ jobs:
             def link($label; $re):
               ([.assets[].url | select(test($re))][0]) as $u
               | if $u then "[\($label)](\($u))" else empty end;
-            [ link("Windows installer"; "Windows-x64\\.msi$"),
+            [ link("Windows installer"; "Windows-x64-Setup\\.exe$"),
               link("Windows portable"; "Windows-x64\\.zip$"),
               link("macOS (Apple Silicon)"; "macOS-arm64\\.dmg$"),
               link("macOS (Intel)"; "macOS-x64\\.dmg$"),

@@ -1110,12 +1110,11 @@ class MpvPlayer(QObject):
             self._sw_size = (C.c_int * 2)(1, 1)
             self._sw_fmt = C.c_char_p(b'bgr0')
             self._sw_stride = C.c_size_t(0)
-            self._sw_ptr = C.c_void_p()
             self._rf_params = (_MpvRenderParam * 5)(
                 _MpvRenderParam(RENDER_PARAM_SW_SIZE, C.cast(self._sw_size, C.c_void_p)),
                 _MpvRenderParam(RENDER_PARAM_SW_FORMAT, C.cast(self._sw_fmt, C.c_void_p)),
                 _MpvRenderParam(RENDER_PARAM_SW_STRIDE, C.cast(C.pointer(self._sw_stride), C.c_void_p)),
-                _MpvRenderParam(RENDER_PARAM_SW_POINTER, C.cast(C.pointer(self._sw_ptr), C.c_void_p)),
+                _MpvRenderParam(RENDER_PARAM_SW_POINTER, None),
                 _MpvRenderParam(0, None),
             )
             return True
@@ -1183,7 +1182,7 @@ class MpvPlayer(QObject):
         lib.mpv_render_context_update(self._render)
         self._sw_size[0], self._sw_size[1] = image.width(), image.height()
         self._sw_stride.value = image.bytesPerLine()
-        self._sw_ptr.value = C.addressof(C.c_char.from_buffer(image.bits()))
+        self._rf_params[3].data = C.addressof(C.c_char.from_buffer(image.bits()))
         return lib.mpv_render_context_render(self._render, self._rf_params) >= 0
 
     def render_frame(self, fbo: int, width: int, height: int) -> bool:

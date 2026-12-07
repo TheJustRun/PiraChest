@@ -32,7 +32,7 @@ Get the latest build from [GitHub Releases](https://github.com/TheJustRun/PiraCh
 
 | Platform | Formats |
 | --- | --- |
-| Windows (x64) | Installer (`.msi`), Portable (`.zip`), Chocolatey |
+| Windows (x64) | Installer (`.exe`), Portable (`.zip`), Chocolatey |
 | Linux (x64, arm64) | Debian package (`.deb`), Portable (`.tar.gz`) |
 | macOS (Apple Silicon, Intel) | Disk image (`.dmg`), Portable (`.zip`) |
 

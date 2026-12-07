@@ -293,7 +293,7 @@ jobs:
 
           | Platform | Architecture | Download |
           | --- | --- | --- |
-          | **Windows** | x64 | [Installer (.msi)](@@BASE@@-Windows-x64.msi) · [Portable (.zip)](@@BASE@@-Windows-x64.zip) |
+          | **Windows** | x64 | [Installer (.exe)](@@BASE@@-Windows-x64-Setup.exe) · [Portable (.zip)](@@BASE@@-Windows-x64.zip) |
           | **macOS** | Apple Silicon (arm64) | [Disk image (.dmg)](@@BASE@@-macOS-arm64.dmg) · [Archive (.zip)](@@BASE@@-macOS-arm64.zip) |
           | **macOS** | Intel (x64) | [Disk image (.dmg)](@@BASE@@-macOS-x64.dmg) · [Archive (.zip)](@@BASE@@-macOS-x64.zip) |
           | **Linux** | x64 | [Package (.deb)](@@BASE@@-Linux-x64.deb) · [AppImage](@@BASE@@-Linux-x64.AppImage) · [Archive (.tar.gz)](@@BASE@@-Linux-x64.tar.gz) |
@@ -303,7 +303,7 @@ jobs:
 
           **Windows**
 
-          - **Installer:** run the MSI and choose an install location in the setup wizard. It installs for the current user with a Start Menu shortcut, with no admin prompt and no forced file associations.
+          - **Installer:** run the setup executable and choose an install location in the setup wizard. It installs for the current user, registers itself in Windows Settings for easy removal, and adds Start Menu and desktop shortcuts with no admin prompt and no forced file associations.
           - **Portable:** extract the ZIP and run `@@APP@@.exe`.
 
           **macOS**

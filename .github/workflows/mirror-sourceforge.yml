@@ -159,7 +159,7 @@ jobs:
                   && echo "Default download for $1: $STABLE/$f" \
                   || echo "::warning::Could not set the $1 default download."
               }
-              set_default windows 'Windows-x64\.msi$'
+              set_default windows 'Windows-x64-Setup\.exe$'
               set_default mac     'macOS-arm64\.dmg$'
               set_default linux   'Linux-x64\.deb$'
             fi

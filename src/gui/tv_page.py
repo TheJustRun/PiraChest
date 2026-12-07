@@ -33,6 +33,19 @@ from functools import partial
 from shiboken6 import isValid as _qt_is_valid
 from src.core.artwork import images, FIT
 
+class _AutoRing(IndeterminateProgressRing):
+    def __init__(self, parent=None):
+        super().__init__(parent, start=False)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.start()
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        self.stop()
+
+
 def _clean_query(text: str) -> str:
     value = re.sub(r'\s+', ' ', str(text or '')).strip()
     return value.strip('"\'.,;:!?()[]{}<>')
@@ -1574,7 +1587,7 @@ class _CountrySelectionDialog(MessageBoxBase):
         loading = QWidget()
         ll = QVBoxLayout(loading)
         ll.setAlignment(_AL.AlignCenter)
-        self._spin = IndeterminateProgressRing(loading)
+        self._spin = _AutoRing(loading)
         self._spin.setFixedSize(36, 36)
         self._spin.setStrokeWidth(3)
         ll.addWidget(self._spin, 0, _AL.AlignHCenter)
@@ -5908,7 +5921,7 @@ class AnimeDetailView(_DetailsChrome, QWidget):
         status_row.setContentsMargins(0, 0, 0, 0)
         status_row.setAlignment(Qt.AlignmentFlag.AlignHCenter)
 
-        self._status_spinner = IndeterminateProgressRing()
+        self._status_spinner = _AutoRing()
         self._status_spinner.setFixedSize(18, 18)
         self._status_spinner.setStrokeWidth(3)
         self._status_spinner.hide()
