@@ -287,6 +287,8 @@ class HlsRelayServer:
         self._chain_gen: dict[str, int] = {}
         self._queued: set[str] = set()
         self._workers: list[threading.Thread] = []
+        self._alt_ok: dict[str, dict] = {}
+        self._decoy_warned: set[str] = set()
 
     def _session_for(self, url: str) -> httpx.Client:
         if urllib.parse.urlsplit(url).hostname in _TLS_FAILED_HOSTS:
@@ -350,6 +352,8 @@ class HlsRelayServer:
             self._chain_last.clear()
             self._chain_gen.clear()
             self._queued.clear()
+            self._alt_ok.clear()
+            self._decoy_warned.clear()
             self._last_seg = None
         if drain_queue:
             try:
@@ -408,16 +412,31 @@ class HlsRelayServer:
         origin = f"{p.scheme}://{p.netloc}"
         return {"Referer": f"{origin}/", "Origin": origin}
 
-    def _get(self, url: str) -> tuple[bytes, str]:
+    @staticmethod
+    def _decoy(data: bytes, ctype: str) -> bool:
+        if not ctype.lower().startswith("image/"):
+            return False
+        p = data[:12]
+        real = (p[:3] == b"\xff\xd8\xff" or p[:8] == b"\x89PNG\r\n\x1a\n" or p[:6] in (b"GIF87a", b"GIF89a")
+                or (p[:4] == b"RIFF" and p[8:12] == b"WEBP"))
+        return real and p[:1] != b"\x47"
+
+    def _alt_headers(self, url: str) -> list[dict]:
+        base = self.headers()
+        bare = {k: v for k, v in base.items() if k not in ("Referer", "Origin")}
+        return [{**bare, **self._self_referer(url)}, bare]
+
+    def _get(self, url: str, hdr: Optional[dict] = None) -> tuple[bytes, str]:
         scheme = urllib.parse.urlsplit(url).scheme.lower()
         if scheme not in ("http", "https"):
             logger.warning("HLS relay refused a non-http upstream url: %r", url[:120])
             raise _UpstreamError(400)
         last: Exception = _UpstreamError(502)
-        headers = self.headers()
+        host = urllib.parse.urlsplit(url).hostname or ""
+        headers = hdr or self._alt_ok.get(host) or self.headers()
 
         retry_headers = None
-        if "Referer" not in headers:
+        if hdr is None and "Referer" not in headers:
             extra = self._self_referer(url)
             retry_headers = {**headers, **extra} if extra else None
         session = self._session_for(url)
@@ -514,13 +533,19 @@ class HlsRelayServer:
             if not url:
                 raise _UpstreamError(404)
             data, ctype = self._get(url)
-            if ctype.lower().startswith("image/"):
-                peek = data[:12]
-                real_img = (peek[:3] == b"\xff\xd8\xff" or peek[:8] == b"\x89PNG\r\n\x1a\n"
-                            or peek[:6] in (b"GIF87a", b"GIF89a") or (peek[:4] == b"RIFF" and peek[8:12] == b"WEBP"))
-                if real_img and peek[:1] != b"\x47":
-                    logger.warning("HLS relay got a genuine image for %s - likely hotlink-blocked", url)
+            if self._decoy(data, ctype):
+                host = urllib.parse.urlsplit(url).hostname or ""
+                for alt in self._alt_headers(url):
+                    data, ctype = self._get(url, alt)
+                    if not self._decoy(data, ctype):
+                        self._alt_ok[host] = alt
+                        break
+                else:
+                    if host not in self._decoy_warned:
+                        self._decoy_warned.add(host)
+                        logger.warning("HLS relay got a genuine image for %s - likely hotlink-blocked", url)
                     raise _UpstreamError(502)
+            if ctype.lower().startswith("image/"):
                 ctype = "video/mp2t"
             res = (data, ctype)
             with self._lock:

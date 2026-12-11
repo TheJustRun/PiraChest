@@ -9,10 +9,12 @@ import time
 from collections import deque
 from pathlib import Path
 
-from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, QSettings, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QElapsedTimer, QEvent, QPointF, QRectF, QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -24,7 +26,6 @@ from qfluentwidgets import (
     AvatarWidget,
     BodyLabel,
     CaptionLabel,
-    FlowLayout,
     FluentIcon,
     HyperlinkButton,
     ImageLabel,
@@ -153,7 +154,7 @@ class _SnakeBoard(QWidget):
         super().__init__(parent)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumSize(360, 260)
+        self.setMinimumSize(240, 180)
         self._pirachest_owns_arrows = True
         self._pirachest_no_sfx = True
         self._store = QSettings('PiraChest', 'PiraSnake')
@@ -687,7 +688,7 @@ class _SnakeOverlay(QWidget):
         self._pirachest_owns_arrows = True
         self._shot = None
         self._card = SimpleCardWidget(self)
-        layout = QVBoxLayout(self._card)
+        layout = self._card_layout = QVBoxLayout(self._card)
         layout.setContentsMargins(24, 18, 24, 16)
         layout.setSpacing(12)
 
@@ -721,13 +722,13 @@ class _SnakeOverlay(QWidget):
 
         footer = QHBoxLayout()
         self._hint = CaptionLabel('', self._card)
+        self._hint.setWordWrap(True)
         self._portal_lbl = QLabel(self._card)
         self._portal_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._portal_lbl.setFixedHeight(24)
         _font(self._portal_lbl, 11, QFont.Weight.DemiBold)
         self._portal_lbl.hide()
-        footer.addWidget(self._hint)
-        footer.addStretch(1)
+        footer.addWidget(self._hint, 1)
         footer.addWidget(self._portal_lbl)
         layout.addLayout(footer)
         self.hide()
@@ -755,8 +756,12 @@ class _SnakeOverlay(QWidget):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        w = max(460, min(self.width() - 32, 1080))
-        h = max(520, min(self.height() - 32, 800))
+        # Scale down with the page instead of overflowing it on small windows.
+        w = min(self.width(), max(300, min(self.width() - 32, 1080)))
+        h = min(self.height(), max(360, min(self.height() - 32, 800)))
+        side = 24 if w >= 420 else 12
+        self._card_layout.setContentsMargins(side, 18 if w >= 420 else 12, side, 16 if w >= 420 else 12)
+        self._best_lbl.setVisible(w >= 380)
         self._card.setGeometry((self.width() - w) // 2, (self.height() - h) // 2, w, h)
 
     def paintEvent(self, event) -> None:
@@ -1017,9 +1022,96 @@ def _link(url, text='', height=28):
 
 
 class _FlowHost(QWidget):
+    """Wrapping row of widgets whose height follows its width, so rows never overlap."""
+
+    def __init__(self, hgap=22, vgap=4, parent=None):
+        super().__init__(parent)
+        self._items = []
+        self._hgap, self._vgap = hgap, vgap
+        policy = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    def addWidget(self, widget):
+        widget.setParent(self)
+        self._items.append(widget)
+        self.updateGeometry()
+
+    def _arrange(self, width, move=True) -> int:
+        width = max(width, 1)
+        x = y = row_h = 0
+        for w in self._items:
+            size = w.sizeHint().expandedTo(w.minimumSize()).boundedTo(w.maximumSize())
+            iw, ih = min(size.width(), width), size.height()
+            if x and x + iw > width:
+                x, y, row_h = 0, y + row_h + self._vgap, 0
+            if move:
+                w.setGeometry(x, y, iw, ih)
+            x += iw + self._hgap
+            row_h = max(row_h, ih)
+        return y + row_h
+
+    def heightForWidth(self, width):
+        return self._arrange(width, move=False)
+
+    def sizeHint(self):
+        return QSize(sum(w.sizeHint().width() + self._hgap for w in self._items), self.heightForWidth(self.width() or 10000))
+
+    def minimumSizeHint(self):
+        return QSize(0, self.minimumHeight())
+
+    def _relayout(self):
+        h = self._arrange(self.width())
+        if self.minimumHeight() != h:
+            self.setMinimumHeight(h)
+
+    def event(self, e):
+        if e.type() == QEvent.Type.LayoutRequest:
+            self._relayout()
+        return super().event(e)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.setFixedHeight(self.layout().heightForWidth(event.size().width()))
+        self._relayout()
+
+
+class _ServiceRow(QWidget):
+    """Icon + category + wrapping links; the links drop under the title when the row is narrow."""
+
+    NAME_W = 150
+    COMPACT_BELOW = 430
+
+    def __init__(self, glyph, name, host, parent=None):
+        super().__init__(parent)
+        self._glyph, self._name, self._host = glyph, name, host
+        self._grid = QGridLayout(self)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setHorizontalSpacing(12)
+        self._grid.setVerticalSpacing(2)
+        self._grid.setColumnStretch(2, 1)
+        self._arrange(False)
+
+    def _arrange(self, compact):
+        g, top = self._grid, Qt.AlignmentFlag.AlignTop
+        for w in (self._glyph, self._name, self._host):
+            g.removeWidget(w)
+        g.addWidget(self._glyph, 0, 0, top)
+        if compact:
+            self._name.setMinimumWidth(0)
+            self._name.setMaximumWidth(16777215)
+            g.addWidget(self._name, 0, 1, 1, 2, top)
+            g.addWidget(self._host, 1, 1, 1, 2)
+        else:
+            self._name.setFixedWidth(self.NAME_W)
+            g.addWidget(self._name, 0, 1, top)
+            g.addWidget(self._host, 0, 2)
+        self._compact = compact
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        compact = self.width() < self.COMPACT_BELOW + (16 if self._compact else -16)
+        if compact != self._compact:
+            self._arrange(compact)
 
 
 class AboutPage(QWidget):
@@ -1031,6 +1123,9 @@ class AboutPage(QWidget):
     AMBIANCE_ARTIST_NAME = 'The Improuver'
     AMBIANCE_ARTIST_URL = 'https://www.youtube.com/@innerfailure'
     LOGO = 128
+    SIDEBAR = 304
+    WIDE_AT = 820
+    SIDE_BY_SIDE_AT = 520
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1044,15 +1139,16 @@ class AboutPage(QWidget):
         self._header_icons = []
         self._buttons = []
 
-        root = QHBoxLayout(self)
+        self._wide = self._side = self._tier = None
+        root = self._root = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
         root.setContentsMargins(28, 28, 28, 28)
         root.setSpacing(16)
         self._build_identity(root)
-        main = QVBoxLayout()
+        main = self._main = QVBoxLayout()
         main.setSpacing(16)
         root.addLayout(main, 1)
         self._build_services(main)
-        bottom = QHBoxLayout()
+        bottom = self._bottom = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         bottom.setSpacing(16)
         main.addLayout(bottom)
         self._build_thanks(bottom)
@@ -1090,13 +1186,14 @@ class AboutPage(QWidget):
 
     def _build_identity(self, root):
         col = _card(root, margins=(28, 32, 28, 24))
-        col.parentWidget().setFixedWidth(304)
+        self._identity = col.parentWidget()
+        self._identity.setFixedWidth(self.SIDEBAR)
         center = Qt.AlignmentFlag.AlignHCenter
         col.addStretch(2)
 
         path = find_logo_path()
         pixmap = QPixmap(path) if path else themed_icon('about.app', FluentIcon.APPLICATION, size=256).pixmap(256, 256)
-        logo = ImageLabel()
+        logo = self._logo = ImageLabel()
         logo.setImage(pixmap)
         logo.setFixedSize(self.LOGO, self.LOGO)
         logo.clicked.connect(self._on_logo_clicked)
@@ -1107,7 +1204,7 @@ class AboutPage(QWidget):
         self._version_lbl.clicked.connect(self._on_version_clicked)
         col.addWidget(self._version_lbl, 0, center)
         col.addSpacing(8)
-        desc = self._tr(BodyLabel(), 'about.description')
+        desc = self._desc = self._tr(BodyLabel(), 'about.description')
         desc.setWordWrap(True)
         desc.setAlignment(Qt.AlignmentFlag.AlignCenter)
         col.addWidget(desc)
@@ -1159,39 +1256,33 @@ class AboutPage(QWidget):
 
     def _build_services(self, main):
         col = _card(main, 1)
-        col.setSpacing(0)
+        col.setSpacing(8)
         self._header(col, SubtitleLabel, 'about.services_title', FluentIcon.GLOBE, 'Services & sources')
         col.addSpacing(8)
         icons = (FluentIcon.GAME, FluentIcon.LIBRARY, FluentIcon.MOVIE, FluentIcon.VIDEO, FluentIcon.MUSIC, FluentIcon.SAVE)
         for index, ((key, services), icon) in enumerate(zip(_SERVICE_ROWS, icons)):
             if index:
                 col.addWidget(_Sep())
-            row = QHBoxLayout()
-            row.setContentsMargins(0, 10, 0, 10)
-            row.setSpacing(0)
             glyph = _Glyph(icon, 16, 28)
             self._icons.append(glyph)
-            row.addWidget(glyph, 0, Qt.AlignmentFlag.AlignTop)
-            row.addSpacing(12)
             name = self._tr(StrongBodyLabel(), key)
-            name.setFixedSize(156, 28)
+            name.setWordWrap(True)
+            name.setMinimumHeight(28)
             name.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
-            row.addWidget(name, 0, Qt.AlignmentFlag.AlignTop)
-            host = _FlowHost()
-            flow = FlowLayout(host)
-            flow.setContentsMargins(0, 0, 0, 0)
-            flow.setHorizontalSpacing(22)
-            flow.setVerticalSpacing(4)
+            host = _FlowHost(22, 2)
             for title, url in services:
                 item = _link(url, title) if url else _muted(BodyLabel(title))
                 item.setFixedHeight(28)
-                flow.addWidget(item)
-            row.addWidget(host, 1, Qt.AlignmentFlag.AlignTop)
-            col.addLayout(row)
-        col.addStretch(1)
+                host.addWidget(item)
+            wrap = QVBoxLayout()
+            wrap.setContentsMargins(0, 0, 0, 0)
+            wrap.addWidget(_ServiceRow(glyph, name, host))
+            col.addLayout(wrap, 1)  # rows share spare height evenly instead of fixed padding
+        col.addStretch(0)
 
     def _build_thanks(self, bottom):
         col = _card(bottom, 2)
+        self._thanks_card = col.parentWidget()
         self._header(col, StrongBodyLabel, 'about.special_thanks', FluentIcon.HEART)
         self._thanks = []
         for _ in range(4):
@@ -1204,6 +1295,7 @@ class AboutPage(QWidget):
 
     def _build_packages(self, bottom):
         col = _card(bottom, 3)
+        self._packages_card = col.parentWidget()
         self._header(col, StrongBodyLabel, 'about.packages_title', FluentIcon.CODE, 'Built with')
         packages = _muted(CaptionLabel(',  '.join(n.replace('-', '\u2011') for n in _PACKAGES)))
         packages.setWordWrap(True)
@@ -1244,8 +1336,50 @@ class AboutPage(QWidget):
         self._version_clicks = 0
         self._version_timer.stop()
 
+    @staticmethod
+    def _hyst(prev, value, limit, gap=24):
+        # Hysteresis keeps the layout from flip-flopping right at a breakpoint.
+        if prev is None:
+            return value >= limit
+        return value >= (limit - gap if prev else limit + gap)
+
+    def _update_mode(self) -> None:
+        """Fit everything in the window without scrolling: re-flow, then shrink what is optional."""
+        w, h = self.width(), self.height()
+        wide = self._hyst(self._wide, w, self.WIDE_AT)
+        margin = 28 if w >= 700 and h >= 560 else 14
+        sidebar = max(236, min(self.SIDEBAR, int(w * 0.3)))
+        main_w = w - 2 * margin - ((sidebar + 16) if wide else 0)
+        side = self._hyst(self._side, main_w, self.SIDE_BY_SIDE_AT)
+        # Tight height: drop the logo size and the long texts first.
+        tight = h < (600 if wide else 760)
+        tier = (wide, side, margin, sidebar, tight)
+        if tier == self._tier:
+            return
+        self._tier = tier
+        self._wide, self._side = wide, side
+        root = self._root
+        root.setDirection(QBoxLayout.Direction.LeftToRight if wide else QBoxLayout.Direction.TopToBottom)
+        root.setContentsMargins(margin, margin, margin, margin)
+        root.setSpacing(margin if margin < 28 else 16)
+        root.setStretchFactor(self._main, 1)
+        if wide:
+            self._identity.setFixedWidth(sidebar)
+        else:
+            self._identity.setMinimumWidth(0)
+            self._identity.setMaximumWidth(16777215)
+        small = tight or not wide
+        logo = 128 if not small else (64 if not wide else 88)
+        self._logo.setFixedSize(logo, logo)
+        self._desc.setVisible(not (tight and not wide))
+        self._bottom.setDirection(QBoxLayout.Direction.LeftToRight if side else QBoxLayout.Direction.TopToBottom)
+        self._bottom.setStretchFactor(self._thanks_card, 2)
+        self._bottom.setStretchFactor(self._packages_card, 3)
+        self._packages_card.setVisible(not (tight and not side))
+
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self._update_mode()
         overlay = getattr(self, '_snake_overlay', None)
         if overlay is not None:
             overlay.setGeometry(self.rect())

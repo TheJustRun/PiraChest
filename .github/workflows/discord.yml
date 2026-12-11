@@ -58,28 +58,38 @@ jobs:
           JSON=$(gh release view "$TAG" --repo "$REPO" --json name,body,url,isPrerelease,assets)
           [ -n "$TITLE" ] || TITLE=$(jq -r '.name' <<< "$JSON")
           [ -n "$APP" ] || APP="${REPO#*/}"
-          BODY=$(jq -r '.body' <<< "$JSON" | sed '/<!-- downloads -->/,$d' | sed -E 's/^#{2,3} (.*)$/**\1**/' | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' | head -c 3800)
+          RAW=$(jq -r '.body' <<< "$JSON")
+          BANNER=$(sed -n 's/^<!-- banner:\(.*\) -->$/\1/p' <<< "$RAW" | head -n1)
+          BODY=$(sed -e '/^<!-- banner:/d' -e '0,/^!\[[^]]*\](http[^)]*)$/{/^!\[[^]]*\](http[^)]*)$/d}' <<< "$RAW" \
+            | sed '/<!-- downloads -->/,$d' \
+            | sed -E 's/^#{1,3} (.*)$/**\1**/' \
+            | sed '/./,$!d' | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}')
           URL=$(jq -r '.url' <<< "$JSON")
-          COLOR=3447003
-          [ "$(jq -r '.isPrerelease' <<< "$JSON")" = "true" ] && COLOR=16705372
-          LINKS=$(jq -r '
-            def link($label; $re):
-              ([.assets[].url | select(test($re))][0]) as $u
-              | if $u then "[\($label)](\($u))" else empty end;
-            [ link("Windows installer"; "Windows-x64-Setup\\.exe$"),
-              link("Windows portable"; "Windows-x64\\.zip$"),
-              link("macOS (Apple Silicon)"; "macOS-arm64\\.dmg$"),
-              link("macOS (Intel)"; "macOS-x64\\.dmg$"),
-              link("Linux (.deb)"; "Linux-x64\\.deb$") ] | join(" | ")' <<< "$JSON")
+          COLOR=289020
+          [ "$(jq -r '.isPrerelease' <<< "$JSON")" = "true" ] && COLOR=16766720
+          LINKS=$(jq -r --arg notes "$URL" '
+            def pick($re): ([.assets[].url | select(test($re))][0]);
+            def part($label; $re): pick($re) as $u | if $u then "[\($label)](\($u))" else empty end;
+            def row($name; $parts): ($parts | map(select(. != null)) | join(" · ")) as $line
+              | if $line == "" then empty else "**\($name)**  \($line)" end;
+            [ row("Windows"; [part("Installer"; "Windows-x64-Setup\\.exe$"), part("Portable"; "Windows-x64\\.zip$")]),
+              row("macOS";   [part("Apple Silicon"; "macOS-arm64\\.dmg$"), part("Intel"; "macOS-x64\\.dmg$")]),
+              row("Linux";   [part("x64 .deb"; "Linux-x64\\.deb$"), part("x64 AppImage"; "Linux-x64\\.AppImage$"),
+                              part("arm64 .deb"; "Linux-arm64\\.deb$"), part("arm64 AppImage"; "Linux-arm64\\.AppImage$")]),
+              "[Full release notes](\($notes))" ] | join("\n")' <<< "$JSON")
           jq -n --arg role "<@&1548027542353477743>" --arg title "$TITLE" --arg url "$URL" \
-                --arg body "$BODY" --arg links "$LINKS" --arg app "$APP" --argjson color "$COLOR" '
-            {username: "GitHub",
-             content: $role,
-             allowed_mentions: {parse: [], roles: ["1548027542353477743"]},
-             embeds: [{title: $title, url: $url, color: $color,
-                       description: ($body + (if $links != "" then "\n\n" + $links else "" end)),
-                       timestamp: (now | todate),
-                       footer: {text: "\($app) Changelog"}}]}' > payload.json
+                --arg body "$BODY" --arg links "$LINKS" --arg app "$APP" --arg banner "$BANNER" \
+                --arg tag "$TAG" --argjson color "$COLOR" '
+            def trim($n): if length > $n then (.[0:$n] | sub("\n[^\n]*$"; "")) + "\n\n..." else . end;
+            ({title: $title, url: $url, color: $color,
+              description: ($body | trim(3200)),
+              fields: [{name: "Downloads", value: $links, inline: false}],
+              timestamp: (now | todate),
+              footer: {text: "\($app) \($tag)"}}) as $main
+            | {username: "GitHub",
+               content: $role,
+               allowed_mentions: {parse: [], roles: ["1548027542353477743"]},
+               embeds: ((if $banner != "" then [{color: $color, image: {url: $banner}}] else [] end) + [$main])}' > payload.json
           curl -fsS --retry 3 --retry-all-errors -H "Content-Type: application/json" -d @payload.json "$WEBHOOK_URL"
 
       - name: Skip Discord

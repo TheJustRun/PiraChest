@@ -3294,6 +3294,8 @@ class MainWindow(FluentWindow):
     _chrome = _shader_bg = _media_bg = _update_overlay = None
     _closing = False
     _resize_settle_timer = _bg_refresh_debounce_timer = _bg_scaled_cache = None
+    _screen_hooked = False
+    _hooked_screen = None
     _bg_modal_timer = None
     _bg_movie = _bg_player = _bg_video_timer = None
 
@@ -3775,6 +3777,68 @@ class MainWindow(FluentWindow):
         chrome = self._chrome
         return chrome.window_background(base) if chrome is not None else base
 
+    def _start_screen(self):
+        """The screen to open on: the one under the cursor (where the user launched from), else the window's own."""
+        from PySide6.QtGui import QGuiApplication
+        with suppress(Exception):
+            screen = QGuiApplication.screenAt(QCursor.pos())
+            if screen is not None:
+                return screen
+        return self.screen() or QGuiApplication.primaryScreen()
+
+    def _apply_screen_policy(self, screen, first: bool = False) -> None:
+        """Apply the shared size policy for `screen`.
+
+        first=True sizes and centres the initial window. Afterwards it only re-evaluates the
+        minimum size and shrinks a window that no longer fits; it never moves the window, so it
+        cannot fight a drag across monitors.
+        """
+        if screen is None:
+            return
+        avail = screen.availableGeometry()
+        width, height, min_w, min_h = host.window_metrics(avail.width(), avail.height())
+        self.setMinimumSize(min_w, min_h)
+        self.setMaximumSize(host.QT_WIDGET_SIZE_MAX, host.QT_WIDGET_SIZE_MAX)
+        if first:
+            self.resize(width, height)
+            self.move(avail.x() + (avail.width() - width) // 2, avail.y() + (avail.height() - height) // 2)
+            return
+        if self.isMaximized() or self.isFullScreen() or self.isMinimized():
+            return
+        cur_w, cur_h = self.width(), self.height()
+        new_w, new_h = host.fit_size(cur_w, cur_h, avail.width(), avail.height())
+        if (new_w, new_h) != (cur_w, cur_h):
+            self.resize(max(new_w, min_w), max(new_h, min_h))
+
+    def _hook_screen_signals(self) -> None:
+        if self._screen_hooked:
+            return
+        handle = self.windowHandle()
+        if handle is None:
+            return
+        self._screen_hooked = True
+        handle.screenChanged.connect(self._on_screen_changed)
+        self._watch_screen(handle.screen())
+
+    def _watch_screen(self, screen) -> None:
+        previous = self._hooked_screen
+        if previous is screen:
+            return
+        if previous is not None:
+            with suppress(Exception):
+                previous.availableGeometryChanged.disconnect(self._on_screen_area_changed)
+        self._hooked_screen = screen
+        if screen is not None:
+            screen.availableGeometryChanged.connect(self._on_screen_area_changed)
+
+    def _on_screen_changed(self, screen) -> None:
+        self._watch_screen(screen)
+        self._apply_screen_policy(screen)
+
+    def _on_screen_area_changed(self, _rect=None) -> None:
+        # Resolution, DPI scale, taskbar/dock or panel changed on the current monitor.
+        self._apply_screen_policy(self._hooked_screen or self.screen())
+
     def __init__(self, initial_targets: list | None = None):
         super().__init__()
         self._chrome = WindowChrome(self)
@@ -3786,16 +3850,12 @@ class MainWindow(FluentWindow):
         self._pending_open_targets = list(initial_targets or [])
         self.setWindowTitle(APP_NAME)
         self.setProperty('pirachestCanary', IS_CANARY)
-        self.resize(1100, 740)
-        self.setMinimumSize(900, 600)
-        screen = self.screen()
-        if screen is not None:
-            avail = screen.availableGeometry()
-            width = max(640, min(1100, avail.width() - 40))
-            height = max(480, min(740, avail.height() - 60))
-            self.resize(width, height)
-            self.setMinimumSize(min(900, width), min(600, height))
-            self.move(avail.x() + (avail.width() - width) // 2, avail.y() + (avail.height() - height) // 2)
+        # Same size policy on Windows, macOS and Linux (see system.window_metrics); no max size,
+        # so maximising works on ultrawide and multi-monitor setups.
+        self.setMinimumSize(*host.WINDOW_MIN)
+        self.setMaximumSize(host.QT_WIDGET_SIZE_MAX, host.QT_WIDGET_SIZE_MAX)
+        self.resize(*host.WINDOW_DEFAULT)
+        self._apply_screen_policy(self._start_screen(), first=True)
         app_icon_path = _photo_path(LOGO_FILE, ICON_FILE, 'icon.png', 'logo.png')
         if app_icon_path and not host.MACOS:
             self.setWindowIcon(QIcon(app_icon_path))
@@ -4987,6 +5047,7 @@ class MainWindow(FluentWindow):
     def showEvent(self, event):
         super().showEvent(event)
         self._apply_taskbar_icon()
+        self._hook_screen_signals()
         chrome = self._chrome
         if chrome is not None:
             with suppress(Exception):
@@ -6853,7 +6914,8 @@ MOD_CONTROL = 0x0002
 MOD_SHIFT = 0x0004
 MOD_WIN = 0x0008
 MOD_NOREPEAT = 0x4000
-_HOTKEY_ID = 0x5043
+_HOTKEY_ID = 0x5043
+
 
 
 class _EventHotKeyID(ctypes.Structure):

@@ -8,6 +8,9 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
+import time
+import traceback
 import zipfile
 import zlib
 
@@ -137,12 +140,13 @@ APP_NAME = META['app_name']
 EXE_NAME = META['exe_name']
 COMPANY = META['company']
 URL = META['url']
+SLUG = META.get('slug') or 'pirachest'
 GUID = META['upgrade_code']
 ICON = _res('icon_c.ico' if CANARY else 'icon.ico')
 TITLE_ICON = _res('dD.png')
 UNINSTALL_KEY = rf'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{GUID}}}'
-START_MENU = os.path.join(os.environ.get('APPDATA', ''), 'Microsoft', 'Windows', 'Start Menu', 'Programs')
-DESKTOP = os.path.join(os.environ.get('USERPROFILE', ''), 'Desktop')
+START_MENU = uninstaller.known_folder(uninstaller.FOLDER_PROGRAMS, os.path.join(os.environ.get('APPDATA', ''), 'Microsoft', 'Windows', 'Start Menu', 'Programs'))
+DESKTOP = uninstaller.known_folder(uninstaller.FOLDER_DESKTOP, os.path.join(os.environ.get('USERPROFILE', ''), 'Desktop'))
 PAYLOAD_MAGIC = b'PCPAY001'
 
 
@@ -302,33 +306,24 @@ def _ps_quote(value: str) -> str:
     return value.replace("'", "''")
 
 
-def _shortcut(path: str, target: str, workdir: str) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    script = (
-        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');"
-        "$s.TargetPath='%s';$s.WorkingDirectory='%s';$s.IconLocation='%s,0';$s.Save()"
-    ) % (_ps_quote(path), _ps_quote(target), _ps_quote(workdir), _ps_quote(target))
-    subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', script],
-                   creationflags=CREATE_NO_WINDOW, capture_output=True)
-
-
 def _shortcuts(root: str, desktop: bool, start_menu: bool) -> None:
     exe = os.path.join(root, EXE_NAME)
+    links = []
     if start_menu:
-        _shortcut(os.path.join(START_MENU, f'{APP_NAME}.lnk'), exe, root)
+        links.append(os.path.join(START_MENU, f'{APP_NAME}.lnk'))
     if desktop:
-        _shortcut(os.path.join(DESKTOP, f'{APP_NAME}.lnk'), exe, root)
-
-
-def _dir_size(root: str) -> int:
-    total = 0
-    for current, _dirs, files in os.walk(root):
-        for name in files:
-            try:
-                total += os.path.getsize(os.path.join(current, name))
-            except OSError:
-                pass
-    return total // 1024
+        links.append(os.path.join(DESKTOP, f'{APP_NAME}.lnk'))
+    if not links:
+        return
+    script = "$w=New-Object -ComObject WScript.Shell;"
+    for link in links:
+        os.makedirs(os.path.dirname(link), exist_ok=True)
+        script += (
+            "$s=$w.CreateShortcut('%s');$s.TargetPath='%s';$s.WorkingDirectory='%s';"
+            "$s.IconLocation='%s,0';$s.Save();"
+        ) % (_ps_quote(link), _ps_quote(exe), _ps_quote(root), _ps_quote(exe))
+    subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', script],
+                   creationflags=CREATE_NO_WINDOW, capture_output=True)
 
 
 def _same_file(path: str, info: zipfile.ZipInfo) -> bool:
@@ -347,34 +342,70 @@ def _run_app(exe: str) -> None:
 
 
 def _close_app() -> None:
-    subprocess.run(['taskkill', '/f', '/im', EXE_NAME], creationflags=CREATE_NO_WINDOW, capture_output=True)
+    subprocess.run(['taskkill', '/f', '/t', '/im', EXE_NAME], creationflags=CREATE_NO_WINDOW, capture_output=True)
+    time.sleep(0.8)
+
+
+def _check_target(root: str) -> None:
+    if uninstaller.is_protected(root):
+        raise RuntimeError(f'"{root}" is a system or personal folder. Choose a dedicated folder for {APP_NAME}.')
+    if os.path.isdir(root) and os.listdir(root):
+        if not any(os.path.isfile(os.path.join(root, n)) for n in (EXE_NAME, 'Uninstall.exe')):
+            raise RuntimeError(f'"{root}" is not empty. Choose an empty folder or a new one.')
+
+
+def _extract(archive: zipfile.ZipFile, info: zipfile.ZipInfo, target: str) -> None:
+    for attempt in range(6):
+        try:
+            with archive.open(info) as src, open(target, 'wb') as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+            return
+        except PermissionError:
+            if attempt == 0:
+                _close_app()
+            elif attempt == 5:
+                raise RuntimeError(f'Close {APP_NAME} and try again.')
+            time.sleep(0.5)
+
+
+def _prune(root: str, wanted: set[str]) -> None:
+    internal = os.path.join(root, '_internal')
+    if not os.path.isdir(internal):
+        return
+    for current, _dirs, files in os.walk(internal, topdown=False):
+        for name in files:
+            path = os.path.join(current, name)
+            if os.path.normcase(os.path.abspath(path)) not in wanted:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        try:
+            os.rmdir(current)
+        except OSError:
+            pass
 
 
 def install(root: str, desktop: bool, start_menu: bool, launch: bool, repair: bool = False, progress=None) -> None:
     root = os.path.abspath(os.path.expanduser(root))
+    _check_target(root)
     os.makedirs(root, exist_ok=True)
     source = _payload()
+    wanted: set[str] = set()
     try:
         with zipfile.ZipFile(source) as archive:
             entries = [info for info in archive.infolist() if not info.is_dir()]
             total = sum(info.file_size for info in entries) or 1
             done = 0
+            base = os.path.abspath(root) + os.sep
             for info in entries:
-                target = os.path.join(root, *info.filename.replace('\\', '/').split('/'))
-                if not os.path.abspath(target).startswith(os.path.abspath(root) + os.sep):
+                target = os.path.abspath(os.path.join(root, *info.filename.replace('\\', '/').split('/')))
+                if not os.path.normcase(target).startswith(os.path.normcase(base)):
                     continue
+                wanted.add(os.path.normcase(target))
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 if repair or not _same_file(target, info):
-                    try:
-                        with archive.open(info) as src, open(target, 'wb') as dst:
-                            shutil.copyfileobj(src, dst, 1 << 20)
-                    except PermissionError:
-                        _close_app()
-                        try:
-                            with archive.open(info) as src, open(target, 'wb') as dst:
-                                shutil.copyfileobj(src, dst, 1 << 20)
-                        except PermissionError:
-                            raise RuntimeError(f'Close {APP_NAME} and try again.')
+                    _extract(archive, info, target)
                 done += info.file_size
                 if progress:
                     progress(done, total, info.filename)
@@ -384,7 +415,8 @@ def install(root: str, desktop: bool, start_menu: bool, launch: bool, repair: bo
     exe = os.path.join(root, EXE_NAME)
     if not os.path.isfile(exe):
         raise RuntimeError(f'{EXE_NAME} is missing from the installed files.')
-    _write_registry(root, _dir_size(root))
+    _prune(root, wanted)
+    _write_registry(root, max(1, total // 1024))
     _shortcuts(root, desktop, start_menu)
     if launch:
         _run_app(exe)
@@ -409,6 +441,22 @@ def _has(*names: str) -> bool:
     return any(name in lowered for name in names)
 
 
+_MUTEXES: list = []
+
+
+def _single_instance(name: str) -> bool:
+    if not IS_WIN:
+        return True
+    import ctypes
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    handle = kernel32.CreateMutexW(None, False, f'Local\\{name}')
+    if ctypes.get_last_error() == 183:
+        return False
+    _MUTEXES.append(handle)
+    return True
+
+
 def run_silent() -> int:
     root = _arg_value('--dir=') or _read_install() or _default_dir()
     repair = _has('--repair', '--force')
@@ -416,9 +464,9 @@ def run_silent() -> int:
         install(root, not _has('--no-desktop', '--no-shortcuts'),
                 not _has('--no-start-menu', '--no-shortcuts'), _has('--launch'), repair)
     except Exception as exc:
-        log = os.path.join(os.environ.get('TEMP', os.path.expanduser('~')), 'pirachest_install_error.log')
+        log = os.path.join(tempfile.gettempdir(), f'{SLUG}_install_error.log')
         with open(log, 'w', encoding='utf-8') as fh:
-            fh.write(f'{exc}\n')
+            fh.write(f'{exc}\n\n{traceback.format_exc()}')
         return 1
     return 0
 
@@ -1082,6 +1130,8 @@ def run_gui(preview: str = '', remove: bool = False) -> int:
                 self._go(3)
                 return
             self.removed = remove
+            if remove and not demo:
+                uninstaller._schedule(uninstaller._root(), self.delete)
             self.launch_btn.setVisible(not remove and not self.checks[2].isChecked())
             self._go(2)
 
@@ -1092,7 +1142,7 @@ def run_gui(preview: str = '', remove: bool = False) -> int:
         def _uninstall(self):
             exe = os.path.join(installed, 'Uninstall.exe')
             if os.path.isfile(exe):
-                subprocess.Popen([exe], cwd=installed)
+                subprocess.Popen([exe], cwd=tempfile.gettempdir())
                 self.close()
 
         def closeEvent(self, event):
@@ -1100,8 +1150,6 @@ def run_gui(preview: str = '', remove: bool = False) -> int:
                 event.ignore()
             else:
                 self.timer.stop()
-                if self.removed and not demo:
-                    uninstaller._schedule(uninstaller._root(), self.delete)
                 event.accept()
 
     window = Window()
@@ -1131,7 +1179,10 @@ def main() -> int:
         return run_gui(remove=_has('--uninstall-ui'))
     if not IS_WIN:
         raise SystemExit('The PiraChest installer is Windows-only.')
-    if os.path.basename(sys.executable).lower().startswith('uninstall'):
+    removing = os.path.basename(sys.executable).lower().startswith('uninstall')
+    if not _single_instance(f"{SLUG}-{'remove' if removing else 'setup'}"):
+        return 1
+    if removing:
         if _has('--silent', '/s', '/quiet', '/qn'):
             return uninstaller.run_silent(_has('--delete-data', '--purge'))
         return run_gui(remove=True)
@@ -1139,10 +1190,17 @@ def main() -> int:
         root = _read_install() or _arg_value('--dir=')
         exe = os.path.join(root, 'Uninstall.exe') if root else ''
         if exe and os.path.isfile(exe):
-            subprocess.Popen([exe, *sys.argv[1:]])
+            subprocess.Popen([exe, *sys.argv[1:]], cwd=tempfile.gettempdir())
             return 0
         if root and os.path.isdir(root):
-            uninstaller.uninstall(_has('--delete-data', '--purge'), root=root)
+            try:
+                uninstaller.uninstall(_has('--delete-data', '--purge'), root=root)
+            except RuntimeError:
+                return 1
+            try:
+                os.rmdir(root)
+            except OSError:
+                pass
             return 0
         return 1
     if _has('--silent', '/s', '/quiet', '/qn'):

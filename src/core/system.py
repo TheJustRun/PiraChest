@@ -10,6 +10,41 @@ WINDOWS = sys.platform == "win32"
 MACOS = sys.platform == "darwin"
 LINUX = not WINDOWS and not MACOS
 
+# One window size policy for every OS. All sizes are in Qt device-independent pixels (what
+# QScreen.availableGeometry() reports), so the same numbers behave the same at any DPI scale.
+# The minimum is fixed; there is no maximum, so the window can be maximised or dragged to any
+# size (ultrawide, 4K, multi-monitor).
+WINDOW_DEFAULT = (1100, 740)        # smallest start size (standard and small screens)
+WINDOW_MIN = (900, 600)
+WINDOW_SCREEN_MARGIN = (40, 60)     # keep this much of the screen free at start-up
+WINDOW_START_FRACTION = (0.62, 0.74)  # preferred start size as a share of the available area
+WINDOW_START_MAX = (1560, 1020)     # large screens do not start bigger than this
+WINDOW_START_MAX_ASPECT = 1.9       # start size is never wider than this (ultrawide friendly)
+QT_WIDGET_SIZE_MAX = 16777215
+
+
+def window_metrics(avail_width: int, avail_height: int) -> tuple[int, int, int, int]:
+    """(width, height, min_width, min_height) for a screen's available area, same on all OSes.
+
+    The start size grows with the screen but is capped (size and aspect ratio), so a 4K or
+    ultrawide monitor opens a sensible window instead of a stretched one. It never exceeds the
+    screen, and the minimum shrinks only when the screen itself is smaller than WINDOW_MIN.
+    """
+    avail_w, avail_h = max(1, int(avail_width)), max(1, int(avail_height))
+    width = max(WINDOW_DEFAULT[0], min(round(avail_w * WINDOW_START_FRACTION[0]), WINDOW_START_MAX[0]))
+    height = max(WINDOW_DEFAULT[1], min(round(avail_h * WINDOW_START_FRACTION[1]), WINDOW_START_MAX[1]))
+    width = min(width, round(height * WINDOW_START_MAX_ASPECT))
+    width = max(640, min(width, avail_w - WINDOW_SCREEN_MARGIN[0]))
+    height = max(480, min(height, avail_h - WINDOW_SCREEN_MARGIN[1]))
+    width, height = min(width, avail_w), min(height, avail_h)
+    return width, height, min(WINDOW_MIN[0], width), min(WINDOW_MIN[1], height)
+
+
+def fit_size(width: int, height: int, avail_width: int, avail_height: int) -> tuple[int, int]:
+    """Shrink (never grow) a window size so it fits inside a screen's available area."""
+    return min(int(width), max(1, int(avail_width))), min(int(height), max(1, int(avail_height)))
+
+
 _ARCH_ALIASES = {
     "amd64": "x64",
     "x86_64": "x64",

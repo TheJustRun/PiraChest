@@ -2853,6 +2853,9 @@ HyperlinkLabel { color: @accent_text; }
     for role, _label in _roles
 )
 _QSS_COLOR_DECL = re.compile(r"(?<![-\w])color\s*:\s*[^;{}]+;")
+# border / border-top|bottom|left|right declarations (not border-radius, border-color, border-width).
+_BORDERLESS_SHEET = None
+_QSS_BORDER_DECL = re.compile(r"(?<![-\w])border(?:-(?:top|bottom|left|right))?\s*:\s*[^;{}]+;")
 _SCROLL_TPL = """
 QScrollBar:vertical { background: transparent; width: 11px; margin: 2px 2px 2px 0; }
 QScrollBar::handle:vertical {
@@ -2920,9 +2923,9 @@ _SETTINGS_TPL = """
           border-radius: $input_radius; color: @primary_text; padding: $input_padding; }
 %input_hover% { border: $input_border_width solid @input_border_hover; }
 %input_focus% { border: $input_border_width_focus solid @input_border_focus; }
-%btn% { background-color: @btn_bg; border: $input_border_width solid @btn_border;
+%btn% { background-color: @btn_bg; border: none;
         border-radius: $btn_radius; color: @btn_text; padding: $btn_padding; }
-%btn_hover% { background-color: @btn_hover; border: $input_border_width solid @input_border_hover; }
+%btn_hover% { background-color: @btn_hover; border: none; }
 %subtitle% { color: @primary_text; }
 %body% { color: @muted; }
 """
@@ -2933,7 +2936,7 @@ _DIALOG_TPL = """
 %titles% { color: @dialog_title_text; background: transparent; }
 %caption% { color: @dialog_body_text; background: transparent; }
 %btns% { border-radius: $btn_radius; padding: $btn_padding; }
-%btn% { background-color: @btn_bg; border: $input_border_width solid @btn_border; color: @btn_text; }
+%btn% { background-color: @btn_bg; border: none; color: @btn_text; }
 %btn_hover% { background-color: @btn_hover; }
 %primary% { color: @on_accent; }
 %inputs% { background-color: @input_bg; border: $input_border_width solid @input_border;
@@ -3140,6 +3143,8 @@ def _patch_qfluent_text_tint() -> None:
         return
     original = cls.content
     cache = {}
+    global _BORDERLESS_SHEET
+    _BORDERLESS_SHEET = getattr(cls, "BUTTON", None)
 
     def _content(self, theme=_ss.Theme.AUTO):
         if self is cls.TOOL_TIP:
@@ -3149,7 +3154,12 @@ def _patch_qfluent_text_tint() -> None:
         if out is None:
             if len(cache) > 128:
                 cache.clear()
-            out = cache[key] = _QSS_COLOR_DECL.sub("", original(self, theme))
+            out = _QSS_COLOR_DECL.sub("", original(self, theme))
+            if self is _BORDERLESS_SHEET:
+                # Buttons have no outline: drop qfluentwidgets' own button borders (the lighter
+                # edge on primary buttons, the faint edge on normal ones).
+                out = _QSS_BORDER_DECL.sub("border: none;", out)
+            cache[key] = out
         return out
 
     cls.content = _content

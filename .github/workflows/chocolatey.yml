@@ -39,11 +39,11 @@ jobs:
             "skip=false" >> $env:GITHUB_OUTPUT
           }
 
-      - name: Download installer checksum from the release
+      - name: Download checksums from the release
         if: steps.gate.outputs.skip != 'true' && env.CHOCO_KEY != ''
         shell: pwsh
         run: |
-          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern '*-Windows-x64-Setup.exe.sha256' --dir release-files
+          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern 'SHA256SUMS.txt' --dir release-files
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package and push
@@ -54,12 +54,13 @@ jobs:
           $owner = "${{ github.repository_owner }}"
           $tag = $env:TAG
 
-          $shaFile = Get-ChildItem release-files -Filter '*-Windows-x64-Setup.exe.sha256' | Select-Object -First 1
-          if (-not $shaFile) { throw "No Windows installer checksum found on release $tag." }
-          $setup = $shaFile.Name -replace '\.sha256$', ''
+          $line = Get-Content release-files/SHA256SUMS.txt | Where-Object { $_ -match '-Windows-x64-Setup\.exe\s*$' } | Select-Object -First 1
+          if (-not $line) { throw "No Windows installer checksum found on release $tag." }
+          $parts = $line.Trim() -split '\s+', 2
+          $sha = $parts[0]
+          $setup = $parts[1].TrimStart('*')
           $baseBuild = $setup -replace '^PiraChest-', '' -replace '-Windows-x64-Setup\.exe$', ''
           $ver = $baseBuild -replace '-', '.'
-          $sha = (Get-Content $shaFile.FullName).Split()[0]
           $url = "https://github.com/$repo/releases/download/$tag/$setup"
           $iconUrl = "https://github.com/$repo/releases/download/$tag/PiraChest-icon.png"
 

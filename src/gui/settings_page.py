@@ -2858,6 +2858,28 @@ class _PillButton(PillPushButton):
         painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.text())
 
 
+_DITHER_TILE = None
+
+
+def _dither_tile(side: int = 128):
+    """Cached float tile of grey (same value in R, G and B) noise in [0, 1) 8-bit levels.
+
+    Grey noise dithers brightness only, so it does not add coloured speckle the way independent
+    per-channel noise does; the larger tile keeps the repeat from showing.
+    """
+    global _DITHER_TILE
+    if _DITHER_TILE is None:
+        tile = QImage(side, side, QImage.Format.Format_RGBA32FPx4_Premultiplied)
+        tile.fill(0)
+        rng = random.Random(1)
+        for y in range(side):
+            for x in range(side):
+                n = rng.random() / 255
+                tile.setPixelColor(x, y, QColor.fromRgbF(n, n, n, 1.0))
+        _DITHER_TILE = tile
+    return _DITHER_TILE
+
+
 class _SVHue(QWidget):
     changed = Signal()
     _KNOB = 9
@@ -2899,10 +2921,22 @@ class _SVHue(QWidget):
     def _sv_image(self, size: QSize, dpr: float) -> QImage:
         key = (round(self.h, 4), size, dpr)
         if self._cache[0] != key:
-            img = QImage(size * dpr, QImage.Format.Format_ARGB32_Premultiplied)
+            img = self._render_sv(size, dpr)
             img.setDevicePixelRatio(dpr)
+            self._cache = (key, img)
+        return self._cache[1]
+
+    def _render_sv(self, size: QSize, dpr: float) -> QImage:
+        # Two stacked 8-bit gradients (white, then black, both over the hue) quantise twice and
+        # show as visible stair steps. Build the square in a float format instead and dither it
+        # by under one 8-bit level on the way down, which makes the bands disappear.
+        w, h = max(1, round(size.width() * dpr)), max(1, round(size.height() * dpr))
+        float_fmt = getattr(QImage.Format, 'Format_RGBA32FPx4_Premultiplied', None)
+        r = QRectF(0, 0, w, h)
+        img = QImage(w, h, float_fmt or QImage.Format.Format_ARGB32_Premultiplied)
+        if not img.isNull():
+            img.fill(QColor(0, 0, 0, 255))
             q = QPainter(img)
-            r = QRectF(0, 0, size.width(), size.height())
             q.fillRect(r, QColor.fromHsvF(self.h, 1, 1))
             for end, c0, c1 in ((r.topRight(), QColor(255, 255, 255), QColor(255, 255, 255, 0)),
                                 (r.bottomLeft(), QColor(0, 0, 0, 0), QColor(0, 0, 0))):
@@ -2910,9 +2944,17 @@ class _SVHue(QWidget):
                 g.setColorAt(0, c0)
                 g.setColorAt(1, c1)
                 q.fillRect(r, g)
+            if float_fmt is not None:
+                tile = _dither_tile()
+                mode = QPainter.CompositionMode
+                # Noise is 0..1 level, so first take half a level off to keep the average colour exact.
+                q.setCompositionMode(mode.CompositionMode_Difference)
+                q.fillRect(r, QColor.fromRgbF(0.5 / 255, 0.5 / 255, 0.5 / 255, 1.0))
+                q.setCompositionMode(mode.CompositionMode_Plus)
+                q.fillRect(r, QBrush(tile))
             q.end()
-            self._cache = (key, img)
-        return self._cache[1]
+            return img.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+        return QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
 
     def paintEvent(self, _) -> None:
         p = QPainter(self)

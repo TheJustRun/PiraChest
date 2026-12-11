@@ -238,6 +238,21 @@ def _tag_label(tag: str) -> str:
     return f"{label} ({nick})" if nick else label
 
 
+def _clean_notes(body: str) -> str:
+    lines = (body or "").splitlines()
+    out, skip_image = [], False
+    for line in lines:
+        if line.startswith("<!-- banner:"):
+            skip_image = True
+            continue
+        if skip_image and line.startswith("!["):
+            skip_image = False
+            continue
+        skip_image = False
+        out.append(line)
+    return "\n".join(out).lstrip("\n")
+
+
 def _checksum_asset(assets: list[dict], asset_name: str) -> dict | None:
     wanted = (f"{asset_name}.sha256", "SHA256SUMS", "checksums.txt", "SHA256SUMS.txt")
     return next((a for name in wanted for a in assets if a["name"] == name), None)
@@ -317,7 +332,7 @@ def _newest(releases: list[dict], channel: str) -> dict | None:
             "kind": picked.get("kind") or ("bundle" if host.MACOS else "onedir"),
             "os": host.os_key(),
             "arch": host.arch(),
-            "notes": release["body"],
+            "notes": _clean_notes(release["body"]),
             "canary": canary,
             "channel": "canary" if canary else "stable",
         }

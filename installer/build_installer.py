@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -12,7 +13,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
 
 from installer import read_version
 from src.core.config import APP_NAME, COMPANY_NAME, EXE_NAME, IS_CANARY, SLUG, UPGRADE_CODE
@@ -22,7 +25,8 @@ INSTALLER_SRC = os.path.join(ROOT, 'installer', 'installer.py')
 DIST = os.path.join(ROOT, 'dist', SLUG)
 VERSION_FILE = os.path.join(ROOT, 'VERSION')
 BASE_BUILD, CANARY = read_version(VERSION_FILE)
-SETUP_NAME = f'{SLUG}-{BASE_BUILD}-Windows-x64-Setup.exe'
+SETUP_STEM = f'{SLUG}-{BASE_BUILD}-Windows-x64-Setup'
+SETUP_NAME = f'{SETUP_STEM}.exe'
 PAYLOAD_MAGIC = b'PCPAY001'
 PHOTOS = os.path.join(ROOT, 'src', 'gui', 'photos')
 ICON = os.path.join(PHOTOS, 'icon_c.ico' if CANARY else 'icon.ico')
@@ -66,37 +70,42 @@ def write_meta() -> str:
     return meta
 
 
-def compile_exe(name: str, meta: str) -> str:
+def compile_exe(stem: str, meta: str) -> str:
     dist = os.path.join(BUILD_DIR, 'dist')
     command = _pyinstaller() + [
-        '--onefile', '--windowed', '--name', name, '--icon', ICON,
+        '--onefile', '--windowed', '--name', stem, '--icon', ICON,
         '--paths', os.path.dirname(INSTALLER_SRC),
         '--add-data', f'{meta}{os.pathsep}.',
         '--add-data', f'{VERSION_FILE}{os.pathsep}.',
         '--add-data', f'{ICON}{os.pathsep}.',
         '--add-data', f'{TITLE_ICON}{os.pathsep}.',
         '--distpath', dist,
-        '--workpath', os.path.join(BUILD_DIR, 'work', name),
+        '--workpath', os.path.join(BUILD_DIR, 'work', stem),
         '--specpath', BUILD_DIR,
     ]
     for module in EXCLUDES:
         command += ['--exclude-module', module]
     _run(command + [INSTALLER_SRC])
-    return os.path.join(dist, f'{name}.exe' if name == 'Uninstall' else name)
+    built = os.path.join(dist, f'{stem}.exe')
+    if not os.path.isfile(built):
+        raise FileNotFoundError(f'PyInstaller did not produce {built}')
+    return built
 
 
-def build_uninstaller(meta: str) -> str:
+def build_uninstaller(base_exe: str) -> str:
     target = os.path.join(BUILD_DIR, 'Uninstall.exe')
-    shutil.copy2(compile_exe('Uninstall', meta), target)
+    shutil.copy2(base_exe, target)
     return target
 
 
 def build_payload(uninstaller: str) -> str:
     payload = os.path.join(BUILD_DIR, 'payload.zip')
     os.makedirs(BUILD_DIR, exist_ok=True)
-    with zipfile.ZipFile(payload, 'w', zipfile.ZIP_LZMA, compresslevel=6) as archive:
+    top = os.path.abspath(DIST)
+    with zipfile.ZipFile(payload, 'w', zipfile.ZIP_LZMA) as archive:
         for current, dirs, files in os.walk(DIST):
-            dirs[:] = [d for d in dirs if d not in ('__pycache__', 'data')]
+            skip = ('__pycache__', 'data') if os.path.abspath(current) == top else ('__pycache__',)
+            dirs[:] = [d for d in dirs if d not in skip]
             for name in files:
                 if name.endswith(('.pyc', '.pyo')) or name.lower() == 'uninstall.exe':
                     continue
@@ -107,15 +116,37 @@ def build_payload(uninstaller: str) -> str:
     return payload
 
 
-def build_installer(payload: str, meta: str) -> str:
+def build_installer(base_exe: str, payload: str) -> str:
     target = os.path.join(ROOT, 'dist', SETUP_NAME)
-    shutil.copy2(compile_exe(SETUP_NAME, meta), target)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    shutil.copy2(base_exe, target)
     payload_size = os.path.getsize(payload)
     with open(payload, 'rb') as src, open(target, 'ab') as dst:
         shutil.copyfileobj(src, dst, 8 << 20)
         dst.write(struct.pack('<Q', payload_size))
         dst.write(PAYLOAD_MAGIC)
     return target
+
+
+def _sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, 'rb') as fh:
+        while chunk := fh.read(8 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify(target: str) -> None:
+    with open(target, 'rb') as fh:
+        fh.seek(-16, os.SEEK_END)
+        trailer = fh.read(16)
+    if trailer[8:] != PAYLOAD_MAGIC:
+        raise RuntimeError('payload trailer missing')
+    with zipfile.ZipFile(os.path.join(BUILD_DIR, 'payload.zip')) as archive:
+        names = set(archive.namelist())
+    missing = {EXE_NAME, 'Uninstall.exe'} - names
+    if missing:
+        raise RuntimeError(f'payload is missing: {sorted(missing)}')
 
 
 def main() -> int:
@@ -132,16 +163,20 @@ def main() -> int:
         if not os.path.isfile(path):
             print(f'[installer] missing file: {path}', file=sys.stderr)
             return 1
+    shutil.rmtree(BUILD_DIR, ignore_errors=True)
     os.makedirs(BUILD_DIR, exist_ok=True)
     meta = write_meta()
-    print('[installer] building uninstaller')
-    uninstaller = build_uninstaller(meta)
+    print('[installer] compiling setup binary')
+    base_exe = compile_exe(SETUP_STEM, meta)
+    uninstaller = build_uninstaller(base_exe)
     print('[installer] packing payload')
     payload = build_payload(uninstaller)
-    print('[installer] compiling setup')
-    target = build_installer(payload, meta)
+    print('[installer] assembling setup')
+    target = build_installer(base_exe, payload)
+    verify(target)
     shutil.rmtree(os.path.join(BUILD_DIR, 'work'), ignore_errors=True)
     print(f'[installer] done: {target}')
+    print(f'[installer] sha256: {_sha256(target)}')
     return 0
 
 

@@ -223,6 +223,10 @@ jobs:
       contents: write
       pull-requests: read
     steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/banners
+
       - uses: actions/download-artifact@v4
         with:
           path: release-files
@@ -234,7 +238,8 @@ jobs:
           mv release-files/glibc-*.txt . 2>/dev/null || true
           mv release-files/minos-*.txt . 2>/dev/null || true
           cd release-files
-          sha256sum $(ls | grep -v -e '\.sha256$' -e '^SHA256SUMS.txt$') > SHA256SUMS.txt
+          rm -f ./*.sha256
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%P\n' | sort | xargs sha256sum > SHA256SUMS.txt
 
       - name: Build release notes
         env:
@@ -284,8 +289,28 @@ jobs:
           [ -z "$MSG" ] && MSG="${{ needs.version.outputs.app_name }} ${{ needs.version.outputs.display }}."
           SLUG="${{ needs.version.outputs.slug }}"
           APP="${{ needs.version.outputs.app_name }}"
+          pick_banner() {
+            local name file
+            for name in "$@"; do
+              file=$(find .github/banners -maxdepth 1 -type f \( -iname "$name.png" -o -iname "$name.jpg" -o -iname "$name.jpeg" -o -iname "$name.webp" \) 2>/dev/null | sort | head -n1)
+              if [ -n "$file" ]; then
+                printf '%s' "$file"
+                return 0
+              fi
+            done
+            return 0
+          }
+          BANNER=$(pick_banner banner-main "banner-${{ needs.version.outputs.channel }}" banner)
+          BANNER_URL=""
+          if [ -n "$BANNER" ]; then
+            BANNER_URL="https://raw.githubusercontent.com/$REPO/${{ github.sha }}/$BANNER"
+            [ "$(stat -c %s "$BANNER")" -le 5242880 ] || echo "::warning::$BANNER is over 5 MB; keep the banner under 1 MB so the release page loads fast."
+          fi
           BASE="https://github.com/$REPO/releases/download/$TAG/$SLUG-${{ needs.version.outputs.base_build }}"
           {
+            if [ -n "$BANNER_URL" ]; then
+              printf '<!-- banner:%s -->\n![%s](%s)\n\n' "$BANNER_URL" "$APP" "$BANNER_URL"
+            fi
             printf '%s\n\n' "$MSG"
             cat <<'EOF'
           <!-- downloads -->
@@ -331,7 +356,7 @@ jobs:
           <details>
           <summary>Checksums and auto-updates</summary>
 
-          Every download has a matching `.sha256` file. The built-in updater reads `update-manifest.json`, which lists each asset with its operating system, architecture, format and SHA-256 checksum, then picks only the build that matches your OS and CPU. Downloads fall back to the GitLab and SourceForge mirrors when GitHub is unavailable.
+          All checksums are listed in `SHA256SUMS.txt`; verify a download with `sha256sum -c SHA256SUMS.txt --ignore-missing`. The built-in updater reads `update-manifest.json`, which lists each asset with its operating system, architecture, format and SHA-256 checksum, then picks only the build that matches your OS and CPU. Downloads fall back to the GitLab and SourceForge mirrors when GitHub is unavailable.
 
           </details>
           EOF
