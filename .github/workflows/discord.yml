@@ -15,6 +15,14 @@ on:
         description: "Footer name (defaults to the repository name)"
         type: string
         default: ""
+      reannounce:
+        description: "Mark the post as a re-announcement"
+        type: boolean
+        default: false
+      ping:
+        description: "Ping the announcement role"
+        type: boolean
+        default: true
   workflow_dispatch:
     inputs:
       tag:
@@ -29,6 +37,14 @@ on:
         description: "Footer name (optional)"
         type: string
         default: ""
+      reannounce:
+        description: "Re-announce: marks the post as a re-announcement"
+        type: boolean
+        default: false
+      ping:
+        description: "Ping the announcement role (untick to avoid re-pinging everyone)"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -44,6 +60,8 @@ jobs:
       TAG: ${{ inputs.tag }}
       TITLE: ${{ inputs.title }}
       APP: ${{ inputs.app_name }}
+      REANNOUNCE: ${{ inputs.reannounce }}
+      PING: ${{ inputs.ping }}
     steps:
       - name: Post release to Discord
         if: env.WEBHOOK_URL != ''
@@ -67,30 +85,42 @@ jobs:
           URL=$(jq -r '.url' <<< "$JSON")
           COLOR=289020
           [ "$(jq -r '.isPrerelease' <<< "$JSON")" = "true" ] && COLOR=16766720
-          LINKS=$(jq -r --arg notes "$URL" '
+          # One field per platform: Discord caps each field value at 1024 chars,
+          # which a single combined "Downloads" field can exceed.
+          FIELDS=$(jq -c --arg notes "$URL" '
             def pick($re): ([.assets[].url | select(test($re))][0]);
             def part($label; $re): pick($re) as $u | if $u then "[\($label)](\($u))" else empty end;
             def row($name; $parts): ($parts | map(select(. != null)) | join(" · ")) as $line
-              | if $line == "" then empty else "**\($name)**  \($line)" end;
+              | if $line == "" then empty else {name: $name, value: $line, inline: false} end;
             [ row("Windows"; [part("Installer"; "Windows-x64-Setup\\.exe$"), part("Portable"; "Windows-x64\\.zip$")]),
               row("macOS";   [part("Apple Silicon"; "macOS-arm64\\.dmg$"), part("Intel"; "macOS-x64\\.dmg$")]),
               row("Linux";   [part("x64 .deb"; "Linux-x64\\.deb$"), part("x64 AppImage"; "Linux-x64\\.AppImage$"),
                               part("arm64 .deb"; "Linux-arm64\\.deb$"), part("arm64 AppImage"; "Linux-arm64\\.AppImage$")]),
-              "[Full release notes](\($notes))" ] | join("\n")' <<< "$JSON")
+              {name: "Release notes", value: "[Full release notes](\($notes))", inline: false} ]' <<< "$JSON")
           jq -n --arg role "<@&1548027542353477743>" --arg title "$TITLE" --arg url "$URL" \
-                --arg body "$BODY" --arg links "$LINKS" --arg app "$APP" --arg banner "$BANNER" \
-                --arg tag "$TAG" --argjson color "$COLOR" '
+                --arg body "$BODY" --argjson fields "$FIELDS" --arg app "$APP" --arg banner "$BANNER" \
+                --arg tag "$TAG" --argjson color "$COLOR" \
+                --arg ping "$PING" --arg re "$REANNOUNCE" '
             def trim($n): if length > $n then (.[0:$n] | sub("\n[^\n]*$"; "")) + "\n\n..." else . end;
-            ({title: $title, url: $url, color: $color,
-              description: ($body | trim(3200)),
-              fields: [{name: "Downloads", value: $links, inline: false}],
-              timestamp: (now | todate),
-              footer: {text: "\($app) \($tag)"}}) as $main
+            ($ping != "false") as $doping
+            | ($re == "true") as $isre
+            | ({title: $title, url: $url, color: $color,
+                description: ($body | trim(3200)),
+                fields: $fields,
+                timestamp: (now | todate),
+                footer: {text: ("\($app) \($tag)" + (if $isre then " · re-announced" else "" end))}}) as $main
             | {username: "GitHub",
-               content: $role,
-               allowed_mentions: {parse: [], roles: ["1548027542353477743"]},
+               content: ([(if $doping then $role else empty end),
+                          (if $isre then "🔁 Re-announcement" else empty end)] | join(" ")),
+               allowed_mentions: (if $doping then {parse: [], roles: ["1548027542353477743"]} else {parse: []} end),
                embeds: ((if $banner != "" then [{color: $color, image: {url: $banner}}] else [] end) + [$main])}' > payload.json
-          curl -fsS --retry 3 --retry-all-errors -H "Content-Type: application/json" -d @payload.json "$WEBHOOK_URL"
+          # Show Discord's error message instead of a bare "400".
+          HTTP=$(curl -sS --retry 3 -o response.json -w '%{http_code}' \
+                      -H "Content-Type: application/json" -d @payload.json "$WEBHOOK_URL")
+          if [ "$HTTP" -lt 200 ] || [ "$HTTP" -ge 300 ]; then
+            echo "::error::Discord returned HTTP $HTTP: $(cat response.json)"
+            exit 1
+          fi
 
       - name: Skip Discord
         if: env.WEBHOOK_URL == ''
