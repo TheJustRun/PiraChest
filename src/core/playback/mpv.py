@@ -16,7 +16,7 @@ from collections import deque
 from pathlib import Path
 from typing import Callable, Optional
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, QSize, QTimer, Signal
 from PySide6.QtGui import QImage
 
 logger = logging.getLogger(__name__)
@@ -338,11 +338,12 @@ class MpvPlayer(QObject):
         ('idle-active', FORMAT_FLAG),
     )
 
-    def __init__(self, parent: Optional[QObject] = None, video: bool = False) -> None:
+    def __init__(self, parent: Optional[QObject] = None, video: bool = False, silent: bool = False) -> None:
         super().__init__(parent)
         self._lib = _Lib.get()
         self._lib_c = self._lib.lib
         self._video = bool(video)
+        self._silent = bool(silent)
         self._handle: Optional[int] = None
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -453,6 +454,9 @@ class MpvPlayer(QObject):
                          'gpu-dumb-mode': 'auto', 'hdr-compute-peak': 'no'})
         else:
             opts.update({'vid': 'no', 'vo': 'null', 'audio-display': 'no', 'demuxer-lavf-probesize': '1000000'})
+        if self._silent:
+            opts.update({'aid': 'no', 'ao': 'null', 'video-sync': 'desync', 'scale': 'bilinear', 'vd-lavc-threads': '2',
+                         'hwdec': 'videotoolbox-copy' if sys.platform == 'darwin' else 'd3d11va-copy,nvdec-copy,auto-copy'})
         for key, value in opts.items():
             lib.mpv_set_option_string(handle, key.encode(), str(value).encode())
         code = lib.mpv_initialize(handle)
@@ -765,6 +769,8 @@ class MpvPlayer(QObject):
             fwd, back, secs = ('16MiB' if self._video else '2MiB'), ('4MiB' if self._video else '0'), '10'
         else:
             fwd, back, secs = ('32MiB' if self._video else '6MiB'), ('8MiB' if self._video else '1MiB'), '20'
+        if self._silent:
+            fwd, back = '2MiB', '0'
         self._set_prop('demuxer-max-bytes', fwd)
         self._set_prop('demuxer-max-back-bytes', back)
         self._set_prop('cache-secs', secs)
@@ -1073,7 +1079,7 @@ class MpvPlayer(QObject):
     def metadata(self) -> dict:
         return dict(self._meta)
 
-    def attach_render(self, widget, get_proc_address: Callable[[str], int]) -> bool:
+    def attach_render(self, widget, get_proc_address: Callable[[str], int], sw_only: bool = False) -> bool:
         self._detach_render()
         if not self._handle:
             return False
@@ -1086,7 +1092,7 @@ class MpvPlayer(QObject):
         self._gl_init = init
         ctx = C.c_void_p()
         self._sw = False
-        for kind in (b'opengl', b'sw'):
+        for kind in ((b'sw',) if sw_only else (b'opengl', b'sw')):
             api = C.c_char_p(kind)
             params = (_MpvRenderParam * 3)(
                 _MpvRenderParam(RENDER_PARAM_API_TYPE, C.cast(api, C.c_void_p)),
@@ -1110,11 +1116,13 @@ class MpvPlayer(QObject):
             self._sw_size = (C.c_int * 2)(1, 1)
             self._sw_fmt = C.c_char_p(b'bgr0')
             self._sw_stride = C.c_size_t(0)
-            self._rf_params = (_MpvRenderParam * 5)(
+            self._rf_block = C.c_int(0)
+            self._rf_params = (_MpvRenderParam * 6)(
                 _MpvRenderParam(RENDER_PARAM_SW_SIZE, C.cast(self._sw_size, C.c_void_p)),
                 _MpvRenderParam(RENDER_PARAM_SW_FORMAT, C.cast(self._sw_fmt, C.c_void_p)),
                 _MpvRenderParam(RENDER_PARAM_SW_STRIDE, C.cast(C.pointer(self._sw_stride), C.c_void_p)),
                 _MpvRenderParam(RENDER_PARAM_SW_POINTER, None),
+                _MpvRenderParam(RENDER_PARAM_BLOCK_FOR_TARGET_TIME, C.cast(C.pointer(self._rf_block), C.c_void_p)),
                 _MpvRenderParam(0, None),
             )
             return True
@@ -1196,3 +1204,150 @@ class MpvPlayer(QObject):
             return False
         lib.mpv_render_context_report_swap(self._render)
         return True
+
+
+def decode_frames(path: str, target: Callable[[int, int], tuple[int, int]], max_frames: int = 1,
+                  budget: int = 32 * 1024 * 1024, timeout: float = 5.0) -> list[tuple[QImage, int]]:
+    core = _Lib.get()
+    lib = core.lib
+    locale.setlocale(locale.LC_NUMERIC, 'C')
+    handle = lib.mpv_create()
+    if not handle:
+        raise MpvError('mpv_create() failed')
+    ctx = C.c_void_p()
+    frames: list[tuple[QImage, float]] = []
+    duration = 0.0
+
+    def get(name: str) -> str:
+        ptr = lib.mpv_get_property_string(handle, name.encode())
+        if not ptr:
+            return ''
+        try:
+            return C.string_at(ptr).decode('utf-8', 'replace')
+        finally:
+            lib.mpv_free(ptr)
+
+    def command(*args: str) -> None:
+        lib.mpv_command(handle, (C.c_char_p * (len(args) + 1))(*(a.encode() for a in args), None))
+
+    try:
+        for key, value in (('config', 'no'), ('terminal', 'no'), ('load-scripts', 'no'), ('ytdl', 'no'),
+                           ('vo', 'libmpv'), ('ao', 'null'), ('aid', 'no'), ('sid', 'no'), ('hwdec', 'no'),
+                           ('pause', 'yes'), ('keep-open', 'yes'), ('speed', '100'), ('osd-level', '0'), ('vd-lavc-threads', '2')):
+            lib.mpv_set_option_string(handle, key.encode(), value.encode())
+        if lib.mpv_initialize(handle) < 0:
+            raise MpvError('mpv_initialize() failed')
+        api = C.c_char_p(b'sw')
+        params = (_MpvRenderParam * 2)(_MpvRenderParam(RENDER_PARAM_API_TYPE, C.cast(api, C.c_void_p)),
+                                       _MpvRenderParam(0, None))
+        if lib.mpv_render_context_create(C.byref(ctx), C.c_void_p(handle), params) < 0:
+            raise MpvError('mpv software render context unavailable')
+        size = (C.c_int * 2)()
+        fmt = C.c_char_p(b'bgr0')
+        stride = C.c_size_t()
+        block = C.c_int(0)
+        render = (_MpvRenderParam * 6)(
+            _MpvRenderParam(RENDER_PARAM_SW_SIZE, C.cast(size, C.c_void_p)),
+            _MpvRenderParam(RENDER_PARAM_SW_FORMAT, C.cast(fmt, C.c_void_p)),
+            _MpvRenderParam(RENDER_PARAM_SW_STRIDE, C.cast(C.pointer(stride), C.c_void_p)),
+            _MpvRenderParam(RENDER_PARAM_SW_POINTER, None),
+            _MpvRenderParam(RENDER_PARAM_BLOCK_FOR_TARGET_TIME, C.cast(C.pointer(block), C.c_void_p)),
+            _MpvRenderParam(0, None))
+        image = QImage()
+
+        def draw() -> bool:
+            render[3].data = C.addressof(C.c_char.from_buffer(image.bits()))
+            size[0], size[1], stride.value = image.width(), image.height(), image.bytesPerLine()
+            return lib.mpv_render_context_render(ctx, render) >= 0
+
+        fresh = False
+
+        def wait(done: Callable[[int], bool]) -> bool:
+            nonlocal fresh
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                event = lib.mpv_wait_event(handle, 0.002).contents.event_id
+                if event in (EVENT_END_FILE, EVENT_SHUTDOWN):
+                    return False
+                if lib.mpv_render_context_update(ctx) & 1 and not image.isNull():
+                    fresh = draw()
+                if done(event):
+                    return True
+            return False
+
+        command('loadfile', path)
+        if not wait(lambda event: event == EVENT_PLAYBACK_RESTART):
+            return []
+        width, height = int(get('dwidth') or 0), int(get('dheight') or 0)
+        if width <= 0 or height <= 0 or width * height > 20_000_000:
+            return []
+        image = QImage(QSize(*target(width, height)), QImage.Format.Format_RGB32)
+        duration = float(get('duration') or 0)
+        step = 1.5 / float(get('container-fps') or 25)
+        limit = max(1, min(max_frames, budget // max(1, image.sizeInBytes())))
+        while draw():
+            pos = float(get('time-pos') or 0)
+            frames.append((image.copy(), pos))
+            if len(frames) >= limit or pos + step > duration or get('eof-reached') == 'yes':
+                break
+            fresh = False
+            command('frame-step')
+            if not wait(lambda _event: get('eof-reached') == 'yes'
+                        or (fresh and get('pause') == 'yes' and float(get('time-pos') or 0) > pos)):
+                break
+            if float(get('time-pos') or 0) <= pos:
+                break
+    finally:
+        if ctx:
+            lib.mpv_render_context_free(ctx)
+        lib.mpv_terminate_destroy(handle)
+    ends = [pos for _, pos in frames[1:]]
+    if frames:
+        ends.append(frames[-1][1] + ends[-1] - frames[-2][1] if ends else duration)
+    return [(frame, round(min(0.5, max(0.02, end - pos)) * 1000)) for (frame, pos), end in zip(frames, ends)]
+
+
+class MpvFrameSink(QObject):
+    frame_ready = Signal(QImage)
+    error = Signal(str)
+
+    def __init__(self, parent: Optional[QObject] = None, max_width: int = 640, loop: bool = True) -> None:
+        super().__init__(parent)
+        self._max_w = max(16, int(max_width))
+        self._image = QImage()
+        self.player = MpvPlayer(self, video=True, silent=True)
+        self.player.error.connect(self.error)
+        self.destroyed.connect(lambda *_, player=self.player: player.close())
+        self.player.set_loop(loop)
+        if not self.player.attach_render(self, lambda _name: 0, sw_only=True):
+            self.player.close()
+            raise MpvError('mpv software render context unavailable')
+
+    def load(self, url: str) -> None:
+        self.player.load(url)
+
+    def play(self) -> None:
+        self.player.play()
+
+    def pause(self) -> None:
+        self.player.pause()
+
+    def stop(self) -> None:
+        self.player.stop()
+
+    def close(self) -> None:
+        self.player.close()
+
+    def mpv_update(self) -> None:
+        w, h = self.player.video_size()
+        if w <= 0 or h <= 0:
+            w, h = self._max_w, self._max_w * 9 // 16
+        width = max(16, min(w, self._max_w) & ~15)
+        size = QSize(width, max(2, round(width * h / w)))
+        if self._image.size() != size:
+            self._image = QImage(size, QImage.Format.Format_RGB32)
+        if self.player.render_frame_sw(self._image):
+            self.frame_ready.emit(self._image.copy())
+
+    def detach(self) -> None:
+        pass

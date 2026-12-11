@@ -38,6 +38,7 @@
     "settings.language_content": "Choose the app's display language",
     "settings.group_appearance": "Appearance",
     "settings.theme_mode_title": "Theme Mode",
+    "settings.theme_custom_header": "Custom themes",
     "settings.theme_mode_content": "Choose the app's color theme",
     "settings.animations_title": "Animations",
     "settings.animations_content": "Animate navigation, cards, panels and transitions. Turn off for instant, motion-free interactions.",
@@ -87,6 +88,8 @@
     "settings.admin_mode_content": "So you can put the app in and use it in restricted folder",
     "settings.show_console_title": "Show Debug Console",
     "settings.show_console_content": "Display a console window with debug logs and output",
+    "settings.efficiency_mode_title": "Efficiency Mode",
+    "settings.efficiency_mode_content": "Let Windows schedule PiraChest on efficient cores and lower its power use. Shows the green leaf in Task Manager.",
     "settings.check_for_updates": "Check for Updates",
     "settings.clear_cache_title": "Clear Cache & Temp Files",
     "settings.clear_cache_content": "Remove cached artwork, thumbnails, and torrent metadata to free up space",
@@ -383,6 +386,7 @@
     "music.text_alignment": "Text alignment",
     "music.unknown_artist": "Unknown Artist",
     "music.untitled": "Untitled",
+    "music.untitled_playlist": "Untitled Playlist",
     "nav.anime": "Anime",
     "nav.youtube": "YouTube",
     "settings.youtube_title": "YouTube Downloader",
@@ -2032,6 +2036,8 @@
     "tbhb.col_age": "Added",
     "tbhb.col_seeds": "↑ Seeds",
     "tbhb.col_leech": "↓ Peers",
-    "tv.player.opengl_unavailable": "Video output needs OpenGL 3.3 here. Install VLC or mpv to play it externally."
+    "tv.player.opengl_unavailable": "Video output needs OpenGL 3.3 here. Install VLC or mpv to play it externally.",
+    "notifications.opengl_missing_title": "OpenGL not available",
+    "notifications.opengl_missing_content": "OpenGL 3.3 is missing or outdated. Update your graphics drivers; shader and animated backgrounds are disabled and the app will not function fully as intended."
   }
 }

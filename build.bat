@@ -70,7 +70,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-if defined SKIP_MSI goto :done
+if defined SKIP_SETUP goto :done
 
 echo [build] Building Windows setup installer...
 python installer\build_installer.py

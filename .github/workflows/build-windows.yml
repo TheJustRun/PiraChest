@@ -77,6 +77,32 @@ jobs:
             try { ([System.Drawing.Icon]::new($ico, 256, 256)).ToBitmap().Save($png, [System.Drawing.Imaging.ImageFormat]::Png) } catch {}
           }
 
+      - name: Smoke test installer
+        shell: pwsh
+        run: |
+          $name = "${{ inputs.app_name }}"
+          $dir = Join-Path $env:LOCALAPPDATA "Programs\$name"
+          $p = Start-Process -FilePath $env:INSTALLER_PATH -ArgumentList '--silent', '--no-desktop', '--no-start-menu' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer exited $($p.ExitCode)" }
+          $exe = Join-Path $dir "$name.exe"
+          $un = Join-Path $dir 'Uninstall.exe'
+          if (-not (Test-Path $exe)) { throw "missing $exe" }
+          if (-not (Test-Path $un)) { throw "missing $un" }
+          $stale = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{5d0f2a44-9c31-4d7e-8b62-3a1c5e7f9d10}'
+          New-Item -Path $stale -Force | Out-Null
+          Set-ItemProperty -Path $stale -Name DisplayName -Value $name
+          Set-ItemProperty -Path $stale -Name InstallLocation -Value $dir
+          Set-ItemProperty -Path $stale -Name UninstallString -Value "`"$un`""
+          $p = Start-Process -FilePath $un -ArgumentList '--silent' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "uninstaller exited $($p.ExitCode)" }
+          for ($i = 0; $i -lt 20 -and (Test-Path $exe); $i++) { Start-Sleep -Milliseconds 500 }
+          if (Test-Path $exe) { throw 'app still present after uninstall' }
+          if (Test-Path $stale) { throw 'stale upgrade-code entry remains after uninstall' }
+          foreach ($key in Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue) {
+            $item = Get-ItemProperty $key.PSPath -ErrorAction SilentlyContinue
+            if ($item.DisplayName -eq $name) { throw 'registry entry remains after uninstall' }
+          }
+
       - name: Zip + checksums
         shell: pwsh
         run: |
@@ -104,6 +130,7 @@ jobs:
         with:
           name: windows-package
           path: package/*
+          compression-level: 0
           if-no-files-found: error
           retention-days: 3
 

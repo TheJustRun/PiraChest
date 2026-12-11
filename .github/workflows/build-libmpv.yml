@@ -102,6 +102,7 @@ jobs:
         with:
           name: libmpv-win-x64
           path: src/vendor/mpv/win-x64/*
+          compression-level: 0
 
   linux:
     name: libmpv (Linux ${{ matrix.id }})
@@ -182,6 +183,7 @@ jobs:
         with:
           name: libmpv-linux-${{ matrix.id }}
           path: src/vendor/mpv/linux-${{ matrix.id }}/*
+          compression-level: 0
 
   macos:
     name: libmpv (macOS ${{ matrix.id }})
@@ -290,3 +292,4 @@ jobs:
         with:
           name: libmpv-mac-${{ matrix.id }}
           path: src/vendor/mpv/mac-${{ matrix.id }}/*
+          compression-level: 0

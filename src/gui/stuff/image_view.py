@@ -5,13 +5,13 @@ import re
 import threading
 import urllib.request
 from contextlib import suppress
-from PySide6.QtCore import Qt, QEvent, QUrl, QElapsedTimer, QEasingCurve, QPointF, QRectF, QTimer, QObject, Signal, QVariantAnimation, QAbstractAnimation
-from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
+from PySide6.QtCore import Qt, QEvent, QElapsedTimer, QEasingCurve, QPointF, QRect, QRectF, QSize, QSizeF, QTimer, QObject, Signal, QVariantAnimation, QAbstractAnimation
 from PySide6.QtGui import QColor, QFont, QCursor, QFontMetrics, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
 from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton, QWidget
 from qfluentwidgets import InfoBar, InfoBarPosition, isDarkTheme
 from shiboken6 import isValid
 from src.core.artwork import FIT, image_file, images
+from src.core.playback import MpvError, MpvFrameSink
 from src.core.theme import LAYOUT, animations_enabled, palette, register_theme_refresh, to_color
 from src.core.translations import tr
 
@@ -122,7 +122,7 @@ class TiltMixin:
         moving = False
         for i in (0, 1):
             d = self._ttar[i] - self._tcur[i]
-            if abs(d) < 0.0015:
+            if abs(d) < 0.003:
                 self._tcur[i] = self._ttar[i]
             else:
                 self._tcur[i] += d * k
@@ -358,6 +358,8 @@ class ImageViewer(TiltMixin, QWidget):
         self._z0 = self._z1 = (1.0, QPointF(_ZERO))
         self._bar = QRectF()
         self._art = self._shadow = None
+        self._stg = self._bgd = None
+        self._solid = False
         self._label = ''
         self._f_bar = QFont(self.font())
         self._f_bar.setPixelSize(13)
@@ -390,11 +392,12 @@ class ImageViewer(TiltMixin, QWidget):
         if parent is not None:
             parent.installEventFilter(self)
             self.setGeometry(parent.rect())
+            self._bgd = self._snap(parent)
         self._sync()
         register_theme_refresh(self, self._retheme)
 
     def _retheme(self) -> None:
-        self._shadow = None
+        self._shadow = self._stg = None
         self.update()
         for b in (self._close, self._out, self._in, self._fit, self._dl):
             b.update()
@@ -499,6 +502,8 @@ class ImageViewer(TiltMixin, QWidget):
 
     def _on_anim(self, v) -> None:
         self._t = float(v)
+        if self._t >= 1.0 and not self._closing:
+            self._set_solid(True)
         self.update()
 
     def _on_anim_finished(self) -> None:
@@ -507,6 +512,8 @@ class ImageViewer(TiltMixin, QWidget):
 
     def _end(self) -> None:
         self.hide()
+        self._bgd = self._stg = None
+        self._solid = False
         self.finished.emit(0)
         self.deleteLater()
 
@@ -514,6 +521,7 @@ class ImageViewer(TiltMixin, QWidget):
         if self._closing:
             return
         self._closing = True
+        self._set_solid(False)
         self._anim.stop()
         if not animations_enabled():
             self._end()
@@ -553,15 +561,17 @@ class ImageViewer(TiltMixin, QWidget):
         self.raise_()
         self.setFocus(Qt.FocusReason.PopupFocusReason)
         if animations_enabled():
+            self._set_solid(False)
             self._anim.setDirection(QAbstractAnimation.Direction.Forward)
             self._anim.start()
         else:
             self._t = 1.0
+            self._set_solid(True)
         self._request()
 
     def hideEvent(self, e) -> None:
         self._tilt_hide()
-        self._art = self._shadow = None
+        self._art = self._shadow = self._stg = None
         images.release(self)
         super().hideEvent(e)
 
@@ -581,7 +591,7 @@ class ImageViewer(TiltMixin, QWidget):
         return False
 
     def _tilt_update(self) -> None:
-        self.update(self._target_rect().adjusted(-90, -90, 90, 90).toRect())
+        self.update(self._target_rect().toAlignedRect().adjusted(-2, -2, 2, 2))
 
     def _fit_art(self, rect: QRectF, r: float) -> QPixmap:
         dpr = self.devicePixelRatioF()
@@ -617,16 +627,107 @@ class ImageViewer(TiltMixin, QWidget):
             self._shadow = (key, big)
         return self._shadow[1]
 
+    def _set_solid(self, on: bool) -> None:
+        on = bool(on) and self._bgd is not None
+        if on != self._solid:
+            self._solid = on
+            self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, on)
+            self.update()
+
+    def _snap(self, parent):
+        try:
+            bg = parent.grab()
+        except Exception:
+            return None
+        if bg.isNull():
+            return None
+        base = QColor(_c('page_bg'))
+        base.setAlpha(255)
+        out = QPixmap(bg.size())
+        out.setDevicePixelRatio(bg.devicePixelRatio())
+        out.fill(base)
+        q = QPainter(out)
+        q.drawPixmap(0, 0, bg)
+        q.fillRect(QRect(0, 0, bg.width(), bg.height()), _c('page_bg', self._DIM))
+        q.end()
+        return out
+
+    def _backdrop(self) -> QPixmap:
+        d = self.devicePixelRatioF()
+        want = QSize(round(self.width() * d), round(self.height() * d))
+        if self._bgd.size() != want and not want.isEmpty():
+            self._bgd = self._bgd.scaled(want, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation)
+            self._bgd.setDevicePixelRatio(d)
+            self._stg = None
+        return self._bgd
+
+    def _stage_pm(self, rect: QRectF, r: float):
+        d = self.devicePixelRatioF()
+        key = (rect.x(), rect.y(), rect.width(), rect.height(), r, d)
+        if self._stg is None or self._stg[0] != key:
+            sh = self._fit_shadow(rect, r)
+            tl = rect.topLeft() - QPointF(_PAD, _PAD)
+            w, h = sh.width() / d, sh.height() / d
+            pm = QPixmap(sh.size())
+            pm.setDevicePixelRatio(d)
+            base = QColor(_c('page_bg'))
+            base.setAlpha(255)
+            pm.fill(base)
+            q = QPainter(pm)
+            q.drawPixmap(QRectF(0, 0, w, h), self._bgd, QRectF(tl.x() * d, tl.y() * d, w * d, h * d))
+            q.drawPixmap(QPointF(0, 0), sh)
+            q.end()
+            self._stg = (key, pm, tl)
+        return self._stg[1], self._stg[2]
+
+    def _paint_chrome(self, p: QPainter, dirty) -> None:
+        if dirty.intersects(self._bar.toAlignedRect()):
+            bar = QPainterPath()
+            bar.addRoundedRect(self._bar, 26, 26)
+            p.fillPath(bar, _c('card_bg', 238))
+            p.setPen(QPen(_c('surface_border'), 1))
+            p.drawPath(bar)
+            p.setPen(_c('primary_text', 220))
+            p.setFont(self._f_bar)
+            p.drawText(QRectF(self._bar.x() + 44, self._bar.y(), 64, self._bar.height()), Qt.AlignmentFlag.AlignCenter, self._label)
+        if self._title:
+            area = QRectF(28, 18, self.width() - 110, 40)
+            if dirty.intersects(area.toAlignedRect()):
+                p.setFont(self._f_title)
+                p.setPen(_c('primary_text'))
+                p.drawText(area, int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
+                           QFontMetrics(self._f_title).elidedText(self._title, Qt.TextElideMode.ElideRight, self.width() - 110))
+
     def paintEvent(self, ev) -> None:
         p = QPainter(self)
         p.setRenderHints(_AA)
-        t, rect, zoomed, r = self._t, self._target_rect(), self._zoom > 1.001, _radius()
+        t, rect, zoomed, r, dirty, pm = self._t, self._target_rect(), self._zoom > 1.001, _radius(), ev.rect(), self._pix
+        d = self.devicePixelRatioF()
         if not zoomed:
-            d = self.devicePixelRatioF()
             rect = QRectF(round(rect.x() * d) / d, round(rect.y() * d) / d, round(rect.width() * d) / d, round(rect.height() * d) / d)
-        p.fillRect(ev.rect(), _c('page_bg', int(self._DIM * t)))
+        if self._solid:
+            bg = self._backdrop()
+            if pm is not None and not zoomed:
+                sp, tl = self._stage_pm(rect, r)
+                if not QRectF(tl, QSizeF(sp.width() / d, sp.height() / d)).contains(QRectF(dirty)):
+                    p.drawPixmap(0, 0, bg)
+                p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+                p.drawPixmap(tl, sp)
+                p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+                art = self._fit_art(rect, r)
+                if self._tilt_at_rest():
+                    p.drawPixmap(rect.topLeft(), art)
+                else:
+                    p.setTransform(_tilt_xf(rect, self._tcur[0], self._tcur[1], self._TILT_K))
+                    p.drawPixmap(rect.topLeft(), art)
+                    p.resetTransform()
+                self._paint_chrome(p, dirty)
+                p.end()
+                return
+            p.drawPixmap(0, 0, bg)
+        else:
+            p.fillRect(dirty, _c('page_bg', int(self._DIM * t)))
         p.setOpacity(t)
-        pm = self._pix
         path = QPainterPath()
         path.addRoundedRect(rect, r, r)
         if pm is None:
@@ -646,31 +747,13 @@ class ImageViewer(TiltMixin, QWidget):
                 p.scale(s, s)
                 p.translate(-c.x(), -c.y())
             shadow, art = self._fit_shadow(rect, r), self._fit_art(rect, r)
-            if self._tilt_at_rest():
-                p.drawPixmap(rect.topLeft() - QPointF(_PAD, _PAD), shadow)
-                p.drawPixmap(rect.topLeft(), art)
-            else:
-                self._tilt_art_paint(p, art, shadow, rect)
+            p.drawPixmap(rect.topLeft() - QPointF(_PAD, _PAD), shadow)
+            if not self._tilt_at_rest():
+                p.setTransform(_tilt_xf(rect, self._tcur[0], self._tcur[1], self._TILT_K), True)
+            p.drawPixmap(rect.topLeft(), art)
             p.resetTransform()
-        bar = QPainterPath()
-        bar.addRoundedRect(self._bar, 26, 26)
-        p.fillPath(bar, _c('card_bg', 238))
-        p.setPen(QPen(_c('surface_border'), 1))
-        p.drawPath(bar)
-        p.setPen(_c('primary_text', 220))
-        p.setFont(self._f_bar)
-        p.drawText(QRectF(self._bar.x() + 44, self._bar.y(), 64, self._bar.height()), Qt.AlignmentFlag.AlignCenter, self._label)
-        if self._title:
-            p.setFont(self._f_title)
-            p.setPen(_c('primary_text'))
-            p.drawText(QRectF(28, 18, self.width() - 110, 40), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
-                       QFontMetrics(self._f_title).elidedText(self._title, Qt.TextElideMode.ElideRight, self.width() - 110))
+        self._paint_chrome(p, dirty)
         p.end()
-
-    def _tilt_art_paint(self, p: QPainter, art: QPixmap, shadow: QPixmap, rect: QRectF) -> None:
-        p.setTransform(_tilt_xf(rect, self._tcur[0], self._tcur[1], self._TILT_K), True)
-        p.drawPixmap(rect.topLeft() - QPointF(_PAD, _PAD), shadow)
-        p.drawPixmap(rect.topLeft(), art)
 
     def mousePressEvent(self, e) -> None:
         if e.button() == Qt.MouseButton.LeftButton:
@@ -746,23 +829,23 @@ class VideoViewer(ImageViewer):
         self._up = self._live = True
         self._dl._kind = 'pause'
         self._dl.setToolTip(tr('lightbox.pause', default='Pause'))
-        self._player = QMediaPlayer(self)
-        self._player.setLoops(QMediaPlayer.Loops.Infinite)
-        self._sink = QVideoSink(self)
-        self._player.setVideoSink(self._sink)
-        self._sink.videoFrameChanged.connect(self._frame)
+        self._playing = True
+        try:
+            self._player = MpvFrameSink(self, max_width=min(1280, round(max(640, self.width()) * self.devicePixelRatioF())))
+        except MpvError:
+            self._player = None
+            return
+        self._player.frame_ready.connect(self._frame)
         downloader.video_ready.connect(self._on_video)
         downloader.request(video_url)
 
     def _on_video(self, url: str, path: str) -> None:
-        if url == self._url:
-            self._player.setSource(QUrl.fromLocalFile(path))
-            self._player.play()
+        if url == self._url and self._player is not None:
+            self._player.load(path)
+            if not self._playing:
+                self._player.pause()
 
-    def _frame(self, frame=None) -> None:
-        image = frame.toImage() if frame is not None and frame.isValid() else None
-        if image is None or image.isNull():
-            return
+    def _frame(self, image: QImage) -> None:
         self._vf = image
         if self._pix is None:
             self.update()
@@ -770,10 +853,12 @@ class VideoViewer(ImageViewer):
             self._tilt_update()
 
     def _action(self) -> None:
-        playing = self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
-        (self._player.pause if playing else self._player.play)()
-        self._dl._kind = 'play' if playing else 'pause'
-        self._dl.setToolTip(tr('lightbox.play' if playing else 'lightbox.pause', default='Play' if playing else 'Pause'))
+        if self._player is None:
+            return
+        self._playing = not self._playing
+        (self._player.play if self._playing else self._player.pause)()
+        self._dl._kind = 'pause' if self._playing else 'play'
+        self._dl.setToolTip(tr(f'lightbox.{self._dl._kind}', default=self._dl._kind.title()))
         self._dl.update()
 
     def keyPressEvent(self, e) -> None:
@@ -793,10 +878,8 @@ class VideoViewer(ImageViewer):
     def _end(self) -> None:
         with suppress(TypeError, RuntimeError):
             self._downloader.video_ready.disconnect(self._on_video)
-        with suppress(TypeError, RuntimeError):
-            self._sink.videoFrameChanged.disconnect(self._frame)
-        self._player.stop()
-        self._player.setSource(QUrl())
+        if self._player is not None:
+            self._player.close()
         super()._end()
 
 

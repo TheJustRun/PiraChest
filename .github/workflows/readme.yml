@@ -58,9 +58,9 @@ jobs:
             exit 0
           fi
 
-          MSI="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '[.assets[].name | select(endswith("-Windows-x64-Setup.exe"))][0] // empty')"
-          [ -n "$MSI" ] || { echo "::error::No Windows installer found on $TAG."; exit 1; }
-          PREFIX="${MSI%-Windows-x64-Setup.exe}"
+          SETUP="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '[.assets[].name | select(endswith("-Windows-x64-Setup.exe"))][0] // empty')"
+          [ -n "$SETUP" ] || { echo "::error::No Windows installer found on $TAG."; exit 1; }
+          PREFIX="${SETUP%-Windows-x64-Setup.exe}"
           BASE="https://github.com/$REPO/releases/download/$TAG/$PREFIX"
           VERSION="${TAG#v}"
 

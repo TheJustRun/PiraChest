@@ -171,7 +171,7 @@ jobs:
                   continue
               name = path.name
               low = name.lower()
-              if low.endswith('.sha256') or low.endswith('.msi') or name == 'update-manifest.json':
+              if low.endswith('.sha256') or name == 'update-manifest.json':
                   continue
               if low.endswith(('.dmg', '.deb', '.rpm', '.appimage', '.pkg', '.exe', '.flatpak', '.snap')):
                   continue

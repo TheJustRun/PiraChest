@@ -228,6 +228,30 @@ def set_startup(name: str, command: list[str], enabled: bool) -> bool:
         return False
 
 
+def set_efficiency_mode(enabled: bool) -> bool:
+    if not WINDOWS:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _PowerThrottlingState(ctypes.Structure):
+            _fields_ = [("Version", wintypes.ULONG), ("ControlMask", wintypes.ULONG), ("StateMask", wintypes.ULONG)]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.SetProcessInformation.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+        k32.SetProcessInformation.restype = wintypes.BOOL
+        k32.SetPriorityClass.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        k32.SetPriorityClass.restype = wintypes.BOOL
+        handle = k32.GetCurrentProcess()
+        k32.SetPriorityClass(handle, 0x40 if enabled else 0x20)
+        state = _PowerThrottlingState(1, 0x1, 0x1 if enabled else 0x0)
+        return bool(k32.SetProcessInformation(handle, 4, ctypes.byref(state), ctypes.sizeof(state)))
+    except Exception:
+        return False
+
+
 def release_input_state() -> None:
     if WINDOWS:
         try:

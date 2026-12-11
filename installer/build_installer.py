@@ -18,7 +18,6 @@ from installer import read_version
 from src.core.config import APP_NAME, COMPANY_NAME, EXE_NAME, IS_CANARY, SLUG, UPGRADE_CODE
 
 BUILD_DIR = os.path.join(ROOT, 'build', 'installer')
-UNINSTALLER_SRC = os.path.join(ROOT, 'installer', 'uninstaller.py')
 INSTALLER_SRC = os.path.join(ROOT, 'installer', 'installer.py')
 DIST = os.path.join(ROOT, 'dist', SLUG)
 VERSION_FILE = os.path.join(ROOT, 'VERSION')
@@ -53,36 +52,7 @@ def _pyinstaller() -> list[str]:
     return [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--noupx', '--optimize', '2']
 
 
-def build_uninstaller() -> str:
-    dist = os.path.join(BUILD_DIR, 'uninstaller-dist')
-    _run(_pyinstaller() + [
-        '--onefile', '--windowed', '--name', 'Uninstall', '--icon', ICON,
-        '--distpath', dist,
-        '--workpath', os.path.join(BUILD_DIR, 'uninstaller-work'),
-        '--specpath', BUILD_DIR,
-        UNINSTALLER_SRC,
-    ])
-    source = os.path.join(dist, 'Uninstall.exe')
-    target = os.path.join(DIST, 'Uninstall.exe')
-    shutil.copy2(source, target)
-    return target
-
-
-def build_payload() -> str:
-    payload = os.path.join(BUILD_DIR, 'payload.zip')
-    os.makedirs(BUILD_DIR, exist_ok=True)
-    with zipfile.ZipFile(payload, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-        for current, dirs, files in os.walk(DIST):
-            dirs[:] = [d for d in dirs if d not in ('__pycache__', 'data')]
-            for name in files:
-                if name.endswith(('.pyc', '.pyo')):
-                    continue
-                path = os.path.join(current, name)
-                archive.write(path, os.path.relpath(path, DIST).replace('\\', '/'))
-    return payload
-
-
-def build_installer(payload: str) -> str:
+def write_meta() -> str:
     meta = os.path.join(BUILD_DIR, 'installer_meta.json')
     with open(meta, 'w', encoding='utf-8') as fh:
         json.dump({
@@ -91,26 +61,55 @@ def build_installer(payload: str) -> str:
             'slug': SLUG,
             'upgrade_code': UPGRADE_CODE,
             'company': COMPANY_NAME,
-            'url': 'https://github.com/PiraChest/PiraChest',
+            'url': 'https://github.com/TheJustRun/PiraChest',
         }, fh, indent=2)
+    return meta
+
+
+def compile_exe(name: str, meta: str) -> str:
     dist = os.path.join(BUILD_DIR, 'dist')
     command = _pyinstaller() + [
-        '--onefile', '--windowed', '--name', SETUP_NAME, '--icon', ICON,
+        '--onefile', '--windowed', '--name', name, '--icon', ICON,
+        '--paths', os.path.dirname(INSTALLER_SRC),
         '--add-data', f'{meta}{os.pathsep}.',
         '--add-data', f'{VERSION_FILE}{os.pathsep}.',
         '--add-data', f'{ICON}{os.pathsep}.',
         '--add-data', f'{TITLE_ICON}{os.pathsep}.',
         '--distpath', dist,
-        '--workpath', os.path.join(BUILD_DIR, 'work'),
+        '--workpath', os.path.join(BUILD_DIR, 'work', name),
         '--specpath', BUILD_DIR,
     ]
     for module in EXCLUDES:
         command += ['--exclude-module', module]
-    command.append(INSTALLER_SRC)
-    _run(command)
-    source = os.path.join(dist, SETUP_NAME)
+    _run(command + [INSTALLER_SRC])
+    return os.path.join(dist, f'{name}.exe' if name == 'Uninstall' else name)
+
+
+def build_uninstaller(meta: str) -> str:
+    target = os.path.join(BUILD_DIR, 'Uninstall.exe')
+    shutil.copy2(compile_exe('Uninstall', meta), target)
+    return target
+
+
+def build_payload(uninstaller: str) -> str:
+    payload = os.path.join(BUILD_DIR, 'payload.zip')
+    os.makedirs(BUILD_DIR, exist_ok=True)
+    with zipfile.ZipFile(payload, 'w', zipfile.ZIP_LZMA, compresslevel=6) as archive:
+        for current, dirs, files in os.walk(DIST):
+            dirs[:] = [d for d in dirs if d not in ('__pycache__', 'data')]
+            for name in files:
+                if name.endswith(('.pyc', '.pyo')) or name.lower() == 'uninstall.exe':
+                    continue
+                path = os.path.join(current, name)
+                archive.write(path, os.path.relpath(path, DIST).replace('\\', '/'))
+        if os.path.isfile(uninstaller):
+            archive.write(uninstaller, 'Uninstall.exe')
+    return payload
+
+
+def build_installer(payload: str, meta: str) -> str:
     target = os.path.join(ROOT, 'dist', SETUP_NAME)
-    shutil.copy2(source, target)
+    shutil.copy2(compile_exe(SETUP_NAME, meta), target)
     payload_size = os.path.getsize(payload)
     with open(payload, 'rb') as src, open(target, 'ab') as dst:
         shutil.copyfileobj(src, dst, 8 << 20)
@@ -134,14 +133,14 @@ def main() -> int:
             print(f'[installer] missing file: {path}', file=sys.stderr)
             return 1
     os.makedirs(BUILD_DIR, exist_ok=True)
+    meta = write_meta()
     print('[installer] building uninstaller')
-    build_uninstaller()
+    uninstaller = build_uninstaller(meta)
     print('[installer] packing payload')
-    payload = build_payload()
+    payload = build_payload(uninstaller)
     print('[installer] compiling setup')
-    target = build_installer(payload)
+    target = build_installer(payload, meta)
     shutil.rmtree(os.path.join(BUILD_DIR, 'work'), ignore_errors=True)
-    shutil.rmtree(os.path.join(BUILD_DIR, 'uninstaller-work'), ignore_errors=True)
     print(f'[installer] done: {target}')
     return 0
 

@@ -1778,6 +1778,7 @@ class _ScaleToFillIconEngine(QIconEngine):
 
 _pix_cache = _LRU(128)
 _tinted = _LRU(256)
+_filled = _LRU(32)
 _fluent_qicons = _LRU(512)
 
 
@@ -1868,6 +1869,14 @@ def tinted_icon(icon, color, size: int = 20) -> QIcon:
 
 
 def filled_icon(icon, bake: int = 128) -> QIcon:
+    try:
+        key = (icon, bake)
+        hit = _filled.fetch(key)
+    except TypeError:
+        key = None
+        hit = None
+    if hit is not None:
+        return QIcon(hit)
     from collections import deque
     try:
         base = icon.icon(color=QColor("white")) if hasattr(icon, "icon") else QIcon(icon)
@@ -1875,6 +1884,8 @@ def filled_icon(icon, bake: int = 128) -> QIcon:
         base = icon if isinstance(icon, QIcon) else QIcon()
     mask = base.pixmap(QSize(bake, bake)).toImage().convertToFormat(QImage.Format.Format_Alpha8)
     if mask.isNull():
+        if key is not None:
+            _filled.put(key, base)
         return base
     w, h, bpl = mask.width(), mask.height(), mask.bytesPerLine()
     data = bytearray(mask.constBits())
@@ -1901,7 +1912,10 @@ def filled_icon(icon, bake: int = 128) -> QIcon:
             if not outside[y * w + x]:
                 data[row + x] = 255
     solid = QImage(bytes(data), w, h, bpl, QImage.Format.Format_Alpha8).convertToFormat(QImage.Format.Format_ARGB32)
-    return QIcon(QPixmap.fromImage(solid))
+    out = QIcon(QPixmap.fromImage(solid))
+    if key is not None:
+        _filled.put(key, out)
+    return QIcon(out)
 
 
 def trimmed_icon(pixmap: QPixmap, fill: float = 0.88, bake: int = 128) -> QIcon:
@@ -1912,7 +1926,7 @@ def trimmed_icon(pixmap: QPixmap, fill: float = 0.88, bake: int = 128) -> QIcon:
         w, h, bpl = alpha.width(), alpha.height(), alpha.bytesPerLine()
         data = bytes(alpha.constBits())
         rows = [y for y in range(h) if max(data[y * bpl:y * bpl + w]) > 8]
-        cols = [x for x in range(w) if max(data[x:h * bpl:bpl]) > 8]
+        cols = [x for x in range(w) if max(data[x:w * bpl:bpl]) > 8]
         if rows and cols:
             box = QRect(cols[0], rows[0], cols[-1] - cols[0] + 1, rows[-1] - rows[0] + 1)
     if box.isEmpty():
@@ -1927,44 +1941,6 @@ def trimmed_icon(pixmap: QPixmap, fill: float = 0.88, bake: int = 128) -> QIcon:
     p.drawImage((bake - glyph.width()) // 2, (bake - glyph.height()) // 2, glyph)
     p.end()
     return QIcon(canvas)
-
-
-def _heart_pixmap(size: int, filled: bool) -> QPixmap:
-    bake = max(int(size) * 2, 48)
-    pix = QPixmap(bake, bake)
-    pix.fill(Qt.GlobalColor.transparent)
-    path = QPainterPath()
-    path.moveTo(12.0, 20.7)
-    path.cubicTo(10.4, 19.1, 2.8, 13.2, 2.8, 8.2)
-    path.cubicTo(2.8, 5.2, 5.2, 2.8, 8.2, 2.8)
-    path.cubicTo(10.0, 2.8, 11.4, 3.7, 12.0, 5.1)
-    path.cubicTo(12.6, 3.7, 14.0, 2.8, 15.8, 2.8)
-    path.cubicTo(18.8, 2.8, 21.2, 5.2, 21.2, 8.2)
-    path.cubicTo(21.2, 13.2, 13.6, 19.1, 12.0, 20.7)
-    path.closeSubpath()
-    p = QPainter(pix)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.scale(bake / 24.0, bake / 24.0)
-    if filled:
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#ffffff"))
-    else:
-        pen = QPen(QColor("#ffffff"), 1.8)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        p.setPen(pen)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-    p.drawPath(path)
-    p.end()
-    return pix
-
-
-def filled_heart_icon(size: int = 20) -> QIcon:
-    return QIcon(_ScaleToFillIconEngine(_heart_pixmap(size, True)))
-
-
-def outline_heart_icon(size: int = 20) -> QIcon:
-    return QIcon(_ScaleToFillIconEngine(_heart_pixmap(size, False)))
 
 
 class _RefreshBus(QObject):
@@ -2054,23 +2030,36 @@ def _flat_surfaces(pal: dict) -> dict:
         pal[key + "_gradient"] = f"qlineargradient(x1:0, y1:0, x2:0, y2:1, {stops})"
     h, s, l, _ = to_color(pal["dialog_bg"]).getHslF()
     h = max(h, 0.0)
-    up, down = (0.05, 0.13) if l > 0.5 else (0.11, 0.06)
+    light = l > 0.5
+    up, down = (0.04, 0.09) if light else (0.035, 0.05)
     top = QColor.fromHslF(h, min(s * 1.15, 1.0), min(l + up, 1.0)).name()
-    bottom = QColor.fromHslF(h, s, max(l - down, 0.0)).name()
+    bottom = QColor.fromHslF(h, min(s * (1.15 if light else 1.0), 1.0), max(l - down, 0.0)).name()
     _set_dialog_gradient(pal, top, bottom)
     return pal
 
 
+@functools.lru_cache(maxsize=32)
+def _eased_stops(top: str, bottom: str, steps: int = 12) -> tuple:
+    a, b = to_color(top), to_color(bottom)
+    out = []
+    for i in range(steps + 1):
+        t = i / steps
+        e = t ** 3
+        out.append((t, QColor.fromRgbF(*(x + (y - x) * e for x, y in zip(a.getRgbF()[:3], b.getRgbF()[:3])))))
+    return tuple(out)
+
+
 def _set_dialog_gradient(pal: dict, top: str, bottom: str) -> None:
     pal["dialog_top"], pal["dialog_bottom"] = top, bottom
-    pal["dialog_bg_gradient"] = f"qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {top}, stop:1 {bottom})"
+    stops = ", ".join(f"stop:{t:.3f} {c.name()}" for t, c in _eased_stops(top, bottom))
+    pal["dialog_bg_gradient"] = f"qlineargradient(x1:0, y1:0, x2:0, y2:1, {stops})"
 
 
 def dialog_gradient(rect) -> QLinearGradient:
     pal = palette()
     gradient = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
-    gradient.setColorAt(0.0, to_color(pal["dialog_top"]))
-    gradient.setColorAt(1.0, to_color(pal["dialog_bottom"]))
+    for t, c in _eased_stops(pal["dialog_top"], pal["dialog_bottom"]):
+        gradient.setColorAt(t, c)
     return gradient
 
 
@@ -2955,6 +2944,14 @@ _DIALOG_TPL = """
 #pirachestDialogBody { border-radius: $dialog_radius; }
 """
 
+_SELECTION_TPL = """
+QLineEdit, QTextEdit, QPlainTextEdit, QTextBrowser, QAbstractItemView {
+    selection-background-color: @accent;
+    selection-color: @on_accent;
+}
+QLabel { selection-background-color: @accent; selection-color: @on_accent; }
+"""
+
 
 def base_text_qss() -> str:
     return manager.qss(("base_text",), _BASE_TEXT_TPL)
@@ -2970,6 +2967,10 @@ def scroll_area_qss() -> str:
 
 def popup_qss() -> str:
     return manager.qss(("popup",), _POPUP_TPL)
+
+
+def selection_qss() -> str:
+    return manager.qss(("selection",), _SELECTION_TPL)
 
 
 def settings_qss(page_object_names: tuple = ("#settingsPage", "#aboutPage")) -> str:
@@ -3038,7 +3039,7 @@ def global_app_qss() -> str:
     _install_integration()
     return "\n".join(s for s in (base_text_qss(), qfluent_text_tint_qss(),
                                  scroll_area_qss(), popup_qss(), dialog_qss(),
-                                 surface_qss(), custom_theme_qss()) if s)
+                                 selection_qss(), surface_qss(), custom_theme_qss()) if s)
 
 
 def _qhex(c: QColor) -> str:
@@ -3992,7 +3993,7 @@ class _BlurBehind(Structure):
     _fields_ = [("flags", c_uint), ("enable", c_int), ("region", c_void_p), ("transition", c_int)]
 
 
-_CORNER_PREF = {"default": 0, "square": 1, "round": 2, "small": 3}
+_CORNER_PREF = {"default": 2, "square": 1, "round": 2, "small": 3}
 
 
 class DwmBackdrop:

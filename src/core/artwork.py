@@ -28,14 +28,14 @@ _STORE = os.path.join(paths.cache_dir, 'images')
 _MAX_BYTES = 16 * 1024 * 1024
 _PIXMAP_BUDGET = 64 * 1024 * 1024
 _DISK_BUDGET = 512 * 1024 * 1024
-_MISS_TTL = 6.0
+_MISS_TTL = 120.0
+_MISS_TTL_GONE = 6 * 3600.0
 _COOLDOWN = 5.0
 _TOUCH_AFTER = 6 * 3600.0
 _SWATCH = 40
 _THUMB = 512
 _LQ_DPR = 1.25
 _COLOR_LIMIT = 512
-_AVIF_MAX_PIXELS = 20_000_000
 _AVIF_ANIM_WIDTH = 480
 _AVIF_ANIM_FRAMES = 120
 _AVIF_ANIM_BUDGET = 32 * 1024 * 1024
@@ -402,91 +402,38 @@ def _fit(image: QImage, pw: int, ph: int, mode: int) -> QImage:
     return image
 
 
-def _avif_frame_image(frame, width: int = 0, height: int = 0) -> QImage:
-    if width > 0 and height > 0 and (frame.width != width or frame.height != height):
-        frame = frame.reformat(width=width, height=height, format='rgba')
-    else:
-        frame = frame.reformat(format='rgba')
-    plane = frame.planes[0]
-    return QImage(bytes(plane), frame.width, frame.height, plane.line_size,
-                  QImage.Format.Format_RGBA8888).copy()
+def _avif_decode(path: str, target, max_frames: int) -> list[tuple[QImage, int]]:
+    try:
+        with open(path, 'rb') as fh:
+            head = fh.read(64)
+        if head[4:8] != b'ftyp' or (b'avif' not in head and b'avis' not in head):
+            return []
+        from src.core.playback.mpv import decode_frames
 
-
-def _avif_target(width: int, height: int, max_width: int, max_height: int = 0) -> tuple[int, int]:
-    if width <= 0 or height <= 0:
-        return 0, 0
-    scale = max_width / width if max_width and width > max_width else 1.0
-    if max_height and height * scale > max_height:
-        scale = max_height / height
-    return max(1, round(width * scale)), max(1, round(height * scale))
-
-
-def _avif_container(path: str):
-    with open(path, 'rb') as fh:
-        head = fh.read(64)
-    if len(head) < 12 or head[4:8] != b'ftyp' or (b'avif' not in head and b'avis' not in head):
-        return None
-    import av
-
-    return av.open(path)
+        return decode_frames(path, target, max_frames, _AVIF_ANIM_BUDGET)
+    except Exception:
+        logger.debug('AVIF decode failed', exc_info=True)
+        return []
 
 
 def _decode_avif(path: str, width: int = 0, height: int = 0, mode: int = COVER) -> QImage:
-    try:
-        container = _avif_container(path)
-        if container is None:
-            return QImage()
-        with container:
-            stream = container.streams.video[0]
-            if (stream.width or 0) * (stream.height or 0) > _AVIF_MAX_PIXELS:
-                return QImage()
-            tw = th = 0
-            if width > 0 and height > 0 and stream.width and stream.height:
-                pick = max if mode == COVER else min
-                scale = pick(width / stream.width, height / stream.height)
-                tw, th = max(1, round(stream.width * scale)), max(1, round(stream.height * scale))
-            for frame in container.decode(stream):
-                if frame.width * frame.height > _AVIF_MAX_PIXELS:
-                    return QImage()
-                return _avif_frame_image(frame, tw, th)
-    except Exception:
-        logger.debug('AVIF decode failed', exc_info=True)
-    return QImage()
+    def target(w: int, h: int) -> tuple[int, int]:
+        if width <= 0 or height <= 0:
+            return w, h
+        scale = (max if mode == COVER else min)(width / w, height / h)
+        return max(1, round(w * scale)), max(1, round(h * scale))
+
+    frames = _avif_decode(path, target, 1)
+    return frames[0][0] if frames else QImage()
 
 
 def avif_animation(path: str, max_frames: int = _AVIF_ANIM_FRAMES,
                    max_width: int = _AVIF_ANIM_WIDTH) -> list[tuple[QImage, int]]:
-    frames: list[tuple[QImage, int]] = []
-    try:
-        container = _avif_container(path)
-        if container is None:
-            return frames
-        with container:
-            stream = container.streams.video[0]
-            if (stream.width or 0) * (stream.height or 0) > _AVIF_MAX_PIXELS:
-                return frames
-            tw, th = _avif_target(stream.width or 0, stream.height or 0, max_width)
-            frame_bytes = max(1, tw * th * 4)
-            budget_frames = max(1, _AVIF_ANIM_BUDGET // frame_bytes)
-            limit = max(1, min(int(max_frames), budget_frames))
-            time_base = float(stream.time_base or 0.04)
-            previous = 0.0
-            for frame in container.decode(stream):
-                if frame.width * frame.height > _AVIF_MAX_PIXELS:
-                    break
-                try:
-                    stamp = float(frame.pts * time_base) if frame.pts is not None else previous + 0.04
-                except (TypeError, ValueError):
-                    stamp = previous + 0.04
-                delay = stamp - previous if frames else max(0.02, stamp)
-                delay = min(0.5, max(0.02, delay))
-                frames.append((_avif_frame_image(frame, tw, th), int(round(delay * 1000))))
-                previous = stamp
-                if len(frames) >= limit:
-                    break
-    except Exception:
-        logger.debug('AVIF animation decode failed', exc_info=True)
-    return frames
+    def target(w: int, h: int) -> tuple[int, int]:
+        scale = min(1.0, max_width / w) if max_width else 1.0
+        return max(1, round(w * scale)), max(1, round(h * scale))
+
+    return _avif_decode(path, target, max_frames)
 
 
 def image_file(src) -> str:
@@ -753,7 +700,11 @@ class _Images:
         now = time.monotonic()
         if len(self._misses) > 1024:
             self._misses = {s: t for s, t in self._misses.items() if t > now}
-        self._misses[key[0]] = now + _MISS_TTL
+        ttl = _MISS_TTL
+        status = getattr(getattr(exc, 'response', None), 'status_code', 0) or 0
+        if status in (404, 410, 403):
+            ttl = _MISS_TTL_GONE
+        self._misses[key[0]] = now + ttl
         if req is not None and not self._closed:
             self._notify(req.waiters, QPixmap())
 

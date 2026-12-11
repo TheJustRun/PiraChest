@@ -11,6 +11,8 @@ import sys
 import zipfile
 import zlib
 
+import uninstaller
+
 IS_WIN = sys.platform == 'win32'
 CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
 DETACHED_PROCESS = 0x00000008 if IS_WIN else 0
@@ -28,6 +30,7 @@ TEXT = {
         'extracting': 'Extracting {name}', 'done': 'Installed',
         'launch_app': 'Launch {app}', 'close': 'Close', 'back': 'Back', 'failed': 'Setup failed',
         'version': 'Version {version}',
+        'rm_title': 'Uninstall {app}', 'rm_data': 'Also delete my library and settings', 'cancel': 'Cancel', 'removing': 'Uninstalling', 'rm_status': 'Removing files…', 'rm_done': 'Uninstalled',
     },
     'ar': {
         'install': 'تثبيت {app}', 'update': 'تحديث {app}',
@@ -41,6 +44,7 @@ TEXT = {
         'extracting': 'استخراج {name}', 'done': 'تم التثبيت',
         'launch_app': 'تشغيل {app}', 'close': 'إغلاق', 'back': 'رجوع', 'failed': 'فشل الإعداد',
         'version': 'الإصدار {version}',
+        'rm_title': 'إزالة {app}', 'rm_data': 'حذف مكتبتي وإعداداتي أيضًا', 'cancel': 'إلغاء', 'removing': 'جارٍ الإزالة', 'rm_status': 'جارٍ حذف الملفات…', 'rm_done': 'تمت الإزالة',
     },
     'de': {
         'install': '{app} installieren', 'update': '{app} aktualisieren',
@@ -54,6 +58,7 @@ TEXT = {
         'extracting': '{name} wird entpackt', 'done': 'Installiert',
         'launch_app': '{app} starten', 'close': 'Schließen', 'back': 'Zurück', 'failed': 'Einrichtung fehlgeschlagen',
         'version': 'Version {version}',
+        'rm_title': '{app} deinstallieren', 'rm_data': 'Auch Bibliothek und Einstellungen löschen', 'cancel': 'Abbrechen', 'removing': 'Wird deinstalliert', 'rm_status': 'Dateien werden entfernt…', 'rm_done': 'Deinstalliert',
     },
     'es': {
         'install': 'Instalar {app}', 'update': 'Actualizar {app}',
@@ -67,6 +72,7 @@ TEXT = {
         'extracting': 'Extrayendo {name}', 'done': 'Instalado',
         'launch_app': 'Abrir {app}', 'close': 'Cerrar', 'back': 'Atrás', 'failed': 'Error de instalación',
         'version': 'Versión {version}',
+        'rm_title': 'Desinstalar {app}', 'rm_data': 'Eliminar también mi biblioteca y ajustes', 'cancel': 'Cancelar', 'removing': 'Desinstalando', 'rm_status': 'Eliminando archivos…', 'rm_done': 'Desinstalado',
     },
     'ru': {
         'install': 'Установить {app}', 'update': 'Обновить {app}',
@@ -80,6 +86,7 @@ TEXT = {
         'extracting': 'Распаковка {name}', 'done': 'Установлено',
         'launch_app': 'Запустить {app}', 'close': 'Закрыть', 'back': 'Назад', 'failed': 'Ошибка установки',
         'version': 'Версия {version}',
+        'rm_title': 'Удалить {app}', 'rm_data': 'Также удалить библиотеку и настройки', 'cancel': 'Отмена', 'removing': 'Удаление', 'rm_status': 'Удаление файлов…', 'rm_done': 'Удалено',
     },
 }
 
@@ -214,14 +221,68 @@ def _read_install() -> str:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as key:
             location, _ = winreg.QueryValueEx(key, 'InstallLocation')
     except OSError:
-        return ''
+        location = ''
     location = str(location or '')
-    return location if os.path.isfile(os.path.join(location, EXE_NAME)) else ''
+    if location and os.path.isfile(os.path.join(location, EXE_NAME)):
+        return location
+    return _read_install_any()
+
+
+def _read_install_any() -> str:
+    import winreg
+    base = r'Software\Microsoft\Windows\CurrentVersion\Uninstall'
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, base) as root:
+                count = winreg.QueryInfoKey(root)[0]
+                subs = [winreg.EnumKey(root, index) for index in range(count)]
+        except OSError:
+            continue
+        for sub in subs:
+            try:
+                with winreg.OpenKey(hive, f'{base}\\{sub}') as key:
+                    display, _ = winreg.QueryValueEx(key, 'DisplayName')
+                    location, _ = winreg.QueryValueEx(key, 'InstallLocation')
+            except OSError:
+                continue
+            if str(display or '') != APP_NAME:
+                continue
+            location = str(location or '')
+            if location and os.path.isfile(os.path.join(location, EXE_NAME)):
+                return location
+    return ''
+
+
+def _remove_stale_keys() -> None:
+    import winreg
+    base = r'Software\Microsoft\Windows\CurrentVersion\Uninstall'
+    current = UNINSTALL_KEY.rsplit('\\', 1)[-1].upper()
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, base, 0, winreg.KEY_READ | winreg.KEY_WRITE) as root:
+                count = winreg.QueryInfoKey(root)[0]
+                subs = [winreg.EnumKey(root, index) for index in range(count)]
+                for sub in subs:
+                    if sub.upper() == current:
+                        continue
+                    try:
+                        with winreg.OpenKey(root, sub) as key:
+                            display, _ = winreg.QueryValueEx(key, 'DisplayName')
+                    except OSError:
+                        continue
+                    if str(display or '') == APP_NAME:
+                        try:
+                            winreg.DeleteKey(root, sub)
+                        except OSError:
+                            pass
+        except OSError:
+            continue
 
 
 def _write_registry(root: str, size_kb: int) -> None:
     import winreg
     from datetime import date
+    _remove_stale_keys()
     exe = os.path.join(root, EXE_NAME)
     uninstall = os.path.join(root, 'Uninstall.exe')
     values = {
@@ -285,7 +346,11 @@ def _run_app(exe: str) -> None:
     subprocess.Popen([exe], cwd=os.path.dirname(exe), env=env, creationflags=DETACHED_PROCESS)
 
 
-def install(root: str, desktop: bool, start_menu: bool, launch: bool, progress=None) -> None:
+def _close_app() -> None:
+    subprocess.run(['taskkill', '/f', '/im', EXE_NAME], creationflags=CREATE_NO_WINDOW, capture_output=True)
+
+
+def install(root: str, desktop: bool, start_menu: bool, launch: bool, repair: bool = False, progress=None) -> None:
     root = os.path.abspath(os.path.expanduser(root))
     os.makedirs(root, exist_ok=True)
     source = _payload()
@@ -299,12 +364,17 @@ def install(root: str, desktop: bool, start_menu: bool, launch: bool, progress=N
                 if not os.path.abspath(target).startswith(os.path.abspath(root) + os.sep):
                     continue
                 os.makedirs(os.path.dirname(target), exist_ok=True)
-                if not _same_file(target, info):
+                if repair or not _same_file(target, info):
                     try:
                         with archive.open(info) as src, open(target, 'wb') as dst:
                             shutil.copyfileobj(src, dst, 1 << 20)
                     except PermissionError:
-                        raise RuntimeError(f'Close {APP_NAME} and try again. File in use: {info.filename}')
+                        _close_app()
+                        try:
+                            with archive.open(info) as src, open(target, 'wb') as dst:
+                                shutil.copyfileobj(src, dst, 1 << 20)
+                        except PermissionError:
+                            raise RuntimeError(f'Close {APP_NAME} and try again.')
                 done += info.file_size
                 if progress:
                     progress(done, total, info.filename)
@@ -320,6 +390,13 @@ def install(root: str, desktop: bool, start_menu: bool, launch: bool, progress=N
         _run_app(exe)
 
 
+def _demo(report) -> None:
+    import time
+    for i in range(1, 41):
+        time.sleep(0.06)
+        report(i, 40, f'_internal/PySide6/demo{i}.dll')
+
+
 def _arg_value(prefix: str) -> str:
     for arg in sys.argv[1:]:
         if arg.lower().startswith(prefix):
@@ -333,10 +410,11 @@ def _has(*names: str) -> bool:
 
 
 def run_silent() -> int:
-    root = _arg_value('--dir=') or _arg_value('/d=') or _read_install() or _default_dir()
+    root = _arg_value('--dir=') or _read_install() or _default_dir()
+    repair = _has('--repair', '--force')
     try:
         install(root, not _has('--no-desktop', '--no-shortcuts'),
-                not _has('--no-start-menu', '--no-shortcuts'), _has('--launch'))
+                not _has('--no-start-menu', '--no-shortcuts'), _has('--launch'), repair)
     except Exception as exc:
         log = os.path.join(os.environ.get('TEMP', os.path.expanduser('~')), 'pirachest_install_error.log')
         with open(log, 'w', encoding='utf-8') as fh:
@@ -345,26 +423,30 @@ def run_silent() -> int:
     return 0
 
 
-def run_gui(preview: str = '') -> int:
-    from PySide6.QtCore import (QEasingCurve, QEvent, QLocale, QPoint, QPointF, QPropertyAnimation, QRect,
+def run_gui(preview: str = '', remove: bool = False) -> int:
+    from PySide6.QtCore import (QEasingCurve, QEvent, QLocale, QPoint, QPointF, QPropertyAnimation, QRect, QVariantAnimation,
                                 QRectF, QSize, Qt, QThread, QTimer, Signal)
     from PySide6.QtGui import QColor, QFont, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
     from PySide6.QtWidgets import (QAbstractButton, QApplication, QFileDialog, QGraphicsOpacityEffect, QHBoxLayout,
                                    QLabel, QLineEdit, QProgressBar, QPushButton, QStackedWidget,
                                    QVBoxLayout, QWidget)
 
+    demo = _has('--demo', '--uninstall-ui')
     installed = _read_install()
     app = QApplication(sys.argv)
     app.setApplicationName(f'{APP_NAME} Setup')
     font = QFont()
-    font.setFamilies(['Segoe UI Variable Text', 'Segoe UI'])
+    font.setFamilies(['Segoe UI Variable Text', 'Segoe UI', 'Tahoma', 'Arial'])
     font.setPixelSize(13)
+    font.setWeight(QFont.Medium)
+    font.setStyleStrategy(QFont.PreferAntialias | QFont.PreferQuality)
+    font.setHintingPreference(QFont.PreferNoHinting)
     app.setFont(font)
 
     if CANARY:
-        base = ('#ffe96b', '#ffcf3a', '#f5a40f', '#d9780a')
-        light, deep = '#fff6b8', '#c25a05'
-        fg, solid, on_solid, hover = '#111111', '#111111', '#ffffff', '#2e2e2e'
+        base = ('#ffc933', '#fcb41c', '#f0900a', '#d46a06')
+        light, deep = '#ffd24d', '#a84c02'
+        fg, solid, on_solid, hover = '#ffffff', '#ffffff', '#6b3200', '#fff1d6'
     else:
         base = ('#4ccaff', '#2fb1fe', '#0468fc', '#0150e9')
         light, deep = '#6fd8ff', '#0044d8'
@@ -383,9 +465,9 @@ def run_gui(preview: str = '') -> int:
         progressed = Signal(float, str)
         finished_ok = Signal(bool, str)
 
-        def __init__(self, *args):
+        def __init__(self, fn, *args):
             super().__init__()
-            self.args = args
+            self.fn, self.args = fn, args
             self.step = -1
 
         def report(self, done, total, name):
@@ -396,35 +478,113 @@ def run_gui(preview: str = '') -> int:
 
         def run(self):
             try:
-                install(*self.args, self.report)
+                self.fn(*self.args, self.report)
                 self.finished_ok.emit(True, '')
             except Exception as exc:
                 self.finished_ok.emit(False, str(exc))
+
+    def mix(a, b, t):
+        a, b = QColor(a), QColor(b)
+        return QColor(*(int(x + (y - x) * t) for x, y in zip(a.getRgb()[:3], b.getRgb()[:3])))
+
+    class Btn(QPushButton):
+
+        def __init__(self, filled):
+            super().__init__()
+            self.filled, self.t, self.s, self.anims = filled, 0.0, 1.0, {}
+            self.setCursor(Qt.PointingHandCursor)
+
+        def _go(self, attr, end, ms, curve=QEasingCurve.OutCubic):
+            animation = self.anims.get(attr)
+            if animation is None:
+                animation = self.anims[attr] = QVariantAnimation(self)
+                animation.valueChanged.connect(lambda v, a=attr: (setattr(self, a, v), self.update()))
+            animation.stop()
+            animation.setDuration(ms)
+            animation.setEasingCurve(curve)
+            animation.setStartValue(float(getattr(self, attr)))
+            animation.setEndValue(float(end))
+            animation.start()
+
+        def enterEvent(self, event):
+            self._go('t', 1, 140)
+
+        def leaveEvent(self, event):
+            self._go('t', 0, 180)
+
+        def mousePressEvent(self, event):
+            if event.button() == Qt.LeftButton:
+                self._go('s', 0.93, 90)
+            super().mousePressEvent(event)
+
+        def mouseReleaseEvent(self, event):
+            self._go('s', 1, 380, QEasingCurve.OutBack)
+            super().mouseReleaseEvent(event)
+
+        def sizeHint(self):
+            return QSize(max(92, self.fontMetrics().horizontalAdvance(self.text()) + 48), 44)
+
+        def paintEvent(self, _event):
+            p = QPainter(self)
+            p.setRenderHint(QPainter.Antialiasing)
+            box = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+            center = box.center()
+            p.translate(center)
+            p.scale(self.s, self.s)
+            p.translate(-center)
+            p.setOpacity(1.0 if self.isEnabled() else 0.45)
+            if self.filled:
+                p.setPen(Qt.NoPen)
+                p.setBrush(mix(solid, hover, self.t))
+                p.drawRoundedRect(box, 8, 8)
+                p.setPen(QColor(on_solid))
+            else:
+                p.setPen(QPen(shade(fg, 90), 1))
+                p.setBrush(shade(fg, 28 + int(24 * self.t)))
+                p.drawRoundedRect(box.adjusted(.5, .5, -.5, -.5), 8, 8)
+                p.setPen(QColor(fg))
+            p.drawText(box, Qt.AlignCenter, self.text())
 
     class Check(QAbstractButton):
         def __init__(self, on):
             super().__init__()
             self.setCheckable(True)
             self.setChecked(on)
+            self.k = float(on)
             self.setCursor(Qt.PointingHandCursor)
             self.setFixedHeight(28)
+            self.anim = QVariantAnimation(self, duration=150)
+            self.anim.setEasingCurve(QEasingCurve.OutCubic)
+            self.anim.valueChanged.connect(self._set)
+            self.toggled.connect(self._to)
+
+        def _set(self, value):
+            self.k = value
+            self.update()
+
+        def _to(self, on):
+            self.anim.stop()
+            self.anim.setStartValue(float(self.k))
+            self.anim.setEndValue(float(on))
+            self.anim.start()
 
         def sizeHint(self):
-            return QSize(28 + self.fontMetrics().horizontalAdvance(self.text()) + 4, 28)
+            return QSize(28 + self.fontMetrics().horizontalAdvance(self.text()) + 18, 28)
 
         def paintEvent(self, _event):
             p = QPainter(self)
             p.setRenderHint(QPainter.Antialiasing)
             rtl = self.layoutDirection() == Qt.RightToLeft
             box = QRectF(self.width() - 18.5 if rtl else 0.5, 5.5, 17, 17)
-            on = self.isChecked()
-            p.setPen(QPen(QColor(solid if on else fg), 2 if self.hasFocus() else 1))
-            p.setBrush(QColor(solid) if on else shade(fg, 20))
-            p.drawRoundedRect(box, 4, 4)
-            if on:
+            p.setPen(QPen(QColor(fg), 2 if self.hasFocus() else 1))
+            p.setBrush(shade(solid, 20 + int(235 * self.k)))
+            p.drawRoundedRect(box, 5, 5)
+            if self.k > 0.01:
+                p.setOpacity(self.k)
                 p.setPen(QPen(QColor(on_solid), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
                 o = box.topLeft()
                 p.drawPolyline([o + QPointF(4, 9), o + QPointF(7.5, 12.5), o + QPointF(13, 5)])
+                p.setOpacity(1.0)
             p.setPen(QColor(fg))
             area = self.rect().adjusted(0, 0, -28, 0) if rtl else self.rect().adjusted(28, 0, 0, 0)
             p.drawText(area, Qt.AlignVCenter | Qt.AlignLeading, self.text())
@@ -471,7 +631,7 @@ def run_gui(preview: str = '') -> int:
             shape.addRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), self.RADIUS, self.RADIUS)
             p.setClipPath(shape)
             p.drawPixmap(0, 0, self.backdrop)
-            p.fillPath(shape, shade('#ffffff', 60 if CANARY else 36))
+            p.fillPath(shape, shade('#ffffff', 36))
             p.setPen(shade(fg, 70))
             p.drawPath(shape)
             for row, text in enumerate(self.items):
@@ -567,16 +727,17 @@ def run_gui(preview: str = '') -> int:
             self.worker = None
             self.root = ''
             self.phase = 0.0
-            self.setWindowTitle(f'{APP_NAME} Setup')
+            self.setWindowTitle(f'{APP_NAME} ' + ('Uninstall' if remove else 'Setup'))
+            self.removed = self.delete = False
             self.setWindowIcon(QIcon(ICON))
             self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
             self.setAttribute(Qt.WA_TranslucentBackground)
             self.setFixedSize(860, 500)
-            self.canvas = QImage(215, 125, QImage.Format_RGB32)
+            self.canvas = QImage(108, 63, QImage.Format_RGB32)
             self._render_background()
             self._build()
             self.retranslate()
-            self.timer = QTimer(self, interval=50, timeout=self._tick)
+            self.timer = QTimer(self, interval=40, timeout=self._tick)
             self.timer.start()
 
         def _t(self, key):
@@ -584,24 +745,27 @@ def run_gui(preview: str = '') -> int:
 
         def _render_background(self):
             w, h, t = self.canvas.width(), self.canvas.height(), self.phase
+            k = 2 if CANARY else 1
             p = QPainter(self.canvas)
             gradient = QLinearGradient(w * (0.5 + 0.35 * math.sin(t * 0.5)), 0, w * (0.5 - 0.35 * math.sin(t * 0.5)), h)
             for stop, color in zip((0.0, 0.3, 0.62, 1.0), base):
                 gradient.setColorAt(stop, QColor(color))
             p.fillRect(self.canvas.rect(), gradient)
             for x, y, radius, color, alpha in (
-                    (0.22 + 0.24 * math.sin(t * 0.9), 0.85 + 0.25 * math.cos(t * 0.7), 0.52, light, 235),
-                    (0.72 + 0.26 * math.cos(t * 0.75), 0.18 + 0.30 * math.sin(t * 1.05), 0.46, light, 150),
+                    (0.22 + 0.24 * math.sin(t * 0.9), 0.85 + 0.25 * math.cos(t * 0.7), 0.52, light, 235 // k),
+                    (0.72 + 0.26 * math.cos(t * 0.75), 0.18 + 0.30 * math.sin(t * 1.05), 0.46, light, 150 // k),
                     (0.55 + 0.38 * math.sin(t * 0.6 + 2), 0.75 + 0.28 * math.cos(t * 0.85), 0.55, deep, 205)):
                 glow = QRadialGradient(QPointF(x * w, y * h), radius * w)
                 glow.setColorAt(0, shade(color, alpha))
                 glow.setColorAt(1, shade(color, 0))
                 p.fillRect(self.canvas.rect(), glow)
+            if CANARY:
+                p.fillRect(self.canvas.rect(), QColor(110, 45, 0, 42))
             p.end()
 
         def _tick(self):
             if self.isVisible() and not self.isMinimized():
-                self.phase += 0.05
+                self.phase += 0.04
                 self._render_background()
                 self.update()
 
@@ -615,6 +779,14 @@ def run_gui(preview: str = '') -> int:
             p.setPen(shade('#ffffff', 70))
             p.drawPath(shape)
 
+        def keyPressEvent(self, event):
+            if event.key() == Qt.Key_Escape:
+                self.close()
+            elif event.key() in (Qt.Key_Return, Qt.Key_Enter) and self.stack.currentIndex() == 0 and self.primary.isEnabled():
+                self.primary.click()
+            else:
+                super().keyPressEvent(event)
+
         def mousePressEvent(self, event):
             if event.button() == Qt.LeftButton and self.windowHandle():
                 self.windowHandle().startSystemMove()
@@ -625,7 +797,8 @@ def run_gui(preview: str = '') -> int:
             return label
 
         def _button(self, name, slot, text=''):
-            button = QPushButton(text)
+            button = Btn(name == 'cta') if name in ('cta', '') else QPushButton(text)
+            button.setText(text)
             button.setObjectName(name)
             button.setCursor(Qt.PointingHandCursor)
             button.setAutoDefault(True)
@@ -648,24 +821,25 @@ def run_gui(preview: str = '') -> int:
             self.setStyleSheet("""
                 QLabel { color: %(fg)s; background: transparent; }
                 QLabel#brand { font-weight: 600; }
-                QLabel#muted { font-size: 12px; }
-                QLabel#title { font-size: 28px; font-weight: 600; }
+                QLabel#title { font-size: 32px; font-weight: 600; }
                 QLabel#field { font-weight: 600; }
-                QLineEdit { color: %(fg)s; background: %(fill)s; border: 1px solid %(line)s; border-radius: 6px;
+                QLineEdit { color: %(fg)s; background: %(fill)s; border: 1px solid %(line)s; border-radius: 8px;
                     padding: 0 12px; selection-background-color: %(solid)s; selection-color: %(on)s; }
                 QLineEdit:focus { border-color: %(fg)s; }
                 QPushButton { color: %(fg)s; background: %(fill)s; border: 1px solid %(line)s;
-                    border-radius: 6px; padding: 0 22px; min-height: 34px; font-weight: 600; }
+                    border-radius: 8px; padding: 0 22px; min-height: 34px; font-weight: 600; }
                 QPushButton:hover, QPushButton:focus { background: %(over)s; }
                 QPushButton:disabled { color: %(line)s; }
-                QPushButton#cta { color: %(on)s; background: %(solid)s; border: none; border-radius: 6px;
+                QPushButton#cta { color: %(on)s; background: %(solid)s; border: none; border-radius: 8px;
                     min-height: 38px; min-width: 112px; }
                 QPushButton#cta:hover, QPushButton#cta:focus { background: %(hover)s; }
-                QPushButton#flat { background: transparent; border: none; border-radius: 6px; padding: 0; min-height: 28px; }
+                QPushButton#flat { background: transparent; border: none; border-radius: 8px; padding: 0; min-height: 28px; }
                 QPushButton#flat:hover { background: %(over)s; }
-                QPushButton#picker { border-radius: 6px; padding: 0 11px; min-height: 0; font-weight: 400; text-align: left; }
+                QPushButton#xbtn { background: transparent; border: none; border-radius: 8px; padding: 0; min-height: 28px; }
+                QPushButton#xbtn:hover { background: rgba(232,72,72,170); }
+                QPushButton#picker { border-radius: 8px; padding: 0 11px; min-height: 0; font-weight: 500; text-align: left; }
                 QPushButton#link { background: transparent; border: none; padding: 0; min-height: 18px;
-                    font-size: 12px; font-weight: 400; text-decoration: underline; }
+                    font-size: 13px; font-weight: 500; text-decoration: underline; }
                 QProgressBar { background: %(over)s; border: none; border-radius: 3px; }
                 QProgressBar::chunk { background: %(solid)s; border-radius: 3px; }
             """ % {'fg': fg, 'solid': solid, 'on': on_solid, 'hover': hover, 'line': css(fg, 90),
@@ -687,7 +861,7 @@ def run_gui(preview: str = '') -> int:
             self.picker = Picker([name for _code, name in LANGS], codes.index(self.lang), self._set_language)
             bar.addWidget(self.picker)
             for text, slot in (('–', self.showMinimized), ('✕', self.close)):
-                button = self._button('flat', slot, text)
+                button = self._button('flat' if text == '–' else 'xbtn', slot, text)
                 button.setFixedWidth(32)
                 bar.addWidget(button)
             outer.addWidget(header)
@@ -698,37 +872,69 @@ def run_gui(preview: str = '') -> int:
             self._build_done()
             self._build_failed()
 
+        def _go(self, index):
+            page = self.stack.widget(index)
+            self.stack.setCurrentIndex(index)
+            fx = QGraphicsOpacityEffect(page)
+            page.setGraphicsEffect(fx)
+            anim = QPropertyAnimation(fx, b'opacity', page)
+            anim.setDuration(240)
+            anim.setStartValue(0.0)
+            anim.setEndValue(1.0)
+            anim.setEasingCurve(QEasingCurve.OutCubic)
+            anim.finished.connect(lambda: page.setGraphicsEffect(None))
+            anim.start()
+
         def _page(self):
             page = QWidget()
-            row = QHBoxLayout(page)
-            row.setContentsMargins(40, 12, 40, 28)
-            row.setSpacing(40)
-            box = QVBoxLayout()
+            outer = QVBoxLayout(page)
+            outer.setContentsMargins(0, 0, 0, 34)
+            inner = QWidget()
+            inner.setFixedWidth(800)
+            box = QVBoxLayout(inner)
+            box.setContentsMargins(0, 0, 0, 0)
             box.setSpacing(0)
-            row.addLayout(box, 1)
-            row.addWidget(self._logo(184), 0, Qt.AlignVCenter)
+            outer.addWidget(inner, 1, Qt.AlignHCenter)
             self.stack.addWidget(page)
+            box.addStretch(1)
+            box.addWidget(self._logo(76), 0, Qt.AlignHCenter)
+            box.addSpacing(18)
             return box
 
         def _heading(self, box):
             title, sub = self._label('title'), self._label()
-            title.setWordWrap(True)
-            sub.setWordWrap(True)
+            for label in (title, sub):
+                label.setWordWrap(True)
+                label.setAlignment(Qt.AlignCenter)
             box.addWidget(title)
             box.addSpacing(6)
             box.addWidget(sub)
             return title, sub
 
-        def _build_setup(self):
+        def _cta(self, slot, width=214):
+            button = self._button('cta', slot)
+            button.setFixedSize(width + 4, 44)
+            return button
+
+        def _build_remove(self):
             box = self._page()
-            box.addStretch(1)
             self.title, self.subtitle = self._heading(box)
-            box.addSpacing(28)
-            self.location = self._label('field')
-            box.addWidget(self.location)
-            box.addSpacing(8)
+            box.addSpacing(26)
+            self.checks = [Check(False)]
+            box.addWidget(self.checks[0], 0, Qt.AlignHCenter)
+            self.cancel_btn = self._button('', self.close)
+            self.primary = self._cta(self._start, 180)
+            self._buttons(box, self.cancel_btn, self.primary)
+
+        def _build_setup(self):
+            if remove:
+                return self._build_remove()
+            box = self._page()
+            self.title, self.subtitle = self._heading(box)
+            box.addSpacing(30)
             field = QHBoxLayout()
-            field.setSpacing(8)
+            field.setSpacing(4)
+            field.setContentsMargins(130, 0, 128, 0)
             self.path = QLineEdit(os.path.normpath(installed or _default_dir()))
             self.path.setFixedHeight(36)
             self.path.setReadOnly(bool(installed))
@@ -736,72 +942,72 @@ def run_gui(preview: str = '') -> int:
             self.path.setCursorPosition(0)
             self.path.textChanged.connect(lambda text: self.primary.setEnabled(os.path.isabs(text.strip())))
             self.browse = self._button('', self._browse)
-            self.browse.setVisible(not installed)
+            self.browse.setFixedHeight(40)
             field.addWidget(self.path, 1)
             field.addWidget(self.browse)
             box.addLayout(field)
-            box.addSpacing(14)
+            self.browse.setVisible(not installed)
+            box.addSpacing(18)
+            row = QHBoxLayout()
+            row.setSpacing(20)
+            row.addStretch(1)
             self.checks = [Check(on) for on in (not installed, True, True)]
             for check in self.checks:
-                box.addWidget(check, 0, Qt.AlignLeading)
-                box.addSpacing(2)
+                row.addWidget(check)
+            row.addStretch(1)
+            box.addLayout(row)
             box.addStretch(1)
-            footer = QHBoxLayout()
+            self.primary = self._cta(self._start)
+            box.addWidget(self.primary, 0, Qt.AlignHCenter)
+            box.addSpacing(8)
             self.uninstall_btn = self._button('link', self._uninstall)
-            self.primary = self._button('cta', self._start)
-            footer.addWidget(self.uninstall_btn)
-            footer.addStretch(1)
-            footer.addWidget(self.primary)
-            box.addLayout(footer)
+            box.addWidget(self.uninstall_btn, 0, Qt.AlignHCenter)
 
         def _build_progress(self):
             box = self._page()
-            box.addStretch(1)
             self.working, self.percent, self.status = self._label('title'), self._label('field'), self._label('muted')
+            for label in (self.working, self.percent, self.status):
+                label.setAlignment(Qt.AlignCenter)
             self.bar = QProgressBar()
             self.bar.setRange(0, 1000)
             self.bar.setTextVisible(False)
-            self.bar.setFixedHeight(6)
+            self.bar.setFixedSize(540, 6)
+            self.bar_anim = QPropertyAnimation(self.bar, b'value', self)
+            self.bar_anim.setDuration(160)
             box.addWidget(self.working)
-            box.addSpacing(20)
-            box.addWidget(self.bar)
-            box.addSpacing(10)
-            line = QHBoxLayout()
-            line.addWidget(self.status, 1)
-            line.addWidget(self.percent)
-            box.addLayout(line)
+            box.addSpacing(24)
+            box.addWidget(self.bar, 0, Qt.AlignHCenter)
+            box.addSpacing(12)
+            box.addWidget(self.percent)
+            box.addSpacing(2)
+            box.addWidget(self.status)
+            box.addStretch(2)
+
+        def _buttons(self, box, left, right):
             box.addStretch(1)
+            row = QHBoxLayout()
+            row.setSpacing(10)
+            row.addStretch(1)
+            left.setFixedHeight(44)
+            row.addWidget(left)
+            row.addWidget(right)
+            row.addStretch(1)
+            box.addLayout(row)
 
         def _build_done(self):
             box = self._page()
-            box.addStretch(1)
             self.done_title, self.done_sub = self._heading(box)
-            box.addStretch(1)
-            buttons = QHBoxLayout()
-            buttons.setSpacing(8)
-            buttons.addStretch(1)
             self.close_btn = self._button('', self.close)
-            self.close_btn.setFixedHeight(38)
-            self.launch_btn = self._button('cta', self._launch)
-            buttons.addWidget(self.close_btn)
-            buttons.addWidget(self.launch_btn)
-            box.addLayout(buttons)
+            self.launch_btn = self._cta(self._launch, 180)
+            self._buttons(box, self.close_btn, self.launch_btn)
 
         def _build_failed(self):
             box = self._page()
-            box.addStretch(1)
             self.failed_title, self.failed_text = self._heading(box)
             self.failed_text.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            box.addStretch(1)
-            buttons = QHBoxLayout()
-            buttons.setSpacing(8)
-            buttons.addStretch(1)
             self.quit_btn = self._button('', self.close)
-            self.quit_btn.setFixedHeight(38)
-            self.back_btn = self._button('cta', lambda: self.stack.setCurrentIndex(0))
-            buttons.addWidget(self.quit_btn)
-            buttons.addWidget(self.back_btn)
-            box.addLayout(buttons)
+            self.back_btn = self._cta(lambda: self._go(0), 160)
+            self._buttons(box, self.quit_btn, self.back_btn)
 
         def _set_language(self, index):
             self.lang = LANGS[index][0]
@@ -809,11 +1015,23 @@ def run_gui(preview: str = '') -> int:
 
         def retranslate(self):
             self.setLayoutDirection(Qt.RightToLeft if self.lang == 'ar' else Qt.LeftToRight)
+            if remove:
+                for widget, key in (
+                        (self.title, 'rm_title'), (self.checks[0], 'rm_data'), (self.cancel_btn, 'cancel'),
+                        (self.primary, 'uninstall'), (self.working, 'removing'), (self.status, 'rm_status'),
+                        (self.done_title, 'rm_done'), (self.failed_title, 'failed'), (self.quit_btn, 'close'),
+                        (self.back_btn, 'back'), (self.close_btn, 'close')):
+                    widget.setText(self._t(key))
+                self.checks[0].updateGeometry()
+                details = f"{self._t('version')} · {COMPANY}"
+                self.subtitle.setText(details)
+                self.done_sub.setText(details)
+                return
             self.path.setLayoutDirection(Qt.LeftToRight)
             update = bool(installed)
             for widget, key in (
                     (self.title, 'update' if update else 'install'),
-                    (self.location, 'location'), (self.browse, 'browse'),
+                    (self.browse, 'browse'),
                     (self.primary, 'go_update' if update else 'go_install'),
                     (self.uninstall_btn, 'uninstall'), (self.working, 'working'), (self.status, 'prep'),
                     (self.done_title, 'done'), (self.failed_title, 'failed'), (self.quit_btn, 'close'), (self.back_btn, 'back'), (self.close_btn, 'close'), (self.launch_btn, 'launch_app'),
@@ -834,31 +1052,38 @@ def run_gui(preview: str = '') -> int:
                 self.path.setText(os.path.normpath(chosen))
 
         def _start(self):
-            self.root = self.path.text().strip()
+            self.root = '' if remove else self.path.text().strip()
+            self.delete = remove and self.checks[0].isChecked()
             self.percent.setText('0%')
+            self.bar_anim.stop()
             self.bar.setValue(0)
             self.status.setText(self._t('prep'))
             self.picker.setEnabled(False)
-            self.stack.setCurrentIndex(1)
-            self.worker = Worker(self.root, *(t.isChecked() for t in self.checks))
+            self._go(1)
+            self.worker = (Worker(_demo) if demo else Worker(uninstaller.uninstall, self.delete) if remove
+                           else Worker(install, self.root, *(t.isChecked() for t in self.checks), bool(installed)))
             self.worker.progressed.connect(self._progressed)
             self.worker.finished_ok.connect(self._finished)
             self.worker.start()
 
         def _progressed(self, fraction, name):
             self.percent.setText(f'{int(fraction * 100)}%')
-            self.bar.setValue(int(fraction * 1000))
+            self.bar_anim.stop()
+            self.bar_anim.setStartValue(self.bar.value())
+            self.bar_anim.setEndValue(int(fraction * 1000))
+            self.bar_anim.start()
             short = name if len(name) <= 56 else '…' + name[-55:]
-            self.status.setText(self._t('extracting').replace('{name}', short))
+            self.status.setText(self._t('rm_status' if remove else 'extracting').replace('{name}', short))
 
         def _finished(self, ok, error):
             self.picker.setEnabled(True)
             if not ok:
                 self.failed_text.setText(error)
-                self.stack.setCurrentIndex(3)
+                self._go(3)
                 return
-            self.launch_btn.setVisible(not self.checks[2].isChecked())
-            self.stack.setCurrentIndex(2)
+            self.removed = remove
+            self.launch_btn.setVisible(not remove and not self.checks[2].isChecked())
+            self._go(2)
 
         def _launch(self):
             _run_app(os.path.join(self.root, EXE_NAME))
@@ -875,10 +1100,21 @@ def run_gui(preview: str = '') -> int:
                 event.ignore()
             else:
                 self.timer.stop()
+                if self.removed and not demo:
+                    uninstaller._schedule(uninstaller._root(), self.delete)
                 event.accept()
 
     window = Window()
+    if not preview:
+        window.setWindowOpacity(0.0)
     window.show()
+    if not preview:
+        intro = QPropertyAnimation(window, b'windowOpacity', window)
+        intro.setDuration(260)
+        intro.setStartValue(0.0)
+        intro.setEndValue(1.0)
+        intro.setEasingCurve(QEasingCurve.OutCubic)
+        intro.start()
     if preview:
         window.stack.setCurrentIndex(int(_arg_value('--preview-page=') or 0))
         app.processEvents()
@@ -890,14 +1126,23 @@ def run_gui(preview: str = '') -> int:
 def main() -> int:
     preview = _arg_value('--preview=')
     if preview:
-        return run_gui(preview)
+        return run_gui(preview, _has('--uninstall-ui'))
+    if _has('--demo', '--uninstall-ui'):
+        return run_gui(remove=_has('--uninstall-ui'))
     if not IS_WIN:
         raise SystemExit('The PiraChest installer is Windows-only.')
+    if os.path.basename(sys.executable).lower().startswith('uninstall'):
+        if _has('--silent', '/s', '/quiet', '/qn'):
+            return uninstaller.run_silent(_has('--delete-data', '--purge'))
+        return run_gui(remove=True)
     if _has('--uninstall'):
-        root = _read_install()
+        root = _read_install() or _arg_value('--dir=')
         exe = os.path.join(root, 'Uninstall.exe') if root else ''
         if exe and os.path.isfile(exe):
             subprocess.Popen([exe, *sys.argv[1:]])
+            return 0
+        if root and os.path.isdir(root):
+            uninstaller.uninstall(_has('--delete-data', '--purge'), root=root)
             return 0
         return 1
     if _has('--silent', '/s', '/quiet', '/qn'):

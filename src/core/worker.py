@@ -4,6 +4,7 @@ import heapq
 import inspect
 import itertools
 import logging
+import os
 import threading
 import time
 import weakref
@@ -33,6 +34,7 @@ NET = "net"
 
 
 _DRAIN_BUDGET_MS = 16.0
+_CPU_THREADS = max(2, min(6, (os.cpu_count() or 4) // 2))
 
 
 def _ref_live(ref) -> bool:
@@ -227,7 +229,7 @@ class _Pool:
 
 
 class TaskEngine:
-    def __init__(self, io_threads: int = 4, cpu_threads: int = 2, dl_threads: int = 2, net_threads: int = 16) -> None:
+    def __init__(self, io_threads: int = 4, cpu_threads: int = _CPU_THREADS, dl_threads: int = 2, net_threads: int = 16) -> None:
         self._inbox = _Inbox()
         app = QCoreApplication.instance()
         if app is not None and QThread.currentThread() != app.thread():

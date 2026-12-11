@@ -38,6 +38,7 @@
     "settings.language_content": "Elige el idioma de la aplicación",
     "settings.group_appearance": "Apariencia",
     "settings.theme_mode_title": "Modo de tema",
+    "settings.theme_custom_header": "Temas personalizados",
     "settings.theme_mode_content": "Elige el tema de color de la aplicación",
     "settings.animations_title": "Animaciones",
     "settings.animations_content": "Anima la navegación, las tarjetas, los paneles y las transiciones. Desactívalo para una respuesta inmediata y sin movimiento.",
@@ -87,6 +88,7 @@
     "settings.admin_mode_content": "Permite instalar y usar la aplicación en carpetas protegidas",
     "settings.show_console_title": "Mostrar consola de depuración",
     "settings.show_console_content": "Muestra una ventana de consola con los registros y la salida de depuración",
+    "settings.efficiency_mode_title": "Modo de eficiencia",
     "settings.check_for_updates": "Buscar actualizaciones",
     "settings.clear_cache_title": "Borrar caché y archivos temporales",
     "settings.clear_cache_content": "Elimina las carátulas, miniaturas y metadatos de torrents almacenados en caché para liberar espacio",
@@ -383,6 +385,7 @@
     "music.text_alignment": "Alineación del texto",
     "music.unknown_artist": "Artista desconocido",
     "music.untitled": "Sin título",
+    "music.untitled_playlist": "Lista de reproducción sin título",
     "nav.anime": "Anime",
     "nav.youtube": "YouTube",
     "settings.youtube_title": "Descargador de YouTube",
@@ -2032,6 +2035,9 @@
     "tbhb.col_age": "Añadido",
     "tbhb.col_seeds": "↑ Semillas",
     "tbhb.col_leech": "↓ Pares",
-    "tv.player.opengl_unavailable": "La salida de vídeo necesita OpenGL 3.3 aquí. Instala VLC o mpv para reproducirlo de forma externa."
+    "tv.player.opengl_unavailable": "La salida de vídeo necesita OpenGL 3.3 aquí. Instala VLC o mpv para reproducirlo de forma externa.",
+    "notifications.opengl_missing_title": "OpenGL no disponible",
+    "notifications.opengl_missing_content": "Falta OpenGL 3.3 o está desactualizado. Actualiza los controladores gráficos; los fondos con shader y animados están desactivados y la aplicación no funcionará del todo como debería.",
+    "settings.efficiency_mode_content": "Permite que Windows programe PiraChest en núcleos eficientes y reduzca su consumo de energía. Muestra la hoja verde en el Administrador de tareas."
   }
 }

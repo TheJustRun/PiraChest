@@ -21,8 +21,10 @@ from functools import partial
 from dataclasses import dataclass
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from typing import Optional
 
 from PySide6.QtCore import (
+    QAbstractNativeEventFilter,
     Property,
     QAbstractAnimation,
     QEasingCurve,
@@ -68,6 +70,7 @@ from PySide6.QtGui import (
     QShortcut,
     QSurfaceFormat,
 )
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtOpenGL import (
     QOpenGLBuffer,
     QOpenGLFramebufferObject,
@@ -200,6 +203,9 @@ from src.core.translations import (
     register_locale_refresh,
     tr,
 )
+
+from .stuff import install_icon_cache as _install_icon_cache
+_install_icon_cache()
 
 from .home_page import (
     HomePage,
@@ -415,6 +421,8 @@ _GL_FRAMEBUFFER = 0x8D40
 _GL_BLEND = 0x0BE2
 _GL_SRC_ALPHA = 0x0302
 _GL_ONE_MINUS_SRC_ALPHA = 0x0303
+_GL_ONE = 1
+_BLUR_DOWN = 4
 _GL_MULTISAMPLE = 0x809D
 _GL_TEXTURE_MAG_FILTER = 0x2800
 _GL_TEXTURE_MIN_FILTER = 0x2801
@@ -465,7 +473,7 @@ vec4 fetch(vec2 uv) {
 }
 
 void main() {
-    if (sigma < 0.05) { fragColor = texture(src, qt_TexCoord0) * qt_Opacity; return; }
+    if (sigma < 0.05) { fragColor = vec4(texture(src, qt_TexCoord0).rgb * qt_Opacity, 1.0); return; }
 
     const int MAXR = 96;
     int radius = int(min(float(MAXR), ceil(sigma * 3.0)));
@@ -483,7 +491,8 @@ void main() {
         acc  += (fetch(qt_TexCoord0 + direction * off) + fetch(qt_TexCoord0 - direction * off)) * w;
         wsum += 2.0 * w;
     }
-    fragColor = (acc / wsum) * qt_Opacity;
+    vec4 o = (acc / wsum) * qt_Opacity;
+    fragColor = vec4(o.rgb, 1.0);
 }
 """
 
@@ -876,8 +885,11 @@ class ShaderBackgroundWidget(_GLBackground):
         self._clock.start()
 
         self._anim = QTimer(self)
-        self._anim.setTimerType(Qt.TimerType.PreciseTimer)
+        self._anim.setTimerType(Qt.TimerType.CoarseTimer)
         self._anim.timeout.connect(self._tick)
+        self._active_interval = 16
+        self._idle_interval = 16
+        self._last_input = time.monotonic()
         self._restart_anim()
 
     @property
@@ -1007,6 +1019,12 @@ class ShaderBackgroundWidget(_GLBackground):
         self._target_fps = fps
         self._restart_anim()
 
+    def _wake(self) -> None:
+        self._last_input = time.monotonic()
+        if self._anim.interval() != self._active_interval:
+            self._clock.restart()
+            self._anim.setInterval(self._active_interval)
+
     def set_page_index(self, index: int) -> None:
         self._page_index = float(index)
 
@@ -1023,6 +1041,7 @@ class ShaderBackgroundWidget(_GLBackground):
         dt = max(now / 1000.0, 1.0 / 240.0)
         last = self._last_mouse_pos
         self._last_mouse_pos = QPointF(pos)
+        self._wake()
         if last is None:
             return
         self._mouse_velocity = QPointF((pos.x() - last.x()) / dt, (pos.y() - last.y()) / dt)
@@ -1031,8 +1050,10 @@ class ShaderBackgroundWidget(_GLBackground):
     def report_mouse_click(self, pos: QPointF) -> None:
         self._click_pos = QPointF(pos)
         self._click_time = self._time
+        self._wake()
 
     def report_window_moved(self, pos: QPoint) -> None:
+        self._wake()
         elapsed_ms = self._move_timer.restart()
         dt = max(elapsed_ms / 1000.0, 1.0 / 240.0)
         last = self._last_window_pos
@@ -1083,10 +1104,11 @@ class ShaderBackgroundWidget(_GLBackground):
         return True
 
     def _restart_anim(self) -> None:
-        if self._target_fps > 0:
-            self._anim.setInterval(max(1, round(1000.0 / self._target_fps)))
-        else:
-            self._anim.setInterval(16)
+        base = self._target_fps if self._target_fps > 0 else 60.0
+        self._active_interval = max(1, round(1000.0 / base))
+        self._idle_interval = max(self._active_interval, round(1000.0 / min(base, 30.0)))
+        idle = time.monotonic() - self._last_input > 1.0
+        self._anim.setInterval(self._idle_interval if idle else self._active_interval)
         if self._active and self.isVisible():
             self._clock.restart()
             self._last_paint_t = self._last_tick_t = time.monotonic()
@@ -1095,6 +1117,9 @@ class ShaderBackgroundWidget(_GLBackground):
             self._anim.stop()
 
     def _tick(self) -> None:
+        if self._anim.interval() != self._idle_interval and time.monotonic() - self._last_input > 1.0:
+            self._clock.restart()
+            self._anim.setInterval(self._idle_interval)
         self._advance()
         self.update()
 
@@ -1272,6 +1297,10 @@ class MediaBackgroundWidget(_GLBackground):
         self._movie = None
         self._frame_image = None
         self._frame_tex = None
+        self._vid_fbo = None
+        self._attached = False
+        self._tick_pending = False
+        self._last_paint = 0.0
         self._fbo_a = None
         self._fbo_b = None
         self._fbo_size = None
@@ -1319,12 +1348,64 @@ class MediaBackgroundWidget(_GLBackground):
             return
         from src.core.playback import MpvPlayer
         player = MpvPlayer(self, video=True)
-        player._set_prop('vo', 'null')
+        player._set_prop('aid', 'no')
+        player._set_prop('hr-seek', 'no')
+        player._set_prop('cache', 'no')
+        player._set_prop('demuxer-max-bytes', '4MiB')
+        player._set_prop('demuxer-max-back-bytes', '0')
+        player._set_prop('vd-lavc-skiploopfilter', 'all')
+        player._set_prop('vd-lavc-fast', 'yes')
+        player._set_prop('vd-lavc-threads', '2')
+        player._set_prop('sws-fast', 'yes')
+        player._set_prop('scale', 'bilinear')
+        player._set_prop('dscale', 'bilinear')
         player.set_loop(True)
         self._player = player
-        self._frame_timer = QTimer(self)
-        self._frame_timer.setInterval(80)
-        self._frame_timer.timeout.connect(self._poll_frame)
+
+    _VIDEO_FPS_CAP = 24
+
+    def mpv_update(self) -> None:
+        wait = 1000.0 / self._VIDEO_FPS_CAP - (time.monotonic() - self._last_paint) * 1000.0
+        if wait <= 1.0:
+            self.update()
+        elif not self._tick_pending:
+            self._tick_pending = True
+            QTimer.singleShot(int(wait), self._kick)
+
+    def _kick(self) -> None:
+        self._tick_pending = False
+        self.update()
+
+    def _paint_video(self, player) -> None:
+        if self._blur_program is None or self._failed:
+            return
+        if not self._attached:
+            from src.core.playback.mpv import gl_get_proc_address
+            if not player.attach_render(self, gl_get_proc_address) or player.software:
+                self._fail('mpv GPU render context unavailable')
+                return
+            self._attached = True
+            player._rf_flip.value = 0
+        vw, vh = player.video_size()
+        if vw <= 0 or vh <= 0:
+            return
+        dpr = self.devicePixelRatioF()
+        fw = max(1, int(round(self.width() * dpr)))
+        fh = max(1, int(round(self.height() * dpr)))
+        cap = 480 if self._blur > 0 else min(1280, max(fw, fh))
+        k = min(1.0, cap / max(vw, vh))
+        rw, rh = max(2, int(vw * k)), max(2, int(vh * k))
+        fbo = self._vid_fbo
+        if fbo is None or fbo.width() != rw or fbo.height() != rh:
+            fbo = self._vid_fbo = QOpenGLFramebufferObject(rw, rh)
+        if not fbo.isValid() or not player.render_frame(fbo.handle(), rw, rh):
+            return
+        self._last_paint = time.monotonic()
+        gl = self._gl
+        gl.glBindFramebuffer(_GL_FRAMEBUFFER, int(self.defaultFramebufferObject()))
+        gl.glViewport(0, 0, fw, fh)
+        gl.glDisable(_GL_BLEND)
+        self._compose(fbo.texture(), rw, rh)
 
     def _sync_media_active(self) -> None:
         running = self._media_active
@@ -1415,45 +1496,54 @@ class MediaBackgroundWidget(_GLBackground):
         gl.glClearColor(0.0, 0.0, 0.0, 1.0)
         gl.glClear(_GL_COLOR_BUFFER_BIT)
 
+        if self._kind == 'video' and self._player is not None:
+            self._paint_video(self._player)
+            return
         image = self._frame_image
         if image is None or self._blur_program is None or self._failed:
             return
         self._sync_frame_texture(image)
         if self._frame_tex is None:
             return
+        self._compose(self._frame_tex.textureId(), image.width(), image.height())
 
+    def _compose(self, tex: int, mw: int, mh: int) -> None:
+        gl = self._gl
         w = max(1, self.width())
         h = max(1, self.height())
-        cover = max(w / max(1, image.width()), h / max(1, image.height()))
+        cover = max(w / max(1, mw), h / max(1, mh))
         sigma = self._blur * self.SIGMA_PER_RADIUS * cover
-        cover_matrix = self._cover_matrix(image.width(), image.height())
+        cover_matrix = self._cover_matrix(mw, mh)
         full_matrix = QMatrix4x4()
 
         if self._blur > 0 and sigma >= 0.05 and self._ensure_fbos():
             dpr = self.devicePixelRatioF()
             fw = max(1, int(round(w * dpr)))
             fh = max(1, int(round(h * dpr)))
-            gl.glViewport(0, 0, fw, fh)
+            bw, bh = self._fbo_size
+            gl.glViewport(0, 0, bw, bh)
             self._fbo_a.bind()
-            self._draw_quad(self._blit_program, cover_matrix, texture=self._frame_tex.textureId(), flip=True)
+            self._draw_quad(self._blit_program, cover_matrix, texture=tex, flip=True)
             self._fbo_b.bind()
-            self._blur_pass(self._fbo_a.texture(), (1.0 / fw, 0.0), sigma * dpr, full_matrix)
+            sg = sigma * dpr / _BLUR_DOWN
+            self._blur_pass(self._fbo_a.texture(), (1.0 / bw, 0.0), sg, full_matrix)
             gl.glBindFramebuffer(_GL_FRAMEBUFFER, int(self.defaultFramebufferObject()))
             gl.glViewport(0, 0, fw, fh)
-            self._blur_pass(self._fbo_b.texture(), (0.0, 1.0 / fh), sigma * dpr, full_matrix)
+            self._blur_pass(self._fbo_b.texture(), (0.0, 1.0 / bh), sg, full_matrix)
         else:
-            self._draw_quad(self._blit_program, cover_matrix, texture=self._frame_tex.textureId(), flip=True)
+            self._draw_quad(self._blit_program, cover_matrix, texture=tex, flip=True)
 
         if self._darken > 0 and self._solid_program is not None:
             self._solid_program.bind()
             self._solid_program.set('qt_Matrix', full_matrix)
             self._solid_program.set('color', QColor(0, 0, 0, int(round(255 * min(100, self._darken) / 100.0))))
             gl.glEnable(_GL_BLEND)
-            gl.glBlendFunc(_GL_SRC_ALPHA, _GL_ONE_MINUS_SRC_ALPHA)
+            gl.glBlendFunc(_GL_ONE, _GL_ONE_MINUS_SRC_ALPHA)
             self._vao.bind()
             gl.glDrawArrays(_GL_TRIANGLE_STRIP, 0, 4)
             self._vao.release()
             self._solid_program.release()
+            gl.glDisable(_GL_BLEND)
 
     def _blur_pass(self, texture: int, direction, sigma: float, matrix: QMatrix4x4) -> None:
         program = self._blur_program
@@ -1500,7 +1590,7 @@ class MediaBackgroundWidget(_GLBackground):
 
     def _ensure_fbos(self) -> bool:
         dpr = self.devicePixelRatioF()
-        size = (max(1, int(round(self.width() * dpr))), max(1, int(round(self.height() * dpr))))
+        size = (max(1, int(self.width() * dpr) // _BLUR_DOWN), max(1, int(self.height() * dpr) // _BLUR_DOWN))
         if self._fbo_a is not None and self._fbo_size == size and self._fbo_a.isValid() and self._fbo_b.isValid():
             return True
         self._fbo_a = QOpenGLFramebufferObject(size[0], size[1])
@@ -1633,8 +1723,9 @@ class _BlurRenderer:
     def render(self, pixmap: QPixmap, radius: int, darken_percent: int) -> QPixmap:
         source = pixmap
         side = max(pixmap.width(), pixmap.height())
-        if side > 720:
-            k = 720.0 / side
+        cap = 480 if radius >= 12 else 720
+        if side > cap:
+            k = cap / side
             source = pixmap.scaled(max(1, round(pixmap.width() * k)), max(1, round(pixmap.height() * k)),
                                    Qt.AspectRatioMode.IgnoreAspectRatio,
                                    Qt.TransformationMode.SmoothTransformation)
@@ -1890,6 +1981,9 @@ def _apply_switch_uplift() -> None:
     def _startAnimation(ani: QPropertyAnimation, endValue, startValue):
         ani.stop()
         if not animations_enabled():
+            if not isinstance(ani, QPropertyAnimation):
+                ani.valueChanged.emit(endValue)  # no target object: drive the connected setter
+                return
             target = ani.targetObject()
             if target is not None:
                 name = ani.propertyName()
@@ -2181,6 +2275,15 @@ class _PageOpQueue:
             cls._active = False
 
 
+def _idle_call(ctx, delay, fn, tries=0):
+    def go(n=tries):
+        if _PageOpQueue._active and n < 20:
+            QTimer.singleShot(250, ctx, lambda: go(n + 1))
+        else:
+            fn()
+    QTimer.singleShot(delay, ctx, go)
+
+
 class LazyPage(QWidget):
     __slots__ = (
         '_factory', '_keep_alive', '_shutdown', '_warm_up', '_on_ready',
@@ -2246,7 +2349,8 @@ class LazyPage(QWidget):
         self._page = page
         self._layout.addWidget(page)
         try:
-            fade_in(page)
+            if not getattr(self.window(), '_splash_active', False):
+                fade_in(page)
         except Exception:
             pass
         if self._on_ready is not None:
@@ -2507,6 +2611,9 @@ def install_global_tool_tip(app) -> None:
     global _global_tool_tip
     if _global_tool_tip is not None:
         return
+    # qfluentwidgets' per-widget filters would draw a second tooltip over ours
+    from qfluentwidgets import ToolTipFilter
+    ToolTipFilter.showToolTip = lambda self: None
     _global_tool_tip = _GlobalToolTipFilter(app)
     app.installEventFilter(_global_tool_tip)
 
@@ -2556,10 +2663,10 @@ def _maybe_run_onboarding(parent: MainWindow) -> None:
         _trim_idle_working_set(600)
     else:
         _trim_idle_working_set(1800)
-    QTimer.singleShot(0, parent, parent._init_sailseek)
+    _idle_call(parent, 3500, parent._init_sailseek)
     QTimer.singleShot(2500, parent, parent._freeze_gc)
     _maybe_show_vpn_disclaimer(parent)
-    QTimer.singleShot(300, parent._check_update_on_startup)
+    _idle_call(parent, 15000, parent._check_update_on_startup)
 
 
 def _maybe_show_vpn_disclaimer(parent: MainWindow) -> None:
@@ -3008,10 +3115,14 @@ class _DonateAddressField(QFrame):
         focused = self.hasFocus()
         width = float(_donate_px('input_border_width_focus', 2) if focused else _donate_px('input_border_width', 1))
         border = _donate_color('input_border_focus' if focused else 'input_border_hover' if self._hover else 'input_border')
+        if not focused:
+            border.setAlpha(110 if self._hover else 70)
         radius = _donate_px('input_radius', 6)
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setBrush(_donate_color('input_bg'))
+        fill = _donate_color('input_bg')
+        fill.setAlpha(120 if self._hover else 90)
+        p.setBrush(fill)
         p.setPen(QPen(border, width))
         p.drawRoundedRect(QRectF(self.rect()).adjusted(width / 2, width / 2, -width / 2, -width / 2), radius, radius)
 
@@ -3348,8 +3459,8 @@ class MainWindow(FluentWindow):
             position=InfoBarPosition.TOP_RIGHT, duration=12000, parent=self)
 
     def _prepare_gl_surface(self) -> None:
-        QTimer.singleShot(1500, self._check_opengl)
-        if not opengl_available() or not _gl_surface_wanted():
+        _idle_call(self, 1500, self._check_opengl)
+        if not _gl_surface_wanted() or not opengl_available():
             return
         try:
             self._ensure_shader_bg()
@@ -3671,6 +3782,7 @@ class MainWindow(FluentWindow):
         self._chrome.applied.connect(self._on_chrome_applied)
         self.setVisible(False)
         self._ui_ready = False
+        self._splash_active = True
         self._pending_open_targets = list(initial_targets or [])
         self.setWindowTitle(APP_NAME)
         self.setProperty('pirachestCanary', IS_CANARY)
@@ -3684,6 +3796,11 @@ class MainWindow(FluentWindow):
             self.resize(width, height)
             self.setMinimumSize(min(900, width), min(600, height))
             self.move(avail.x() + (avail.width() - width) // 2, avail.y() + (avail.height() - height) // 2)
+        app_icon_path = _photo_path(LOGO_FILE, ICON_FILE, 'icon.png', 'logo.png')
+        if app_icon_path and not host.MACOS:
+            self.setWindowIcon(QIcon(app_icon_path))
+        self.splashScreen = _ThemedSplash(self.windowIcon(), self)
+        self.splashScreen.setIconSize(QSize(112, 112))
         self._force_quit = False
         self._konami_pos = 0
         self._konami_seen = 0.0
@@ -3728,6 +3845,7 @@ class MainWindow(FluentWindow):
                 apply_theme_font_families(resolve_font_families(preset_meta_obj))
             self._apply_theme_background(saved_preset if preset_meta_obj is not None else None)
             self._refresh_background_photo()
+            self._sync_background_active()
         try:
             if settings.show_console:
                 set_debug_console_visible(True)
@@ -3743,10 +3861,7 @@ class MainWindow(FluentWindow):
         self._add_admin_shield()
         self._strip_titlebar_tooltips()
         self._update_overlay = UpdateOverlay(self)
-        self.splashScreen = _ThemedSplash(self.windowIcon(), self)
-        from .stuff import occ as _occ
-        self._occ_overlay = _occ.install(self, settings)
-        self.splashScreen.setIconSize(QSize(112, 112))
+        self._occ_overlay = None
         self._show_maximized_seamlessly()
         self._force_foreground_focus()
         QTimer.singleShot(0, self._force_foreground_focus)
@@ -3864,11 +3979,9 @@ class MainWindow(FluentWindow):
             logger.exception('Failed to restore the startup page')
         self.settings_page.settings_changed.connect(self._on_settings_changed)
         self._load_filters()
-        QTimer.singleShot(2500, self, self._auto_sync)
+        _idle_call(self, 6000, self._auto_sync)
         self._init_keyboard_shortcuts()
         self._ui_ready = True
-        self._settings_warmup_timer = QTimer(self, singleShot=True, interval=3000)
-        self._settings_warmup_timer.timeout.connect(self._prepare_settings_page)
         self._start_tools_then_reveal()
 
     def _show_maximized_seamlessly(self) -> None:
@@ -3892,7 +4005,7 @@ class MainWindow(FluentWindow):
     def _start_tools_then_reveal(self) -> None:
         self._reveal_when_ready()
         if yt_provider.has_yt_tools():
-            threading.Thread(target=_refresh_ytdlp, daemon=True, name='ytdlp-refresh').start()
+            _idle_call(self, 20000, lambda: threading.Thread(target=_refresh_ytdlp, daemon=True, name='ytdlp-refresh').start())
             return
         self._tools_cancel, self._tools_prev = threading.Event(), None
         self._tools_item = self.download_manager.add_external(
@@ -3926,33 +4039,23 @@ class MainWindow(FluentWindow):
         inner = page.page if isinstance(page, LazyPage) else page
         if inner is None:
             return False
-        settled = getattr(inner, 'content_settled', None)
-        if settled is not None and not settled():
-            return False
-        for w in (inner, *inner.findChildren(QWidget)):
-            if w.isVisible() and (
-                    getattr(w, '_is_loading', False) is True
-                    or getattr(w, '_loading', False) is True
-                    or getattr(w, '_loaded_once', True) is False):
-                return False
-        return True
+        return not (getattr(inner, '_is_loading', False) is True or getattr(inner, '_loading', False) is True)
 
     def _reveal_when_ready(self, tries: int = 0) -> None:
         if self.splashScreen is None:
             return
-        if tries < 400 and not self._page_loaded():
-            QTimer.singleShot(24, self, lambda: self._reveal_when_ready(tries + 1))
+        if tries < 10 and not self._page_loaded():
+            QTimer.singleShot(50, self, lambda: self._reveal_when_ready(tries + 1))
             return
         self._finish_splash()
 
     def _finish_splash(self) -> None:
         sp = self.splashScreen
         self.splashScreen = None
-        QTimer.singleShot(1000, self, self._warm_audio)
-        ov = getattr(self, '_occ_overlay', None)
-        if ov is not None:
-            QTimer.singleShot(500, ov.launch)
-        self._settings_warmup_timer.start()
+        self._splash_active = False
+        self._sync_background_active()
+        _idle_call(self, 6000, self._warm_audio)
+        _idle_call(self, 500, self._start_occasion)
         try:
             fade = _SplashFade(sp)
             fade.start()
@@ -4003,10 +4106,13 @@ class MainWindow(FluentWindow):
     def _init_sailseek(self) -> None:
         if self.sailseek is not None:
             return
-        from .sailseek import SailSeekController
-        self.sailseek = SailSeekController(self)
-        with suppress(Exception):
-            self.sailseek.apply_settings()
+        self.sailseek = LazySailSeek(self)
+
+    def _start_occasion(self) -> None:
+        from .stuff import occ as _occ
+        self._occ_overlay = ov = _occ.install(self, settings)
+        if ov is not None:
+            ov.launch()
 
     def _warm_audio(self) -> None:
         with suppress(Exception):
@@ -4019,7 +4125,7 @@ class MainWindow(FluentWindow):
 
     def _freeze_gc(self) -> None:
         try:
-            gc.collect(1)
+            gc.collect(0)
             gc.freeze()
             logger.info('Garbage collector frozen (%d objects)', gc.get_freeze_count())
         except Exception:
@@ -4818,7 +4924,7 @@ class MainWindow(FluentWindow):
         self._sync_background_active()
 
     def _sync_background_active(self) -> None:
-        active = self._app_active and self.isVisible() and not self.isMinimized()
+        active = self._app_active and self.isVisible() and not self.isMinimized() and not self._splash_active
         shader_bg = self._shader_bg
         if shader_bg is not None:
             shader_bg.set_active(active)
@@ -6741,6 +6847,662 @@ def _install_clean_url_opener() -> None:
         logger.warning('Could not install the external link opener', exc_info=True)
 
 
+WM_HOTKEY = 0x0312
+MOD_ALT = 0x0001
+MOD_CONTROL = 0x0002
+MOD_SHIFT = 0x0004
+MOD_WIN = 0x0008
+MOD_NOREPEAT = 0x4000
+_HOTKEY_ID = 0x5043
+
+
+class _EventHotKeyID(ctypes.Structure):
+    _fields_ = [('signature', ctypes.c_uint32), ('id', ctypes.c_uint32)]
+
+
+class _EventTypeSpec(ctypes.Structure):
+    _fields_ = [('event_class', ctypes.c_uint32), ('event_kind', ctypes.c_uint32)]
+
+
+_MAC_HANDLER = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+_X11_ERROR = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+
+if sys.platform == 'win32':
+    import ctypes.wintypes as _wintypes
+
+    _user32 = ctypes.WinDLL('user32', use_last_error=True)
+    _user32.RegisterHotKey.argtypes = [_wintypes.HWND, ctypes.c_int, _wintypes.UINT, _wintypes.UINT]
+    _user32.RegisterHotKey.restype = _wintypes.BOOL
+    _user32.UnregisterHotKey.argtypes = [_wintypes.HWND, ctypes.c_int]
+    _user32.UnregisterHotKey.restype = _wintypes.BOOL
+    _user32.VkKeyScanW.argtypes = [_wintypes.WCHAR]
+    _user32.VkKeyScanW.restype = ctypes.c_short
+    _x11 = None
+    _carbon = None
+elif sys.platform.startswith('linux'):
+    _wintypes = None
+    _user32 = None
+    _carbon = None
+    _x11 = None
+    for _lib_name in ('libX11.so.6', 'libX11.so'):
+        try:
+            _x11 = ctypes.CDLL(_lib_name)
+            break
+        except OSError:
+            continue
+    if _x11 is not None:
+        _x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        _x11.XOpenDisplay.restype = ctypes.c_void_p
+        _x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        _x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        _x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        _x11.XGrabKey.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint, ctypes.c_ulong,
+                                  ctypes.c_int, ctypes.c_int, ctypes.c_int]
+        _x11.XGrabKey.restype = ctypes.c_int
+        _x11.XUngrabKey.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint, ctypes.c_ulong]
+        _x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        _x11.XStringToKeysym.argtypes = [ctypes.c_char_p]
+        _x11.XStringToKeysym.restype = ctypes.c_ulong
+        _x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        _x11.XKeysymToKeycode.restype = ctypes.c_uint
+        _x11.XPending.argtypes = [ctypes.c_void_p]
+        _x11.XPending.restype = ctypes.c_int
+        _x11.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        _x11.XNextEvent.restype = ctypes.c_int
+        _x11.XSetErrorHandler.argtypes = [ctypes.c_void_p]
+        _x11.XSetErrorHandler.restype = ctypes.c_void_p
+elif sys.platform == 'darwin':
+    _wintypes = None
+    _user32 = None
+    _x11 = None
+    _carbon = None
+    try:
+        _carbon = ctypes.CDLL('/System/Library/Frameworks/Carbon.framework/Carbon')
+    except OSError:
+        _carbon = None
+    if _carbon is not None:
+        _carbon.RegisterEventHotKey.argtypes = [ctypes.c_uint32, ctypes.c_uint32, _EventHotKeyID,
+                                                ctypes.c_void_p, ctypes.c_uint32,
+                                                ctypes.POINTER(ctypes.c_void_p)]
+        _carbon.RegisterEventHotKey.restype = ctypes.c_int32
+        _carbon.UnregisterEventHotKey.argtypes = [ctypes.c_void_p]
+        _carbon.GetApplicationEventTarget.argtypes = []
+        _carbon.GetApplicationEventTarget.restype = ctypes.c_void_p
+        _carbon.InstallEventHandler.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong,
+                                                ctypes.POINTER(_EventTypeSpec), ctypes.c_void_p,
+                                                ctypes.POINTER(ctypes.c_void_p)]
+        _carbon.InstallEventHandler.restype = ctypes.c_int32
+        _carbon.RemoveEventHandler.argtypes = [ctypes.c_void_p]
+else:
+    _wintypes = None
+    _user32 = None
+    _x11 = None
+    _carbon = None
+
+
+_VK_KEYS = {
+    Qt.Key.Key_Space: 0x20,
+    Qt.Key.Key_Escape: 0x1B,
+    Qt.Key.Key_Tab: 0x09,
+    Qt.Key.Key_Backtab: 0x09,
+    Qt.Key.Key_Backspace: 0x08,
+    Qt.Key.Key_Return: 0x0D,
+    Qt.Key.Key_Enter: 0x0D,
+    Qt.Key.Key_Insert: 0x2D,
+    Qt.Key.Key_Delete: 0x2E,
+    Qt.Key.Key_Home: 0x24,
+    Qt.Key.Key_End: 0x23,
+    Qt.Key.Key_PageUp: 0x21,
+    Qt.Key.Key_PageDown: 0x22,
+    Qt.Key.Key_Left: 0x25,
+    Qt.Key.Key_Up: 0x26,
+    Qt.Key.Key_Right: 0x27,
+    Qt.Key.Key_Down: 0x28,
+    Qt.Key.Key_CapsLock: 0x14,
+    Qt.Key.Key_NumLock: 0x90,
+    Qt.Key.Key_ScrollLock: 0x91,
+    Qt.Key.Key_Print: 0x2C,
+    Qt.Key.Key_Pause: 0x13,
+}
+
+
+def _vk_for_key(key: int, char: str) -> Optional[int]:
+    if key in _VK_KEYS:
+        return _VK_KEYS[key]
+    if int(Qt.Key.Key_A) <= key <= int(Qt.Key.Key_Z):
+        return key
+    if int(Qt.Key.Key_0) <= key <= int(Qt.Key.Key_9):
+        return key
+    if int(Qt.Key.Key_F1) <= key <= int(Qt.Key.Key_F24):
+        return 0x70 + (key - int(Qt.Key.Key_F1))
+    if _user32 is not None and char and len(char) == 1:
+        try:
+            scan = int(_user32.VkKeyScanW(char))
+        except Exception:
+            return None
+        if scan != -1:
+            return scan & 0xFF
+    return None
+
+
+_X11_KEYSYMS = {
+    Qt.Key.Key_Space: 'space', Qt.Key.Key_Escape: 'Escape', Qt.Key.Key_Tab: 'Tab',
+    Qt.Key.Key_Backtab: 'ISO_Left_Tab', Qt.Key.Key_Backspace: 'BackSpace',
+    Qt.Key.Key_Return: 'Return', Qt.Key.Key_Enter: 'Return', Qt.Key.Key_Insert: 'Insert',
+    Qt.Key.Key_Delete: 'Delete', Qt.Key.Key_Home: 'Home', Qt.Key.Key_End: 'End',
+    Qt.Key.Key_PageUp: 'Prior', Qt.Key.Key_PageDown: 'Next', Qt.Key.Key_Left: 'Left',
+    Qt.Key.Key_Up: 'Up', Qt.Key.Key_Right: 'Right', Qt.Key.Key_Down: 'Down',
+    Qt.Key.Key_CapsLock: 'Caps_Lock', Qt.Key.Key_NumLock: 'Num_Lock',
+    Qt.Key.Key_ScrollLock: 'Scroll_Lock', Qt.Key.Key_Print: 'Print', Qt.Key.Key_Pause: 'Pause',
+}
+
+_MAC_CHARS = {
+    'a': 0x00, 's': 0x01, 'd': 0x02, 'f': 0x03, 'h': 0x04, 'g': 0x05, 'z': 0x06, 'x': 0x07,
+    'c': 0x08, 'v': 0x09, 'b': 0x0B, 'q': 0x0C, 'w': 0x0D, 'e': 0x0E, 'r': 0x0F, 'y': 0x10,
+    't': 0x11, '1': 0x12, '2': 0x13, '3': 0x14, '4': 0x15, '6': 0x16, '5': 0x17, '=': 0x18,
+    '9': 0x19, '7': 0x1A, '-': 0x1B, '8': 0x1C, '0': 0x1D, ']': 0x1E, 'o': 0x1F, 'u': 0x20,
+    '[': 0x21, 'i': 0x22, 'p': 0x23, 'l': 0x25, 'j': 0x26, "'": 0x27, 'k': 0x28, ';': 0x29,
+    '\\': 0x2A, ',': 0x2B, '/': 0x2C, 'n': 0x2D, 'm': 0x2E, '.': 0x2F, '`': 0x32,
+}
+
+_MAC_KEYS = {
+    Qt.Key.Key_Space: 0x31, Qt.Key.Key_Return: 0x24, Qt.Key.Key_Enter: 0x24,
+    Qt.Key.Key_Tab: 0x30, Qt.Key.Key_Backspace: 0x33, Qt.Key.Key_Escape: 0x35,
+    Qt.Key.Key_Insert: 0x72, Qt.Key.Key_Delete: 0x75, Qt.Key.Key_Home: 0x73,
+    Qt.Key.Key_End: 0x77, Qt.Key.Key_PageUp: 0x74, Qt.Key.Key_PageDown: 0x79,
+    Qt.Key.Key_Left: 0x7B, Qt.Key.Key_Right: 0x7C, Qt.Key.Key_Up: 0x7E,
+    Qt.Key.Key_Down: 0x7D, Qt.Key.Key_CapsLock: 0x39, Qt.Key.Key_Print: 0x69,
+    Qt.Key.Key_Pause: 0x71,
+}
+_MAC_KEYS.update({
+    Qt.Key.Key_F1: 0x7A, Qt.Key.Key_F2: 0x78, Qt.Key.Key_F3: 0x63, Qt.Key.Key_F4: 0x76,
+    Qt.Key.Key_F5: 0x60, Qt.Key.Key_F6: 0x61, Qt.Key.Key_F7: 0x62, Qt.Key.Key_F8: 0x64,
+    Qt.Key.Key_F9: 0x65, Qt.Key.Key_F10: 0x6D, Qt.Key.Key_F11: 0x67, Qt.Key.Key_F12: 0x6F,
+})
+
+
+def _x11_keycode(display, key: int, char: str) -> int:
+    name = _X11_KEYSYMS.get(key)
+    if name is None:
+        if int(Qt.Key.Key_A) <= key <= int(Qt.Key.Key_Z) or int(Qt.Key.Key_0) <= key <= int(Qt.Key.Key_9):
+            name = chr(key).lower()
+        elif int(Qt.Key.Key_F1) <= key <= int(Qt.Key.Key_F24):
+            name = f'F{key - int(Qt.Key.Key_F1) + 1}'
+        elif char and len(char) == 1 and char.isprintable():
+            name = char.lower()
+    if not name:
+        return 0
+    sym = int(_x11.XStringToKeysym(name.encode()))
+    return int(_x11.XKeysymToKeycode(display, sym)) if sym else 0
+
+
+def _mac_keycode(key: int, char: str) -> Optional[int]:
+    code = _MAC_KEYS.get(key)
+    if code is not None:
+        return code
+    if char and len(char) == 1:
+        return _MAC_CHARS.get(char.lower())
+    return None
+
+
+def _global_safe(sequence_text: str) -> bool:
+    try:
+        sequence = QKeySequence(str(sequence_text or '').strip())
+        if sequence.count() != 1 or sequence.isEmpty():
+            return False
+        modifiers = sequence[0].keyboardModifiers()
+    except Exception:
+        return False
+    return bool(modifiers & (Qt.KeyboardModifier.AltModifier
+                             | Qt.KeyboardModifier.ShiftModifier
+                             | Qt.KeyboardModifier.MetaModifier))
+
+
+import ctypes as _ctypes
+
+
+class _HotkeyFilter(QAbstractNativeEventFilter):
+    def __init__(self, hotkey: 'GlobalHotkey') -> None:
+        super().__init__()
+        self._hotkey = hotkey
+
+    def nativeEventFilter(self, event_type, message):
+        if sys.platform == 'win32':
+            if not self._hotkey._registered:
+                return False, 0
+            try:
+                addr = int(message)
+                if _ctypes.c_uint.from_address(addr + _ctypes.sizeof(_ctypes.c_void_p)).value == WM_HOTKEY:
+                    if int(_wintypes.MSG.from_address(addr).wParam) == self._hotkey.hotkey_id:
+                        self._hotkey.fire()
+            except Exception:
+                pass
+        return False, 0
+
+
+class GlobalHotkey(QObject):
+    triggered = Signal()
+
+    def __init__(self, parent: Optional[QObject] = None) -> None:
+        super().__init__(parent)
+        self.hotkey_id = _HOTKEY_ID
+        self._registered = False
+        self._filter: Optional[_HotkeyFilter] = None
+        self._x_display = None
+        self._x_thread: Optional[threading.Thread] = None
+        self._x_stop: Optional[threading.Event] = None
+        self._x_root = 0
+        self._x_keycode = 0
+        self._x_mods: tuple = ()
+        self._mac_ref = None
+        self._mac_handler = None
+        self._mac_handler_ref = None
+        self.error = ''
+
+    @property
+    def registered(self) -> bool:
+        return self._registered
+
+    def register(self, sequence_text: str) -> bool:
+        self.unregister()
+        self.error = ''
+        sequence = QKeySequence(str(sequence_text or '').strip())
+        if sequence.count() != 1 or sequence.isEmpty():
+            self.error = tr('sailseek.hotkey_invalid', 'Invalid shortcut')
+            return False
+        combo = sequence[0]
+        key = int(combo.key())
+        modifiers = combo.keyboardModifiers()
+        char = ''
+        try:
+            if 0 < key < 0x110000:
+                char = chr(key)
+        except ValueError:
+            char = ''
+        if sys.platform == 'win32':
+            return self._register_windows(key, char, modifiers)
+        if sys.platform.startswith('linux'):
+            return self._register_x11(key, char, modifiers)
+        if sys.platform == 'darwin':
+            return self._register_mac(key, char, modifiers)
+        self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+        return False
+
+    def _register_windows(self, key: int, char: str, modifiers) -> bool:
+        if _user32 is None:
+            self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+            return False
+        mods = 0
+        if modifiers & Qt.KeyboardModifier.ControlModifier:
+            mods |= MOD_CONTROL
+        if modifiers & Qt.KeyboardModifier.AltModifier:
+            mods |= MOD_ALT
+        if modifiers & Qt.KeyboardModifier.ShiftModifier:
+            mods |= MOD_SHIFT
+        if modifiers & Qt.KeyboardModifier.MetaModifier:
+            mods |= MOD_WIN
+        vk = _vk_for_key(key, char)
+        if vk is None:
+            self.error = tr('sailseek.hotkey_unsupported', 'That key cannot be used as a global shortcut')
+            return False
+        try:
+            ok = bool(_user32.RegisterHotKey(None, self.hotkey_id, mods | MOD_NOREPEAT, int(vk)))
+        except Exception:
+            logger.exception('RegisterHotKey failed')
+            ok = False
+        if not ok:
+            code = ctypes.get_last_error()
+            self.error = tr('sailseek.hotkey_conflict', 'Shortcut is already in use ({code})', code=code)
+            return False
+        self._filter = _HotkeyFilter(self)
+        app = QApplication.instance()
+        if app is None:
+            _user32.UnregisterHotKey(None, self.hotkey_id)
+            self._filter = None
+            self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+            return False
+        app.installNativeEventFilter(self._filter)
+        self._registered = True
+        return True
+
+    def _register_x11(self, key: int, char: str, modifiers) -> bool:
+        if _x11 is None:
+            self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+            return False
+        if (os.environ.get('XDG_SESSION_TYPE', '').lower() == 'wayland'
+                or os.environ.get('QT_QPA_PLATFORM', '').lower().startswith('wayland')):
+            self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+            return False
+        try:
+            display = _x11.XOpenDisplay(None)
+        except Exception:
+            display = None
+        if not display:
+            self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+            return False
+        root = int(_x11.XDefaultRootWindow(display))
+        code = _x11_keycode(display, key, char)
+        if not code:
+            _x11.XCloseDisplay(display)
+            self.error = tr('sailseek.hotkey_unsupported', 'That key cannot be used as a global shortcut')
+            return False
+        mods = 0
+        if modifiers & Qt.KeyboardModifier.ShiftModifier:
+            mods |= 1 << 0
+        if modifiers & Qt.KeyboardModifier.ControlModifier:
+            mods |= 1 << 2
+        if modifiers & Qt.KeyboardModifier.AltModifier:
+            mods |= 1 << 3
+        if modifiers & Qt.KeyboardModifier.MetaModifier:
+            mods |= 1 << 6
+        grabs = tuple(dict.fromkeys(mods | extra for extra in (0, 2, 16, 18)))
+        errors: list = []
+
+        def _on_error(_d, _e):
+            errors.append(1)
+            return 0
+
+        callback = _X11_ERROR(_on_error)
+        previous = None
+        try:
+            previous = _x11.XSetErrorHandler(ctypes.cast(callback, ctypes.c_void_p))
+            for value in grabs:
+                _x11.XGrabKey(display, code, value, root, 1, 1, 1)
+            _x11.XSync(display, 0)
+        finally:
+            if previous is not None:
+                _x11.XSetErrorHandler(previous)
+        if errors:
+            for value in grabs:
+                _x11.XUngrabKey(display, code, value, root)
+            _x11.XSync(display, 0)
+            _x11.XCloseDisplay(display)
+            self.error = tr('sailseek.hotkey_conflict', 'Shortcut is already in use ({code})', code=1)
+            return False
+        self._x_display = display
+        self._x_root = root
+        self._x_keycode = code
+        self._x_mods = grabs
+        self._x_stop = threading.Event()
+        self._x_thread = threading.Thread(target=self._x11_loop, args=(display, self._x_stop),
+                                          name='sailseek-hotkey', daemon=True)
+        self._x_thread.start()
+        self._registered = True
+        return True
+
+    def _x11_loop(self, display, stop: threading.Event) -> None:
+        buf = ctypes.create_string_buffer(192)
+        try:
+            while not stop.is_set():
+                while _x11.XPending(display):
+                    _x11.XNextEvent(display, buf)
+                    if ctypes.cast(buf, ctypes.POINTER(ctypes.c_int))[0] == 2:
+                        self.fire()
+                stop.wait(0.05)
+        except Exception:
+            logger.debug('Global hotkey loop stopped', exc_info=True)
+
+    def _register_mac(self, key: int, char: str, modifiers) -> bool:
+        if _carbon is None:
+            self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+            return False
+        code = _mac_keycode(key, char)
+        if code is None:
+            self.error = tr('sailseek.hotkey_unsupported', 'That key cannot be used as a global shortcut')
+            return False
+        mods = 0
+        if modifiers & Qt.KeyboardModifier.ShiftModifier:
+            mods |= 0x0200
+        if modifiers & Qt.KeyboardModifier.AltModifier:
+            mods |= 0x0800
+        if modifiers & Qt.KeyboardModifier.MetaModifier:
+            mods |= 0x0100
+        if modifiers & Qt.KeyboardModifier.ControlModifier:
+            mods |= 0x1000
+        ref = ctypes.c_void_p()
+        try:
+            status = _carbon.RegisterEventHotKey(code, mods, _EventHotKeyID(0x50524348, 1),
+                                                 None, 0, ctypes.byref(ref))
+        except Exception:
+            logger.exception('RegisterEventHotKey failed')
+            status = -1
+        if status != 0:
+            self.error = tr('sailseek.hotkey_conflict', 'Shortcut is already in use ({code})', code=status)
+            return False
+        spec = _EventTypeSpec(0x6B657962, 5)
+        handler_ref = ctypes.c_void_p()
+        callback = _MAC_HANDLER(self._mac_fired)
+        try:
+            status = _carbon.InstallEventHandler(_carbon.GetApplicationEventTarget(),
+                                                 ctypes.cast(callback, ctypes.c_void_p), 1,
+                                                 ctypes.byref(spec), None, ctypes.byref(handler_ref))
+        except Exception:
+            logger.exception('InstallEventHandler failed')
+            status = -1
+        if status != 0:
+            _carbon.UnregisterEventHotKey(ref)
+            self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+            return False
+        self._mac_ref = ref
+        self._mac_handler = callback
+        self._mac_handler_ref = handler_ref
+        self._registered = True
+        return True
+
+    def _mac_fired(self, _call, _event, _user) -> int:
+        self.fire()
+        return 0
+
+    def unregister(self) -> None:
+        app = QApplication.instance()
+        if self._filter is not None and app is not None:
+            try:
+                app.removeNativeEventFilter(self._filter)
+            except Exception:
+                logger.debug('Could not remove the SailSeek hotkey filter', exc_info=True)
+        self._filter = None
+        if self._registered and _user32 is not None:
+            try:
+                _user32.UnregisterHotKey(None, self.hotkey_id)
+            except Exception:
+                logger.debug('Could not unregister the SailSeek hotkey', exc_info=True)
+        stop, self._x_stop = self._x_stop, None
+        if stop is not None:
+            stop.set()
+        thread, self._x_thread = self._x_thread, None
+        if thread is not None:
+            with suppress(Exception):
+                thread.join(0.3)
+        display, self._x_display = self._x_display, None
+        if display and _x11 is not None:
+            try:
+                for value in self._x_mods:
+                    _x11.XUngrabKey(display, self._x_keycode, value, self._x_root)
+                _x11.XSync(display, 0)
+                _x11.XCloseDisplay(display)
+            except Exception:
+                logger.debug('Could not release the X11 hotkey', exc_info=True)
+        self._x_mods = ()
+        if self._mac_handler_ref is not None and _carbon is not None:
+            with suppress(Exception):
+                _carbon.RemoveEventHandler(self._mac_handler_ref)
+        if self._mac_ref is not None and _carbon is not None:
+            with suppress(Exception):
+                _carbon.UnregisterEventHotKey(self._mac_ref)
+        self._mac_ref = None
+        self._mac_handler = None
+        self._mac_handler_ref = None
+        self._registered = False
+
+    def fire(self) -> None:
+        self.triggered.emit()
+
+
+_TRIGGER = f"pirachest-sailseek-{os.environ.get('USER') or os.environ.get('USERNAME') or ''}"
+
+
+def send_toggle() -> bool:
+    sock = QLocalSocket()
+    sock.connectToServer(_TRIGGER)
+    if not sock.waitForConnected(800):
+        return False
+    sock.write(b'1')
+    sock.waitForBytesWritten(800)
+    sock.disconnectFromServer()
+    return True
+
+
+def _activate_app() -> None:
+    if sys.platform != 'darwin':
+        return
+    try:
+        objc = ctypes.cdll.LoadLibrary('/usr/lib/libobjc.A.dylib')
+        objc.objc_getClass.restype = objc.sel_registerName.restype = ctypes.c_void_p
+        objc.objc_getClass.argtypes = objc.sel_registerName.argtypes = [ctypes.c_char_p]
+        send = ctypes.cast(objc.objc_msgSend, ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p))
+        app = send(objc.objc_getClass(b'NSApplication'), objc.sel_registerName(b'sharedApplication'))
+        ctypes.cast(objc.objc_msgSend, ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool))(
+            app, objc.sel_registerName(b'activateIgnoringOtherApps:'), True)
+    except Exception:
+        logger.debug('Could not activate the app', exc_info=True)
+
+
+
+class LazySailSeek(QObject):
+    status_changed = Signal(str)
+
+    def __init__(self, main_window) -> None:
+        super().__init__(main_window)
+        self._mw = main_window
+        self._real = None
+        self._hotkey: Optional[GlobalHotkey] = None
+        self._trigger: Optional[QLocalServer] = None
+        self._fallback: Optional[QShortcut] = None
+        self._suspended = False
+        self._status = ''
+        self._hotkey = GlobalHotkey(self)
+        self._hotkey.triggered.connect(self.toggle)
+        self._trigger = QLocalServer(self)
+        QLocalServer.removeServer(_TRIGGER)
+        if self._trigger.listen(_TRIGGER):
+            self._trigger.newConnection.connect(self._on_trigger)
+        self.register_shortcut()
+
+    def status_text(self) -> str:
+        return self._real.status_text() if self._real is not None else self._status
+
+    def _set_status(self, text: str) -> None:
+        if text != self._status:
+            self._status = text
+            self.status_changed.emit(text)
+
+    def _on_trigger(self) -> None:
+        while self._trigger is not None and self._trigger.hasPendingConnections():
+            self._trigger.nextPendingConnection().deleteLater()
+            self.toggle()
+
+    def _teardown_shortcut(self) -> None:
+        if self._hotkey is not None:
+            self._hotkey.unregister()
+        shortcut, self._fallback = self._fallback, None
+        if shortcut is not None:
+            with suppress(Exception):
+                shortcut.setEnabled(False)
+                shortcut.deleteLater()
+
+    def register_shortcut(self) -> None:
+        self._teardown_shortcut()
+        if not bool(getattr(settings, 'sailseek_enabled', True)):
+            self._set_status(tr('sailseek.status_disabled', 'SailSeek is disabled'))
+            return
+        if self._suspended:
+            self._set_status(tr('sailseek.status_suspended', 'Shortcut paused while assigning keys'))
+            return
+        try:
+            from .settings_page import shortcut_map
+            key = str(shortcut_map().get('sailseek', 'Ctrl+Shift+Space'))
+        except Exception:
+            key = 'Ctrl+Shift+Space'
+        if _global_safe(key):
+            registered = self._hotkey.register(key)
+            error = '' if registered else (
+                self._hotkey.error or tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered'))
+        else:
+            registered = False
+            error = tr('sailseek.hotkey_needs_modifier',
+                       'Add Shift, Alt, or Win so this shortcut works everywhere')
+        if registered:
+            self._set_status(tr('sailseek.status_global', 'Shortcut active: {shortcut}', shortcut=key))
+            return
+        try:
+            shortcut = QShortcut(QKeySequence(key), self._mw)
+            shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
+            shortcut.activated.connect(self.toggle)
+            self._fallback = shortcut
+            self._set_status(tr('sailseek.status_window', 'In-app only: {error}', error=error))
+        except Exception:
+            self._set_status(tr('sailseek.status_invalid', 'Shortcut unavailable: {error}', error=error))
+
+    def _ensure(self):
+        if self._real is None:
+            self._teardown_shortcut()
+            self._hotkey.deleteLater()
+            self._hotkey = None
+            if self._trigger is not None:
+                self._trigger.close()
+                self._trigger = None
+            from .sailseek import SailSeekController
+            real = SailSeekController(self._mw)
+            real.status_changed.connect(self.status_changed)
+            self._real = real
+            if self._suspended:
+                real.set_suspended(True)
+            self.status_changed.emit(real.status_text())
+        return self._real
+
+    def set_suspended(self, suspended: bool) -> None:
+        suspended = bool(suspended)
+        if suspended == self._suspended:
+            return
+        self._suspended = suspended
+        if self._real is not None:
+            self._real.set_suspended(suspended)
+        else:
+            self.register_shortcut()
+
+    def apply_settings(self) -> None:
+        if self._real is not None:
+            self._real.apply_settings()
+        else:
+            self.register_shortcut()
+
+    def toggle(self) -> None:
+        if self._suspended or not bool(getattr(settings, 'sailseek_enabled', True)):
+            return
+        if QApplication.activeModalWidget() is not None:
+            return
+        self._ensure().toggle()
+
+    def show(self) -> None:
+        if not self._suspended and bool(getattr(settings, 'sailseek_enabled', True)):
+            self._ensure().show()
+
+    def hide(self) -> None:
+        if self._real is not None:
+            self._real.hide()
+
+    def reset_geometry(self) -> None:
+        self._ensure().reset_geometry()
+
+    def shutdown(self) -> None:
+        if self._real is not None:
+            self._real.shutdown()
+            return
+        if self._trigger is not None:
+            self._trigger.close()
+        self._teardown_shortcut()
+
+
 def create_application(argv: list | None=None):
     setTheme(Theme.DARK)
     if sys.platform == 'win32':
@@ -6761,7 +7523,6 @@ def create_application(argv: list | None=None):
             os.environ['QT_SCALE_FACTOR'] = f'{scale / 100:g}'
     app = QApplication(argv if argv is not None else sys.argv)
     if '--sailseek' in (argv if argv is not None else sys.argv):
-        from .sailseek import send_toggle
         sys.exit(0 if send_toggle() else 1)
     if host.LINUX and getattr(sys, 'frozen', False):
         _install_clean_url_opener()

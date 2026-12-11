@@ -79,8 +79,9 @@ def _doh_lookup(urls: tuple, host: str, version: int) -> list[str]:
         if index and _block_ipv6:
             break
         try:
-            response = guarded_requests(1).get(url, params={'name': host, 'type': 'AAAA' if version == 6 else 'A'},
-                                               headers={'accept': 'application/dns-json'}, timeout=5)
+            with guarded_requests(1) as session:
+                response = session.get(url, params={'name': host, 'type': 'AAAA' if version == 6 else 'A'},
+                                       headers={'accept': 'application/dns-json'}, timeout=5)
             response.raise_for_status()
             return [a['data'] for a in response.json().get('Answer', [])
                     if _ip_version(a.get('data', '')) == version]

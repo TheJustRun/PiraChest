@@ -1336,7 +1336,7 @@ class DownloadManager(QObject):
         self._bind_ok = True
         self._limiter = RateLimiter(self.global_down_kbps * 1024)
         self._pool = QThreadPool(self)
-        self._pool.setMaxThreadCount(16)
+        self._pool.setMaxThreadCount(max(4, min(16, (os.cpu_count() or 4) * 2)))
         self._http = _HttpSignals(self)
         self._http.started.connect(self._on_http_started)
         self._http.progress.connect(self._on_http_progress)

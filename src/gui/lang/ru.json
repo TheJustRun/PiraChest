@@ -38,6 +38,7 @@
     "settings.language_content": "Выберите язык интерфейса приложения",
     "settings.group_appearance": "Оформление",
     "settings.theme_mode_title": "Режим темы",
+    "settings.theme_custom_header": "Пользовательские темы",
     "settings.theme_mode_content": "Выберите цветовую тему приложения",
     "settings.animations_title": "Анимации",
     "settings.animations_content": "Анимация навигации, карточек, панелей и переходов. Отключите, чтобы интерфейс реагировал мгновенно и без эффектов движения.",
@@ -87,6 +88,7 @@
     "settings.admin_mode_content": "Позволяет устанавливать и использовать приложение в защищённых папках",
     "settings.show_console_title": "Показывать консоль отладки",
     "settings.show_console_content": "Открывает окно консоли с журналом отладки и выводом программы",
+    "settings.efficiency_mode_title": "Режим эффективности",
     "settings.check_for_updates": "Проверить обновления",
     "settings.clear_cache_title": "Очистка кэша и временных файлов",
     "settings.clear_cache_content": "Удаляет кэшированные обложки, миниатюры и метаданные торрентов, освобождая место на диске",
@@ -383,6 +385,7 @@
     "music.text_alignment": "Выравнивание текста",
     "music.unknown_artist": "Неизвестный исполнитель",
     "music.untitled": "Без названия",
+    "music.untitled_playlist": "Плейлист без названия",
     "nav.anime": "Аниме",
     "nav.youtube": "YouTube",
     "settings.youtube_title": "Загрузчик YouTube",
@@ -2032,6 +2035,9 @@
     "tbhb.col_age": "Добавлен",
     "tbhb.col_seeds": "↑ Сиды",
     "tbhb.col_leech": "↓ Пиры",
-    "tv.player.opengl_unavailable": "Для вывода видео здесь нужен OpenGL 3.3. Установите VLC или mpv, чтобы воспроизводить во внешнем плеере."
+    "tv.player.opengl_unavailable": "Для вывода видео здесь нужен OpenGL 3.3. Установите VLC или mpv, чтобы воспроизводить во внешнем плеере.",
+    "notifications.opengl_missing_title": "OpenGL недоступен",
+    "notifications.opengl_missing_content": "OpenGL 3.3 отсутствует или устарел. Обновите драйверы графики; шейдерные и анимированные фоны отключены, и приложение не будет работать в полном объёме.",
+    "settings.efficiency_mode_content": "Позволяет Windows планировать PiraChest на эффективных ядрах и снижать энергопотребление. Показывает зелёный лист в Диспетчере задач."
   }
 }

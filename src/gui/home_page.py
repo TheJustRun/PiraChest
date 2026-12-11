@@ -168,7 +168,7 @@ class _SplashLabel(QLabel):
         self._base = self._BASE_ANGLE
         self._started_at = 0.0
         self._clock = QTimer(self)
-        self._clock.setInterval(66)
+        self._clock.setInterval(50)
         self._clock.setTimerType(Qt.TimerType.CoarseTimer)
         self._clock.timeout.connect(self._advance)
 
@@ -747,23 +747,28 @@ class _CardStrip(PosterStrip):
         life = self._life(card.key)
         if life <= 0:
             return
-        p.save()
-        if life < 1:
+        anim = life < 1
+        if anim:
+            p.save()
             center = QPointF(cell.center())
             scale = 0.92 + 0.08 * life
             p.translate(center)
             p.scale(scale, scale)
             p.translate(-center)
-        p.setOpacity(life)
+            p.setOpacity(life)
+        top = cell.topLeft()
         if self._pressed == pos and self._x_card is None:
-            p.drawPixmap(cell.topLeft(), self._render(card, pixmap, 'pressed'))
+            p.drawPixmap(top, self._render(card, pixmap, 'pressed'))
         else:
-            p.drawPixmap(cell.topLeft(), self._render(card, pixmap, 'normal'))
+            p.drawPixmap(top, self._render(card, pixmap, 'normal'))
             fade = min(1.0, self._lift.get(pos, 0.0) / _LIFT)
             if fade:
                 p.setOpacity(life * fade)
-                p.drawPixmap(cell.topLeft(), self._render(card, pixmap, 'hover'))
-        p.restore()
+                p.drawPixmap(top, self._render(card, pixmap, 'hover'))
+                if not anim:
+                    p.setOpacity(1.0)
+        if anim:
+            p.restore()
 
     def _tip(self, pos: int, point: QPoint) -> str:
         card = self._entry(pos)
@@ -779,6 +784,10 @@ class _CardStrip(PosterStrip):
         super()._apply_colors()
 
 
+def _covered(widget) -> bool:
+    return bool(getattr(widget.window(), '_splash_active', False))
+
+
 class _CardRow(QWidget):
     def __init__(self, title: str, on_see_all=None, row_height: int = 290):
         super().__init__()
@@ -792,6 +801,12 @@ class _CardRow(QWidget):
         header.addWidget(self.title_lbl, 1)
         if on_see_all is not None:
             btn = TransparentToolButton(themed_icon('home.see_all_chevron', FluentIcon.RIGHT_ARROW), self)
+
+            def _refresh_chevron(*_a) -> None:
+                btn.setIcon(themed_icon('home.see_all_chevron', FluentIcon.RIGHT_ARROW))
+
+            _refresh_chevron()
+            register_theme_refresh(btn, _refresh_chevron)
             apply_tool_button_theme(btn)
             btn.setToolTip(tr('home.dashboard_see_all'))
             btn.clicked.connect(lambda *_: on_see_all())
@@ -830,7 +845,7 @@ class _CardRow(QWidget):
 
     def _sync(self) -> None:
         show = self._enabled and self._strip.count > 0
-        reveal = show and self.isHidden() and animations_enabled()
+        reveal = show and self.isHidden() and animations_enabled() and not _covered(self)
         self.setVisible(show)
         if reveal:
             fade_in(self, 150)
@@ -1043,6 +1058,7 @@ class HomePage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._popular: list = []
+        self._deferred = 0
         self._latest: dict = {}
         self._latest_timer = QTimer(self)
         self._latest_timer.setSingleShot(True)
@@ -1087,9 +1103,7 @@ class HomePage(QWidget):
         layout.setContentsMargins(24, 12, 28, 20)
         layout.setSpacing(24)
         self._rows_layout = layout
-        from .stuff.occ.banner import OccBanner
-        self._occ_banner = OccBanner(app_settings)
-        layout.addWidget(self._occ_banner)
+        self._occ_banner = None
         self._welcome_lbl = TitleLabel('')
         self._welcome_lbl.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(self._welcome_lbl)
@@ -1378,10 +1392,23 @@ class HomePage(QWidget):
         self._gen += 1
         self._features_timer.start(350 if self.isVisible() else 900)
 
+    _STAGGER = {}
+
     def _apply_features_update(self) -> None:
         gen = self._gen
         for name in self._UPDATES:
-            self._run_update(name, gen)
+            delay = self._STAGGER.get(name, 0) if not self._started else 0
+            if delay:
+                self._deferred += 1
+                QTimer.singleShot(delay, self, partial(self._run_deferred, name, gen))
+            else:
+                self._run_update(name, gen)
+
+    def _run_deferred(self, name: str, gen: int) -> None:
+        self._deferred = max(0, self._deferred - 1)
+        self._run_update(name, gen)
+        if not self._deferred:
+            self._update_featured()
 
     def _run_update(self, name: str, gen: int) -> None:
         if gen != self._gen:
@@ -1405,6 +1432,17 @@ class HomePage(QWidget):
         self._welcome_lbl.setStyleSheet(f"color: {c['primary_text']};")
         self._splash.set_color(c.get('accent', '#ffd166'))
 
+    def _sync_banner(self, gate: bool) -> None:
+        banner = self._occ_banner
+        if banner is None:
+            from .stuff import occ
+            if not occ.active_ids():
+                return
+            from .stuff.occ.banner import OccBanner
+            banner = self._occ_banner = OccBanner(app_settings)
+            self._rows_layout.insertWidget(0, banner)
+        banner.refresh(gate)
+
     def refresh(self) -> None:
         now = time.perf_counter()
         elapsed = now - self._last_refresh
@@ -1415,7 +1453,7 @@ class HomePage(QWidget):
         self._last_refresh = now
         live = _on('home_enabled')
         self._apply_row_order()
-        self._occ_banner.refresh(live and _shown('welcome') and not all(not _on(k) for k in ('pc_games_enabled', 'tv_enabled', 'books_enabled', 'music_enabled', 'minerva_enabled')))
+        self._sync_banner(live and _shown('welcome') and not all(not _on(k) for k in ('pc_games_enabled', 'tv_enabled', 'books_enabled', 'music_enabled', 'minerva_enabled')))
         for key, (row, _, gate) in self._rows.items():
             row.set_enabled(live and _shown(key) and (gate is None or _on(gate)))
         all_disabled = not any(_on(k) for k in ('pc_games_enabled', 'tv_enabled', 'books_enabled', 'music_enabled', 'minerva_enabled'))
@@ -1437,7 +1475,7 @@ class HomePage(QWidget):
         cands = self._candidates()
         if cands:
             self._show_candidate(cands)
-        elif self._started and not self._pending:
+        elif self._started and not self._pending and not self._deferred:
             self._featured.set_content('empty', tr('home.dashboard_featured_eyebrow'), tr('home.dashboard_no_featured_title'), tr('home.dashboard_no_featured_body'), tr('home.dashboard_browse_pc_games'))
 
     def _refresh_playlists(self) -> None:

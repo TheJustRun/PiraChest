@@ -7,8 +7,8 @@ from .stuff.grid import PosterGrid, Wave, _matches as _tm_contains, _peek
 from PySide6.QtWidgets import QBoxLayout, QGraphicsOpacityEffect, QLayout, QAbstractItemView, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QProxyStyle, QTreeWidgetItem, QScrollArea, QSizePolicy, QSlider, QStackedWidget, QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget
 from PySide6.QtGui import QBrush, QColor, QFont, QFontDatabase, QFontMetrics, QFontMetricsF, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRegion
 from PySide6.QtCore import QByteArray, QEasingCurve, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QUrl, QThreadPool, QTimer, QVariantAnimation, Signal
-from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtGui import QCursor, QStaticText
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QToolTip
 from qfluentwidgets import ToolTip as _FluentTip
 from shiboken6 import isValid as _alive
@@ -273,26 +273,8 @@ def _draw_scroll(p: QPainter, rect: QRect, text: str, font: QFont, color: QColor
         p.drawPixmap(QPoint(rect.x(), rect.y()), pm, QRect(int(off * dpr), 0, int(w * dpr), pm.height()))
 
 
-try:
-    from qfluentwidgets.common import icon as _qf_icon
-    _svg_cache: dict = {}
-    _svg_orig = _qf_icon.drawSvgIcon
-
-    def _svg_cached(icon, painter, rect):
-        if not isinstance(icon, (str, bytes)):
-            return _svg_orig(icon, painter, rect)
-        r = _svg_cache.get(icon)
-        if r is None:
-            if len(_svg_cache) > 512:
-                _svg_cache.clear()
-            r = _svg_cache[icon] = QSvgRenderer(icon)
-        r.render(painter, QRectF(rect))
-
-    if not getattr(_qf_icon.drawSvgIcon, '_cached', False):
-        _svg_cached._cached = True
-        _qf_icon.drawSvgIcon = _svg_cached
-except Exception:
-    pass
+from .stuff import install_icon_cache as _install_icon_cache
+_install_icon_cache()
 
 
 class _Ticker:
@@ -300,6 +282,7 @@ class _Ticker:
         self._tick, self._tick_key = (0, None)
         self._tick_timer = QTimer(self)
         self._tick_timer.setInterval(33)
+        self._tick_timer.setTimerType(Qt.TimerType.CoarseTimer)
         self._tick_timer.timeout.connect(self._tick_step)
 
     def tick_for(self, key) -> int:
@@ -481,6 +464,7 @@ class ElidedLabel(QLabel):
         self.setMouseTracking(True)
         self._timer = QTimer(self)
         self._timer.setInterval(33)
+        self._timer.setTimerType(Qt.TimerType.CoarseTimer)
         self._timer.timeout.connect(self._step)
 
     @property
@@ -2164,12 +2148,12 @@ class LyricView(QWidget):
             r = QRectF(0, 0, self.width() - 40 - 2 * mx, l.h - 2 * my)
             ox = r.left() if al & int(Qt.AlignLeft) else r.right() if al & int(Qt.AlignRight) else r.center().x()
             cy = r.center().y()
-            s = scale if scale != 1.0 else 1.0001
             p.save()
             p.translate(20 + mx, top + my)
-            p.translate(ox, cy)
-            p.scale(s, s)
-            p.translate(-ox, -cy)
+            if scale != 1.0:
+                p.translate(ox, cy)
+                p.scale(scale, scale)
+                p.translate(-ox, -cy)
             if l.words and act > 0.0:
                 p.setOpacity(edge)
                 self._words(p, l, r, alpha, act, al)
@@ -2246,18 +2230,20 @@ class LyricView(QWidget):
                 p.restore()
             y += step
 
-    def _kick(self) -> None:
-        s = self.screen()
-        hz = s.refreshRate() if s is not None else 60.0
-        fi = max(4, round(1000 / (hz if hz > 20 else 60)))
-        if not self._clock.isActive() or fi != self._fi:
-            self._fi = fi
-            self._clock.start(fi)
-
     def eventFilter(self, o, e):
         if self._vs and e.type() == QEvent.UpdateRequest:
             self._tick()
         return False
+
+    def _kick(self) -> None:
+        s = self.screen()
+        hz = s.refreshRate() if s is not None else 60.0
+        fi = max(16, min(50, round(1000 / (hz if hz > 20 else 60))))
+        self._fi = fi
+        if not self._clock.isActive():
+            self._clock.start(fi)
+        elif fi != self._clock.interval() and not self._vs:
+            self._clock.setInterval(fi)
 
     def _tick(self) -> None:
         if not self.isVisible():
@@ -2265,9 +2251,13 @@ class LyricView(QWidget):
             self._clock.stop()
             return
         now, w = time.monotonic(), self.window()
+        if not w.isActiveWindow() or w.isMinimized():
+            self._vs = False
+            self._clock.stop()
+            return
         i, n = self._active, len(self._times)
         ms = self._last_ms
-        if self._running and self._ref and self.isVisible() and w.isActiveWindow() and not w.isMinimized():
+        if self._running and self._ref:
             ms, t = self._ref
             ms += int(min(1.0, now - t) * 1000 * self._rate)
             if ms != self._last_ms:
@@ -2305,12 +2295,16 @@ class LyricView(QWidget):
             l = self._ls[i]
             pad = int(self._fm.height() * 0.5)
             self.update(0, int(l.y - self._pos) - pad, self.width(), int(l.h) + 2 * pad)
-        wh = self.window().windowHandle()
-        if (self._moving or self._anim or word) and wh is not None:
-            self._vs = True
-            wh.requestUpdate()
-            iv = self._fi * 3
-        elif self._moving or self._anim or word:
+        if self._moving:
+            wh = self.window().windowHandle()
+            if wh is not None:
+                self._vs = True
+                wh.requestUpdate()
+                iv = 250
+            else:
+                self._vs = False
+                iv = self._fi
+        elif self._anim or word:
             self._vs = False
             iv = self._fi
         elif self._running:
@@ -2340,10 +2334,7 @@ class LyricView(QWidget):
         elif not self._moving and self._pos != self._target:
             self._moving = True
             self._tt = time.monotonic()
-            if not self._vs:
-                self._kick()
-            else:
-                self.window().windowHandle().requestUpdate()
+            self._kick()
 
     def _at(self, y: float):
         v = y + self._pos
@@ -2407,10 +2398,7 @@ class LyricView(QWidget):
             l.frm, l.t0 = l.cur, time.monotonic()
             if l not in self._anim:
                 self._anim.append(l)
-            if self._vs:
-                self.window().windowHandle().requestUpdate()
-            else:
-                self._kick()
+            self._kick()
         else:
             l.cur = to
             if l in self._anim:
@@ -2436,6 +2424,8 @@ class LyricView(QWidget):
         self._ref = (ms, now)
         if self.window().isActiveWindow():
             self.set_position(ms)
+        if self._running and self.isVisible():
+            self._kick()
 
     def reset_rate(self, rate: float) -> None:
         self._cal, self._rate = (None, rate)
@@ -2476,6 +2466,8 @@ class LyricView(QWidget):
             self.set_position(ms)
         if self._active >= 0:
             self._center(self._active, animate=False, force=True)
+        if self._running or self._moving or self._anim:
+            self._kick()
 
     def hideEvent(self, e):
         super().hideEvent(e)
@@ -4655,9 +4647,9 @@ class SoulseekView(QWidget):
         self._signals.count.connect(self._on_count)
         self._signals.art.connect(self._on_art)
         self._pool = QThreadPool(self)
-        self._pool.setMaxThreadCount(6)
+        self._pool.setMaxThreadCount(max(2, min(6, (os.cpu_count() or 4) // 2)))
         self._art_pool = QThreadPool(self)
-        self._art_pool.setMaxThreadCount(3)
+        self._art_pool.setMaxThreadCount(max(1, min(3, (os.cpu_count() or 4) // 4)))
         self.toolbar = QWidget()
         bar = QHBoxLayout(self.toolbar)
         bar.setContentsMargins(0, 0, 0, 0)
@@ -6053,6 +6045,8 @@ class MusicPage(QWidget):
         if count >= 3:
             self._playback_failed(song, message)
             return
+        if len(self._refresh_tried) > 512:
+            self._refresh_tried.clear()
         self._refresh_tried[song.key] = (count + 1, now, position)
         if count:
             self._toast('info', tr('music.refreshing_link'), tr('music.refreshing_link_content'), 2500)

@@ -66,7 +66,11 @@ def _within(a: str, b: str, limit: int) -> bool:
 
 
 def _gs_close(a: str, b: str) -> bool:
-    return len(a) >= 4 and len(b) >= 4 and _within(a, b, 2 if max(len(a), len(b)) >= 12 else 1)
+    la, lb = len(a), len(b)
+    if la < 4 or lb < 4:
+        return False
+    limit = 2 if max(la, lb) >= 12 else 1
+    return abs(la - lb) <= limit and _within(a, b, limit)
 
 
 def _hit_word(term: str, words: tuple, stems: tuple, fuzzy: bool) -> bool:
@@ -486,7 +490,7 @@ class Wave:
 
 class BusyRing(IndeterminateProgressRing):
     def __init__(self, host, size: int = 84, stroke: int = 6):
-        super().__init__(host)
+        super().__init__(host, start=False)
         self._host = host
         self.setFixedSize(size, size)
         self.setStrokeWidth(stroke)
@@ -495,6 +499,14 @@ class BusyRing(IndeterminateProgressRing):
         bar = getattr(host, 'verticalScrollBar', None)
         if bar is not None:
             bar().valueChanged.connect(self._place)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.start()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self.stop()
 
     def eventFilter(self, obj, event) -> bool:
         if obj is self._host and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
@@ -852,7 +864,7 @@ class _PosterView(Wave, QAbstractScrollArea):
             return
         screen = self.screen()
         rate = screen.refreshRate() if screen else 0
-        ms = round(1000 / rate) if rate > 0 else 16
+        ms = max(16, round(1000 / rate)) if rate > 0 else 16
         self._dt = ms / 16
         self._ticker.start(ms)
 

@@ -420,6 +420,7 @@ class Settings:
     launch_at_startup: bool = False
     show_console: bool = False
     log_to_file: bool = True
+    efficiency_mode: bool = False
     language: str = 'en'
     on_finish_action: str = 'nothing'
     associations_enabled: bool = False

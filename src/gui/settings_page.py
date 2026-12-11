@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import atexit
+import audioop
 import ctypes
 import hashlib
 import html
@@ -18,8 +19,8 @@ import threading
 import time
 import unicodedata
 import warnings
+import wave
 
-from rapidfuzz.distance import OSA
 
 import shiboken6
 from contextlib import suppress
@@ -28,12 +29,13 @@ from operator import mul
 from typing import Any
 
 from PySide6.QtCore import (
-    QEasingCurve, QEvent, QObject, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QSize, QStandardPaths,
+    QEasingCurve, QEvent, QObject, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QRegularExpression, QSize,
+    QStandardPaths,
     Qt, QTimer, QUrl, QVariantAnimation, Signal,
 )
 from PySide6.QtGui import (
     QBrush, QColor, QCursor, QDesktopServices, QFont, QFontMetrics, QIcon, QKeySequence,
-    QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QShortcut,
+    QImage, QIntValidator, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRegularExpressionValidator, QShortcut, QTransform,
 )
 from PySide6.QtNetwork import QNetworkInterface
 from PySide6.QtWidgets import (
@@ -85,6 +87,7 @@ from qfluentwidgets import (
     SettingCardGroup,
     SmoothScrollArea,
     StrongBodyLabel,
+    SubtitleLabel,
     SwitchButton,
     TransparentPushButton,
     SwitchSettingCard,
@@ -1640,6 +1643,161 @@ class AppMuteWatcher(QObject):
         return any(states) if states else None
 
 
+_SFX_RATE = 48000
+_SFX_FRAME = 4
+_SFX_IDLE_SECS = 8.0
+_SFX_PCM_CACHE: dict = {}
+
+
+def _sfx_decode(path: str) -> bytes:
+    key = (path, os.path.getmtime(path))
+    pcm = _SFX_PCM_CACHE.get(key)
+    if pcm is None:
+        with wave.open(path, 'rb') as wav:
+            channels, width, rate = wav.getnchannels(), wav.getsampwidth(), wav.getframerate()
+            pcm = wav.readframes(wav.getnframes())
+        if width != 2 or channels not in (1, 2):
+            raise ValueError('unsupported WAV format')
+        if channels == 1:
+            pcm = audioop.tostereo(pcm, 2, 1, 1)
+        if rate != _SFX_RATE:
+            pcm, _ = audioop.ratecv(pcm, 2, 2, rate, _SFX_RATE, None)
+        _SFX_PCM_CACHE[key] = pcm
+    return pcm
+
+
+class SfxMixer(QObject):
+    def __init__(self, parent=None, backends=None):
+        super().__init__(parent)
+        self._backends = backends
+        self._lock = threading.Lock()
+        self._active: list = []
+        self._device = None
+        self._failed = False
+        self._busy_at = 0.0
+        self._idle = QTimer(self)
+        self._idle.setInterval(2000)
+        self._idle.timeout.connect(self._check_idle)
+        atexit.register(self.close)
+
+    def start(self, voice) -> None:
+        if self._failed:
+            return
+        with self._lock:
+            voice._pos = 0
+            if voice not in self._active:
+                self._active.append(voice)
+        if self._device is None:
+            self._open()
+
+    def remove(self, voice) -> None:
+        with self._lock:
+            voice._pos = None
+            if voice in self._active:
+                self._active.remove(voice)
+
+    def _open(self) -> None:
+        try:
+            import miniaudio
+            device = miniaudio.PlaybackDevice(
+                output_format=miniaudio.SampleFormat.SIGNED16, nchannels=2, sample_rate=_SFX_RATE,
+                buffersize_msec=30, backends=self._backends or [])
+            stream = self._stream()
+            next(stream)
+            device.start(stream)
+        except Exception:
+            logger.warning('Sound effects disabled: no usable audio output', exc_info=True)
+            self._failed = True
+            with self._lock:
+                for voice in self._active:
+                    voice._pos = None
+                self._active.clear()
+            return
+        self._device = device
+        self._busy_at = time.monotonic()
+        self._idle.start()
+
+    def _stream(self):
+        frames = yield b''
+        while True:
+            frames = yield self._mix(frames)
+
+    def _mix(self, frames: int) -> bytes:
+        size = frames * _SFX_FRAME
+        out = bytes(size)
+        with self._lock:
+            if not self._active:
+                return out
+            self._busy_at = time.monotonic()
+            for voice in tuple(self._active):
+                pos = voice._pos
+                chunk = voice._scaled[pos:pos + size]
+                if len(chunk) < size:
+                    chunk += bytes(size - len(chunk))
+                    voice._pos = None
+                    self._active.remove(voice)
+                else:
+                    voice._pos = pos + size
+                out = audioop.add(out, chunk, 2)
+        return out
+
+    def _check_idle(self) -> None:
+        if not self._active and time.monotonic() - self._busy_at > _SFX_IDLE_SECS:
+            self.close()
+
+    def close(self) -> None:
+        self._idle.stop()
+        device, self._device = self._device, None
+        if device is not None:
+            try:
+                device.close()
+            except Exception:
+                logger.debug('sfx device close failed', exc_info=True)
+
+
+class SfxVoice:
+    def __init__(self, mixer: SfxMixer):
+        self._mixer = mixer
+        self._path = ''
+        self._pcm = b''
+        self._scaled = b''
+        self._volume = 1.0
+        self._pos = None
+
+    def setSource(self, url: QUrl) -> None:
+        self.stop()
+        self._path = url.toLocalFile() if url is not None and not url.isEmpty() else ''
+        try:
+            self._pcm = _sfx_decode(self._path) if self._path else b''
+        except Exception:
+            logger.debug('sfx load failed: %s', self._path, exc_info=True)
+            self._pcm = b''
+        self._rescale()
+
+    def source(self) -> QUrl:
+        return QUrl.fromLocalFile(self._path) if self._path else QUrl()
+
+    def setVolume(self, volume: float) -> None:
+        self._volume = max(0.0, min(1.0, float(volume)))
+        self._rescale()
+
+    def _rescale(self) -> None:
+        self._scaled = audioop.mul(self._pcm, 2, self._volume) if self._pcm else b''
+
+    def isLoaded(self) -> bool:
+        return bool(self._pcm)
+
+    def isPlaying(self) -> bool:
+        return self._pos is not None
+
+    def play(self) -> None:
+        if self._scaled:
+            self._mixer.start(self)
+
+    def stop(self) -> None:
+        self._mixer.remove(self)
+
+
 class SoundManager(QObject):
     _instance: SoundManager | None = None
 
@@ -1654,7 +1812,6 @@ class SoundManager(QObject):
         self._os_muted = False
         self._silenced = False
         self._mute_watcher = None
-        self._devices = None
         self._effects: dict[str, list] = {}
         self._voice_index: dict[str, int] = {}
         self._norms: dict[str, float] = {}
@@ -1710,13 +1867,13 @@ class SoundManager(QObject):
         return True
 
     def _setup(self) -> None:
-        from PySide6.QtMultimedia import QSoundEffect, QMediaDevices
         from src.core.playback import MpvPlayer
+        self._mixer = SfxMixer(self)
         for name, filename in _SFX_FILENAMES.items():
             if name.startswith('popout_'):
                 continue
             count = _SFX_VOICES.get(name, 3)
-            self._effects[name] = [QSoundEffect(self) for _ in range(count)]
+            self._effects[name] = [SfxVoice(self._mixer) for _ in range(count)]
             self._voice_index[name] = 0
             self._apply_effect_source(name, filename)
         self._ambiance_player = MpvPlayer(self)
@@ -1724,8 +1881,6 @@ class SoundManager(QObject):
         self._ambiance_player.set_volume(_gain(self._ambiance_volume))
         self._apply_ambiance_source()
 
-        self._devices = QMediaDevices(self)
-        self._devices.audioOutputsChanged.connect(self._on_audio_outputs_changed)
         self._ambiance_player.error.connect(self._on_ambiance_error)
         self._start_mute_watcher()
 
@@ -1738,13 +1893,6 @@ class SoundManager(QObject):
             self._mute_watcher.start()
         except Exception:
             logger.debug('Audio mute watcher unavailable', exc_info=True)
-
-    def _on_audio_outputs_changed(self) -> None:
-        from PySide6.QtMultimedia import QMediaDevices
-        device = QMediaDevices.defaultAudioOutput()
-        for voices in self._effects.values():
-            for effect in voices:
-                effect.setAudioDevice(device)
 
     @staticmethod
     def _sfx_path(name: str, filename: str) -> str:
@@ -2039,9 +2187,8 @@ class SoundManager(QObject):
         filename = _SFX_FILENAMES.get(name)
         if filename is None:
             return None
-        from PySide6.QtMultimedia import QSoundEffect
         count = _SFX_VOICES.get(name, 3)
-        voices = [QSoundEffect(self) for _ in range(count)]
+        voices = [SfxVoice(self._mixer) for _ in range(count)]
         self._effects[name] = voices
         self._voice_index[name] = 0
         self._apply_effect_source(name, filename)
@@ -2155,8 +2302,8 @@ class _UiSoundEventFilter(QObject):
         except Exception:
             return False
 
-    def _release_hover(self, owner) -> None:
-        if self._pointer_over(owner):
+    def _release_hover(self, obj, owner) -> None:
+        if obj is not owner and self._pointer_over(owner):
             return
         if owner is self._pending_owner:
             self._cancel_pending_hover()
@@ -2210,7 +2357,7 @@ class _UiSoundEventFilter(QObject):
             owner = self._owner(obj)
             if et == QEvent.Type.Leave:
                 if owner is not None:
-                    self._release_hover(owner)
+                    self._release_hover(obj, owner)
                 return False
             if owner is None:
                 if et == QEvent.Type.Enter:
@@ -2265,7 +2412,9 @@ class _MenuSfxFilter(QObject):
     def eventFilter(self, obj, event) -> bool:
         with suppress(Exception):
             et = event.type()
-            if et == QEvent.Type.MouseMove:
+            if et in (QEvent.Type.Leave, QEvent.Type.Hide):
+                self._last_row = None
+            elif et == QEvent.Type.MouseMove:
                 row = self._row_at(obj, event.position().toPoint())
                 if row is None:
                     self._last_row = None
@@ -2709,6 +2858,181 @@ class _PillButton(PillPushButton):
         painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.text())
 
 
+class _SVHue(QWidget):
+    changed = Signal()
+    _KNOB = 9
+
+    def __init__(self, color: QColor):
+        super().__init__()
+        self.h, self.s, self.v = max(color.hsvHueF(), 0.0), color.hsvSaturationF(), color.valueF()
+        self._zone, self._cache = 'sv', (None, None)
+        self.setFixedHeight(250)
+
+    def color(self) -> QColor:
+        return QColor.fromHsvF(self.h, self.s, self.v)
+
+    def set_color(self, c: QColor) -> None:
+        self.h, self.s, self.v = (c.hsvHueF() if c.hsvHueF() >= 0 else self.h), c.hsvSaturationF(), c.valueF()
+        self.update()
+
+    def _rects(self) -> tuple[QRectF, QRectF]:
+        r = QRectF(self.rect())
+        return r.adjusted(0, 0, 0, -30), QRectF(0, r.height() - 16, r.width(), 16)
+
+    def _pick(self, pos: QPointF) -> None:
+        sv, hb = self._rects()
+        clamp = lambda x: min(max(x, 0.0), 1.0)
+        if self._zone == 'h':
+            self.h = min(clamp((pos.x() - self._KNOB) / (hb.width() - 2 * self._KNOB)), 0.9999)
+        else:
+            self.s, self.v = clamp(pos.x() / sv.width()), 1 - clamp(pos.y() / sv.height())
+        self.update()
+        self.changed.emit()
+
+    def mousePressEvent(self, e) -> None:
+        self._zone = 'h' if e.position().y() > self._rects()[0].bottom() else 'sv'
+        self._pick(e.position())
+
+    def mouseMoveEvent(self, e) -> None:
+        self._pick(e.position())
+
+    def _sv_image(self, size: QSize, dpr: float) -> QImage:
+        key = (round(self.h, 4), size, dpr)
+        if self._cache[0] != key:
+            img = QImage(size * dpr, QImage.Format.Format_ARGB32_Premultiplied)
+            img.setDevicePixelRatio(dpr)
+            q = QPainter(img)
+            r = QRectF(0, 0, size.width(), size.height())
+            q.fillRect(r, QColor.fromHsvF(self.h, 1, 1))
+            for end, c0, c1 in ((r.topRight(), QColor(255, 255, 255), QColor(255, 255, 255, 0)),
+                                (r.bottomLeft(), QColor(0, 0, 0, 0), QColor(0, 0, 0))):
+                g = QLinearGradient(r.topLeft(), end)
+                g.setColorAt(0, c0)
+                g.setColorAt(1, c1)
+                q.fillRect(r, g)
+            q.end()
+            self._cache = (key, img)
+        return self._cache[1]
+
+    def paintEvent(self, _) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        sv, hb = self._rects()
+        dpr = self.devicePixelRatioF()
+        brush = QBrush(self._sv_image(sv.size().toSize(), dpr))
+        brush.setTransform(QTransform.fromScale(1 / dpr, 1 / dpr))
+        path = QPainterPath()
+        path.addRoundedRect(sv, 10, 10)
+        p.fillPath(path, brush)
+        hue = QLinearGradient(hb.topLeft(), hb.topRight())
+        for i in range(7):
+            hue.setColorAt(i / 6, QColor.fromHsvF(min(i / 6, 0.9999), 1, 1))
+        path = QPainterPath()
+        path.addRoundedRect(hb, hb.height() / 2, hb.height() / 2)
+        p.fillPath(path, hue)
+        r = self._KNOB
+        for fill, pt in ((self.color(), QPointF(self.s * sv.width(), (1 - self.v) * sv.height())),
+                         (QColor.fromHsvF(self.h, 1, 1), QPointF(r + self.h * (hb.width() - 2 * r), hb.center().y()))):
+            p.setBrush(fill)
+            p.setPen(QPen(QColor(0, 0, 0, 110), 4))
+            p.drawEllipse(pt, r, r)
+            p.setPen(QPen(QColor(255, 255, 255), 2.5))
+            p.drawEllipse(pt, r, r)
+
+
+class _AccentDialog(MessageBoxBase):
+    colorChanged = Signal(QColor)
+
+    def __init__(self, color: QColor, title: str, parent):
+        super().__init__(parent)
+        self._old = self._sent = QColor(color).name()
+        self.widget.setFixedWidth(420)
+        self._pick = _SVHue(color)
+        self._swatch = QFrame()
+        self._swatch.setFixedSize(33, 33)
+        self._hex = LineEdit()
+        self._hex.setValidator(QRegularExpressionValidator(QRegularExpression('#?[0-9a-fA-F]{0,6}')))
+        self._hex.setMaxLength(7)
+        self._hex.setFixedWidth(104)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(self._swatch)
+        row.addWidget(self._hex)
+        self._rgb = []
+        for ch in 'RGB':
+            f = LineEdit()
+            f.setValidator(QIntValidator(0, 255))
+            f.setMaxLength(3)
+            f.setFixedWidth(58)
+            f.setPlaceholderText(ch)
+            f.setToolTip(ch)
+            f.textEdited.connect(self._typed_rgb)
+            self._rgb.append(f)
+            row.addWidget(f)
+        self.viewLayout.setSpacing(12)
+        self.viewLayout.addWidget(SubtitleLabel(title))
+        self.viewLayout.addWidget(self._pick)
+        self.viewLayout.addLayout(row)
+        self.yesButton.setText(tr_or('common.ok', 'OK'))
+        self.cancelButton.setText(tr_or('common.cancel', 'Cancel'))
+        self._pick.changed.connect(self._on_drag)
+        self._hex.textEdited.connect(self._typed)
+        self._sync()
+
+    def _sync(self) -> None:
+        name = self._pick.color().name()
+        self._swatch.setStyleSheet(f'background:{name}; border-radius:8px; border:1px solid rgba(128,128,128,90);')
+        for f, v in zip([self._hex, *self._rgb], [name, *self._pick.color().getRgb()[:3]]):
+            if not f.hasFocus():
+                f.setText(str(v))
+
+    def _on_drag(self) -> None:
+        self._sync()
+        self._commit()
+
+    def _typed_rgb(self) -> None:
+        v = [f.text() for f in self._rgb]
+        if all(v):
+            self._pick.set_color(QColor(*(min(int(x), 255) for x in v)))
+            self._sync()
+            self._commit()
+
+    def _typed(self, text: str) -> None:
+        c = QColor('#' + text.lstrip('#'))
+        if len(text.lstrip('#')) == 6 and c.isValid():
+            self._pick.set_color(c)
+            self._sync()
+            self._commit()
+
+    def _commit(self) -> None:
+        c = self._pick.color()
+        if c.name() != self._sent:
+            self._sent = c.name()
+            self.colorChanged.emit(c)
+
+    def accept(self) -> None:
+        self._commit()
+        super().accept()
+
+    def reject(self) -> None:
+        if self._sent != self._old:
+            self.colorChanged.emit(QColor(self._old))
+        super().reject()
+
+
+class _AccentPickerButton(ColorPickerButton):
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.clicked.disconnect()
+        self.clicked.connect(self._open)
+
+    def _open(self) -> None:
+        dlg = _AccentDialog(self.color, tr_or('settings.accent_color_title', self.title), self.window())
+        dlg.colorChanged.connect(lambda c: (self.setColor(c), self.colorChanged.emit(c)))
+        dlg.exec()
+
+
 class _AccentButton(PrimaryPushButton):
 
     def paintEvent(self, event) -> None:
@@ -3003,6 +3327,7 @@ def _fuzzy(token: str, word: str) -> bool:
     n = len(token)
     if n < 6 or len(word) < 4 or token[0] != word[0]:
         return False
+    from rapidfuzz.distance import OSA
     limit = 1 if n < 9 else 2
     return OSA.distance(token, word, score_cutoff=limit) <= limit or (
         len(word) > n and OSA.distance(token, word[:n], score_cutoff=limit) <= limit)
@@ -4161,7 +4486,7 @@ class SettingsPage(QWidget):
     def _schedule_jobs(self) -> None:
         if not self._ticking:
             self._ticking = True
-            QTimer.singleShot(0, self, self._tick_jobs)
+            QTimer.singleShot(0 if self.isVisible() else 20, self, self._tick_jobs)
 
     def _tick_jobs(self) -> None:
         self._ticking = False
@@ -4995,7 +5320,7 @@ class SettingsPage(QWidget):
             scale, scale_label)
         yield
 
-        self._accent_color_btn = ColorPickerButton(
+        self._accent_color_btn = _AccentPickerButton(
             QColor(palette()['accent']), self._t('settings.accent_color_title'), self, enableAlpha=False)
         self._bind(lambda text: setattr(self._accent_color_btn, 'title', text), 'settings.accent_color_title')
         self._accent_color_btn.colorChanged.connect(self._on_accent_color_changed)
@@ -6778,6 +7103,16 @@ class SettingsPage(QWidget):
         self._tail(self._chk_log_to_file, self._btn_open_logs)
         yield
 
+        self._chk_efficiency = self._switch_card(
+            group, 'settings.efficiency_mode', FluentIcon.LEAF,
+            'settings.efficiency_mode_title', 'Efficiency Mode',
+            'settings.efficiency_mode_content',
+            'Let Windows schedule PiraChest on efficient cores and lower its power use. Shows the green leaf in Task Manager.',
+            attr='efficiency_mode', on_change=self._on_efficiency_mode_toggled)
+        if not host.WINDOWS:
+            self._chk_efficiency.setVisible(False)
+        yield
+
         self._btn_export_settings = PushButton(self._t('settings.backup_export'))
         self._bind(self._btn_export_settings.setText, 'settings.backup_export')
         self._btn_export_settings.clicked.connect(self._on_export_settings)
@@ -6945,9 +7280,6 @@ class SettingsPage(QWidget):
 
 
     def _on_accent_color_changed(self, color: QColor) -> None:
-        self._evict_pages(self._selected_category, sync=True)
-        for pill in getattr(self, '_category_buttons', {}).values():
-            pill.update()
         self._pending_accent = QColor(color)
         if not accent_locked(active_preset_id()):
             shader = getattr(self.window(), '_shader_bg', None)
@@ -6969,6 +7301,9 @@ class SettingsPage(QWidget):
         if hex_color == settings.accent_color and getattr(self, '_accent_applied', None) == hex_color:
             return
         self._accent_applied = hex_color
+        self._evict_pages(self._selected_category, sync=True)
+        for pill in getattr(self, '_category_buttons', {}).values():
+            pill.update()
         settings.accent_color = hex_color
         apply_settings(accent_color=hex_color)
         save_settings(settings)
@@ -8126,6 +8461,14 @@ class SettingsPage(QWidget):
             set_file_logging_enabled(bool(checked))
         except Exception:
             logger.exception('Failed to toggle file logging')
+
+    def _on_efficiency_mode_toggled(self, checked: bool) -> None:
+        self._apply_setting('efficiency_mode', bool(checked))
+        try:
+            from src.core.system import set_efficiency_mode
+            set_efficiency_mode(bool(checked))
+        except Exception:
+            logger.exception('Failed to toggle efficiency mode')
 
     def _on_open_logs_folder(self) -> None:
         error = ''

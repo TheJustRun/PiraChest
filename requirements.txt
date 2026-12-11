@@ -18,6 +18,8 @@ beautifulsoup4==4.15.0
 
 libtorrent==2.1.3
 mutagen==1.48.1
+miniaudio>=1.70
+audioop-lts>=0.2.1; python_version >= "3.13"
 pycryptodome==3.24.1
 pycryptodomex==3.24.1
 cryptography==46.0.7

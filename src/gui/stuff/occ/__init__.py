@@ -4,8 +4,6 @@ import datetime as _dt
 import os
 import weakref
 
-from .overlay import OccasionOverlay
-
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _SFX_DIR = os.path.join(os.path.dirname(os.path.dirname(_HERE)), 'sfx', 'occ')
 _PHOTO_DIR = os.path.join(_HERE, 'photos')
@@ -91,6 +89,9 @@ def photo_paths(oid: str) -> list[str]:
 
 def install(window, settings):
     global _overlay_ref
+    if not active_ids():
+        return None
+    from .overlay import OccasionOverlay
     overlay = OccasionOverlay(window, settings)
     _overlay_ref = weakref.ref(overlay)
     return overlay
@@ -100,5 +101,7 @@ def refresh() -> None:
     overlay = _overlay_ref() if _overlay_ref else None
     if overlay is not None:
         overlay.refresh()
+    elif not active_ids():
+        return
     from .banner import refresh_all
     refresh_all()

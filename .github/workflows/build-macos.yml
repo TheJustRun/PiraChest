@@ -77,7 +77,6 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
           if [ "${{ matrix.arch }}" = "arm64" ]; then
             python -m pip download --no-deps --only-binary=:all: \
               --python-version 3.13 --implementation cp --abi cp313 \
@@ -152,6 +151,7 @@ jobs:
         with:
           name: macos-${{ matrix.arch }}-package
           path: package/*
+          compression-level: 0
           if-no-files-found: error
           retention-days: 3
 

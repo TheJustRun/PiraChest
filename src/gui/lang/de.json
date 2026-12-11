@@ -38,6 +38,7 @@
     "settings.language_content": "Wähle die Anzeigesprache der App",
     "settings.group_appearance": "Darstellung",
     "settings.theme_mode_title": "Designmodus",
+    "settings.theme_custom_header": "Eigene Designs",
     "settings.theme_mode_content": "Wähle das Farbdesign der App",
     "settings.animations_title": "Animationen",
     "settings.animations_content": "Animiert Navigation, Karten, Bereiche und Übergänge. Deaktiviere die Option, wenn Bedienelemente sofort und ohne Bewegung reagieren sollen.",
@@ -87,6 +88,7 @@
     "settings.admin_mode_content": "Ermöglicht es, die App in geschützten Ordnern zu installieren und auszuführen",
     "settings.show_console_title": "Debug-Konsole anzeigen",
     "settings.show_console_content": "Zeigt ein Konsolenfenster mit Debug-Protokollen und Ausgaben an",
+    "settings.efficiency_mode_title": "Effizienzmodus",
     "settings.check_for_updates": "Nach Updates suchen",
     "settings.clear_cache_title": "Cache & temporäre Dateien löschen",
     "settings.clear_cache_content": "Entfernt zwischengespeicherte Cover, Vorschaubilder und Torrent-Metadaten, um Speicherplatz freizugeben",
@@ -383,6 +385,7 @@
     "music.text_alignment": "Textausrichtung",
     "music.unknown_artist": "Unbekannter Künstler",
     "music.untitled": "Ohne Titel",
+    "music.untitled_playlist": "Unbenannte Wiedergabeliste",
     "nav.anime": "Anime",
     "nav.youtube": "YouTube",
     "settings.youtube_title": "YouTube-Downloader",
@@ -2032,6 +2035,9 @@
     "tbhb.col_age": "Hinzugefügt",
     "tbhb.col_seeds": "↑ Seeder",
     "tbhb.col_leech": "↓ Peers",
-    "tv.player.opengl_unavailable": "Die Videoausgabe benötigt hier OpenGL 3.3. Installiere VLC oder mpv, um extern abzuspielen."
+    "tv.player.opengl_unavailable": "Die Videoausgabe benötigt hier OpenGL 3.3. Installiere VLC oder mpv, um extern abzuspielen.",
+    "notifications.opengl_missing_title": "OpenGL nicht verfügbar",
+    "notifications.opengl_missing_content": "OpenGL 3.3 fehlt oder ist veraltet. Aktualisiere deine Grafiktreiber; Shader- und animierte Hintergründe sind deaktiviert und die App funktioniert nicht vollständig wie vorgesehen.",
+    "settings.efficiency_mode_content": "Lässt Windows PiraChest auf effizienten Kernen einplanen und den Energieverbrauch senken. Zeigt das grüne Blatt im Task-Manager."
   }
 }

@@ -51,7 +51,6 @@ datas += collect_data_files(
 
 hiddenimports = [
     'libtorrent',
-    'musicdl',
     'qfluentwidgets',
     'qframelesswindow',
     'socks',
@@ -66,27 +65,20 @@ excludes = [
     'PyQt5', 'PyQt6', 'PySide2', 'shiboken2',
     'av', 'PIL', 'lxml', 'curl_cffi', 'brotli', '_brotli', 'websocket', 'yt_dlp', 'imageio_ffmpeg',
     'win32evtlog', 'win32evtlogutil',
-    'PySide6.QtWebEngineCore', 'PySide6.QtWebEngineWidgets', 'PySide6.QtWebEngineQuick',
-    'PySide6.QtWebEngineQuickDelegatesQml', 'PySide6.QtWebView', 'PySide6.QtWebChannel',
-    'PySide6.QtWebSockets', 'PySide6.QtHttpServer', 'PySide6.QtNetworkAuth',
-    'PySide6.Qt3DCore', 'PySide6.Qt3DRender', 'PySide6.Qt3DInput', 'PySide6.Qt3DLogic',
-    'PySide6.Qt3DAnimation', 'PySide6.Qt3DExtras', 'PySide6.Qt3DQuick',
-    'PySide6.QtQuick3D', 'PySide6.QtVirtualKeyboard', 'PySide6.QtVirtualKeyboardQml',
-    'PySide6.QtVirtualKeyboardSettings', 'PySide6.QtCharts', 'PySide6.QtDataVisualization',
-    'PySide6.QtGraphs', 'PySide6.QtGraphsWidgets', 'PySide6.QtPdf', 'PySide6.QtPdfWidgets',
-    'PySide6.QtSql', 'PySide6.QtTest', 'PySide6.QtDesigner', 'PySide6.QtHelp', 'PySide6.QtUiTools',
-    'PySide6.QtPositioning', 'PySide6.QtLocation', 'PySide6.QtNfc', 'PySide6.QtBluetooth',
-    'PySide6.QtSerialPort', 'PySide6.QtSerialBus', 'PySide6.QtScxml', 'PySide6.QtSensors',
-    'PySide6.QtRemoteObjects', 'PySide6.QtSpatialAudio', 'PySide6.QtTextToSpeech',
-    'PySide6.QtQuickControls2', 'PySide6.QtQuickTest', 'PySide6.QtStateMachine',
-    'PySide6.QtPrintSupport', 'PySide6.QtConcurrent',
-    'PySide6.QtQml', 'PySide6.QtQuick', 'PySide6.QtQuickWidgets', 'PySide6.QtMultimediaQuick',
-    'PySide6.QtMultimediaWidgets', 'PySide6.QtSvgWidgets',
-    'fake_useragent', 'pytest', 'pip', 'wheel',
+    'fake_useragent', 'pytest', 'pip', 'wheel', 'musicdl',
 ]
 
+excludes += [f'PySide6.Qt{name}' for name in (
+    '3DAnimation', '3DCore', '3DExtras', '3DInput', '3DLogic', '3DRender', 'AxContainer', 'Bluetooth', 'CanvasPainter',
+    'Charts', 'Concurrent', 'DataVisualization', 'Designer', 'Graphs', 'GraphsWidgets', 'Help', 'HttpServer', 'Location',
+    'Multimedia', 'MultimediaWidgets', 'NetworkAuth', 'Nfc', 'Pdf', 'PdfWidgets', 'Positioning', 'PrintSupport', 'Qml',
+    'Quick', 'Quick3D', 'QuickControls2', 'QuickTest', 'QuickWidgets', 'RemoteObjects', 'Scxml', 'Sensors', 'SerialBus',
+    'SerialPort', 'SpatialAudio', 'Sql', 'StateMachine', 'Test', 'TextToSpeech', 'UiTools', 'WebChannel',
+    'WebEngineCore', 'WebEngineQuick', 'WebEngineWidgets', 'WebSockets', 'WebView',
+)]
+excludes += ['qfluentwidgets.multimedia', 'qframelesswindow.webengine']
+
 if sys.platform.startswith('linux'):
-    excludes = [name for name in excludes if name != 'PySide6.QtDBus']
     hiddenimports.append('PySide6.QtDBus')
 else:
     excludes.append('PySide6.QtDBus')
@@ -105,32 +97,52 @@ a = Analysis(
     optimize=2,
 )
 
-_UNUSED_BINARIES = {
-    'qt6pdf.dll',
-    'qt6qml.dll',
-    'qt6qmlmeta.dll',
-    'qt6qmlmodels.dll',
-    'qt6qmlworkerscript.dll',
-    'qt6quick.dll',
-    'qt6virtualkeyboard.dll',
-    'qpdf.dll',
-    'qtvirtualkeyboardplugin.dll',
-    'qicns.dll',
-    'qtga.dll',
-    'qtiff.dll',
-    'qwbmp.dll',
-    'opengl32sw.dll',
-}
-a.binaries = [b for b in a.binaries if os.path.basename(b[0]).lower() not in _UNUSED_BINARIES]
-if sys.platform.startswith('linux'):
-    a.binaries = [
-        b for b in a.binaries
-        if not os.path.basename(b[0]).startswith('libqgtk3.so')
-    ]
-a.datas = [
-    d for d in a.datas
-    if '__pycache__' not in d[0].replace('\\', '/').lower() and not d[0].lower().endswith('.pyc')
-]
+_QT_PART = re.compile(r'(?:lib)?Qt6?([A-Za-z0-9]+?)(?:[.\-]|$)')
+_QT_DROP = ('3D', 'AxContainer', 'Bluetooth', 'CanvasPainter', 'Charts', 'Concurrent', 'DataVisualization', 'Designer',
+            'FFmpeg', 'Graphs', 'Help', 'HttpServer', 'Labs', 'Location', 'Multimedia', 'NetworkAuth', 'Nfc', 'Pdf',
+            'Positioning', 'PrintSupport', 'Qml', 'Quick', 'RemoteObjects', 'Scxml', 'Sensors', 'SerialBus', 'SerialPort',
+            'SpatialAudio', 'Sql', 'StateMachine', 'Test', 'TextToSpeech', 'UiTools', 'VirtualKeyboard', 'WebChannel',
+            'WebEngine', 'WebSockets', 'WebView')
+_FFMPEG = re.compile(r'(?:lib)?(?:avcodec|avformat|avutil|avdevice|avfilter|swresample|swscale)[.\-]')
+_PLUGIN_DROP = {'assetimporters', 'canbus', 'designer', 'generic', 'geometryloaders', 'geoservices', 'multimedia',
+                'playlistformats', 'position', 'printsupport', 'qmltooling', 'renderers', 'renderplugins', 'scenegraph',
+                'sceneparsers', 'sensors', 'sqldrivers', 'texttospeech', 'virtualkeyboard'}
+_IMG_KEEP = ('qgif', 'qico', 'qjpeg', 'qsvg', 'qwebp')
+_PLATFORM_KEEP = ('qwindows', 'qcocoa', 'qxcb', 'qwayland', 'qoffscreen')
+
+
+def _wanted(dest):
+    parts = dest.replace('\\', '/').split('/')
+    name = parts[-1].lower()
+    if name.startswith('libqgtk3.so') or '__pycache__' in parts or name.endswith('.pyc'):
+        return False
+    if re.search(r'emoji/unicode_codes/emoji_.*\.json$', '/'.join(parts)):
+        return False
+    if parts[0] != 'PySide6':
+        match = _QT_PART.match(parts[-1])
+        return not (match and any(t in match.group(1) for t in _QT_DROP))
+    if name.startswith(('opengl32sw', 'd3dcompiler')) or _FFMPEG.match(name) or 'virtualkeyboard' in name:
+        return False
+    if {'qml', 'translations'} & set(parts[1:-1]):
+        return False
+    if 'plugins' in parts[:-1]:
+        kind = parts[parts.index('plugins') + 1]
+        if kind in _PLUGIN_DROP:
+            return False
+        if kind == 'imageformats' and not any(t in name for t in _IMG_KEEP):
+            return False
+        if kind == 'platforms' and not any(t in name for t in _PLATFORM_KEEP):
+            return False
+    matches = (_QT_PART.match(part) for part in parts[1:])
+    return not any(m and any(t in m.group(1) for t in _QT_DROP) for m in matches)
+
+
+def _keep(entry):
+    return _wanted(entry[0]) and (entry[2] != 'SYMLINK' or _wanted(entry[1]))
+
+
+a.binaries = [b for b in a.binaries if _keep(b)]
+a.datas = [d for d in a.datas if _keep(d)]
 
 pyz = PYZ(a.pure)
 

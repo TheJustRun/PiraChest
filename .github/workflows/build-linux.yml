@@ -75,7 +75,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libdbus-1-3 libxcb-cursor0 zstd
-          python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pyinstaller==6.22.2 pyinstaller-hooks-contrib==2026.9
 
       - name: Build with PyInstaller
@@ -179,6 +178,7 @@ jobs:
         with:
           name: linux-${{ matrix.arch }}-package
           path: package/*
+          compression-level: 0
           if-no-files-found: error
           retention-days: 3
 

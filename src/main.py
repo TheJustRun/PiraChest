@@ -8,12 +8,13 @@ import time
 
 _FROZEN = getattr(sys, 'frozen', False)
 
+gc.disable()
+sys.setswitchinterval(0.02)
+
 if _FROZEN and (sys.stdout is None or sys.stderr is None):
     _devnull = open(os.devnull, 'w')
     sys.stdout = sys.stdout or _devnull
     sys.stderr = sys.stderr or _devnull
-
-os.environ.setdefault('QT_MEDIA_BACKEND', 'ffmpeg')
 
 if sys.platform.startswith('linux'):
     _theme = os.environ.get('QT_QPA_PLATFORMTHEME', '')
@@ -63,15 +64,36 @@ def _log_startup_environment() -> None:
             'Environment: version=%s python=%s platform=%s release=%s machine=%s frozen=%s pid=%s cpus=%s pyside=%s',
             version, sys.version.split()[0], platform.system(), platform.release(), platform.machine(),
             _FROZEN, os.getpid(), os.cpu_count(), pyside)
-        logger.info('Paths: app_data=%s cwd=%s qt_platform=%s media_backend=%s',
-                    paths.app_data_dir, os.getcwd(), os.environ.get('QT_QPA_PLATFORM', ''),
-                    os.environ.get('QT_MEDIA_BACKEND', ''))
+        logger.info('Paths: app_data=%s cwd=%s qt_platform=%s',
+                    paths.app_data_dir, os.getcwd(), os.environ.get('QT_QPA_PLATFORM', ''))
     except Exception:
         logger.exception('Failed to log startup environment')
 
 
+def _disable_acrylic() -> None:
+    if sys.platform != 'win32':
+        return
+    try:
+        from qframelesswindow.windows import AcrylicWindow
+        from qframelesswindow.windows.window_effect import WindowsWindowEffect as _E
+        for name in ('enableBlurBehindWindow', 'disableBlurBehindWindow', 'setAcrylicEffect'):
+            setattr(_E, name, lambda self, *a, **k: None)
+        AcrylicWindow.refreshBackgroundBlurEffect = lambda self: None
+
+        def _update(self):
+            from PySide6.QtCore import Qt
+            top = Qt.WindowType.WindowStaysOnTopHint if self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint else 0
+            self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint | top)
+            self.windowEffect.addWindowAnimation(self.winId())
+            self.windowEffect.addShadowEffect(self.winId())
+        AcrylicWindow.updateFrameless = _update
+    except Exception:
+        logger.debug('acrylic patch skipped', exc_info=True)
+
+
 def main() -> int:
     multiprocessing.freeze_support()
+    _disable_acrylic()
     from src.core.config import settings
     from src.gui.main_window import (
         configure_logging,
@@ -119,13 +141,16 @@ def main() -> int:
     from src.core.theme import go_live_theme
     go_live_theme()
 
+    from src.core import system as host
+    host.set_efficiency_mode(settings.efficiency_mode)
+
     def _deferred_temp_cleanup() -> None:
         from src.core.updater import cleanup_update_staging
         from src.core.worker import Priority, submit
         submit(_cleanup_stale_temp, priority=Priority.PREFETCH)
         submit(cleanup_update_staging, priority=Priority.PREFETCH)
 
-    QTimer.singleShot(3000, _deferred_temp_cleanup)
+    QTimer.singleShot(12000, _deferred_temp_cleanup)
 
     if settings.associations_enabled:
         def _deferred_assoc():
@@ -133,11 +158,13 @@ def main() -> int:
                 ensure_associations_repaired()
             except Exception:
                 logger.warning('Association repair failed', exc_info=True)
-        QTimer.singleShot(6000, _deferred_assoc)
+        QTimer.singleShot(18000, _deferred_assoc)
 
     logger.info('GUI application started')
     if hasattr(gc, 'freeze'):
         gc.freeze()
+    gc.set_threshold(20000, 50, 100)
+    gc.enable()
     return app.exec()
 
 

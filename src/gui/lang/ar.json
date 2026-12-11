@@ -38,6 +38,7 @@
     "settings.language_content": "اختر لغة عرض التطبيق",
     "settings.group_appearance": "المظهر",
     "settings.theme_mode_title": "وضع السمة",
+    "settings.theme_custom_header": "السمات المخصصة",
     "settings.theme_mode_content": "اختر سمة ألوان التطبيق",
     "settings.animations_title": "الحركات",
     "settings.animations_content": "تفعيل الحركة في التنقل والبطاقات واللوحات والانتقالات. أوقفها للحصول على استجابة فورية دون تأثيرات حركية.",
@@ -87,6 +88,7 @@
     "settings.admin_mode_content": "يتيح تثبيت التطبيق واستخدامه داخل المجلدات المحمية",
     "settings.show_console_title": "إظهار نافذة التصحيح",
     "settings.show_console_content": "عرض نافذة تعرض سجلات التصحيح والمخرجات",
+    "settings.efficiency_mode_title": "وضع الكفاءة",
     "settings.check_for_updates": "التحقق من وجود تحديثات",
     "settings.clear_cache_title": "مسح الذاكرة المؤقتة والملفات المؤقتة",
     "settings.clear_cache_content": "إزالة الأغلفة والصور المصغّرة وبيانات التورنت المخزَّنة مؤقتًا لتوفير مساحة",
@@ -383,6 +385,7 @@
     "music.text_alignment": "محاذاة النص",
     "music.unknown_artist": "فنان غير معروف",
     "music.untitled": "بدون عنوان",
+    "music.untitled_playlist": "قائمة تشغيل بدون عنوان",
     "nav.anime": "الأنمي",
     "nav.youtube": "YouTube",
     "settings.youtube_title": "منزِّل YouTube",
@@ -2032,6 +2035,9 @@
     "tbhb.col_age": "تاريخ الإضافة",
     "tbhb.col_seeds": "↑ المشاركون",
     "tbhb.col_leech": "↓ الأقران",
-    "tv.player.opengl_unavailable": "يتطلب إخراج الفيديو هنا OpenGL 3.3. ثبّت VLC أو mpv لتشغيله خارجيًا."
+    "tv.player.opengl_unavailable": "يتطلب إخراج الفيديو هنا OpenGL 3.3. ثبّت VLC أو mpv لتشغيله خارجيًا.",
+    "notifications.opengl_missing_title": "OpenGL غير متاح",
+    "notifications.opengl_missing_content": "OpenGL 3.3 غير موجود أو قديم. حدّث برامج تشغيل الرسوميات؛ سيتم تعطيل الخلفيات المتدرجة والمتحركة ولن يعمل التطبيق كما هو مقصود بالكامل.",
+    "settings.efficiency_mode_content": "يتيح لـ Windows جدولة PiraChest على الأنوية الموفرة للطاقة وتقليل استهلاك الطاقة. يظهر الورقة الخضراء في إدارة المهام."
   }
 }

@@ -289,7 +289,7 @@ class OccasionOverlay(QWidget):
             spawn(w, h)
         elif mode == 'fireworks':
             self._op = 0.8
-        self._timer.setInterval(16 if self._once else 50 if mode == 'stars' else 33)
+        self._timer.setInterval(33 if self._once else 50)
         self.show()
         self.raise_()
         self._timer.start()

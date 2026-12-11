@@ -672,6 +672,8 @@ def _stale_files(install_dir: str, keep: set[str], skip_data: bool = True) -> li
             if name.endswith(".pyc"):
                 continue
             rel = os.path.relpath(os.path.join(current, name), install_dir).replace("\\", "/")
+            if rel.lower() == "uninstall.exe":
+                continue
             if rel.lower() not in keep:
                 stale.append(rel)
     return stale

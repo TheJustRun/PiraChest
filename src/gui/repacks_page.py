@@ -99,7 +99,7 @@ from src.core.worker import fetch_all_tags_async, random_entry_async, resolve_ta
 from src.core.downloader import DownloadManager, DLState, category_dir
 from src.core.theme import palette, to_color, register_theme_refresh, apply_pivot_theme, apply_tool_button_theme, branded_icon, tinted_icon, count_badge_qss, icon_override_pixmap, resolve_icon_color, themed_icon, apply_slot_icon_theme, animations_enabled
 from src.gui.stuff.combo_box import show_dropdown
-from .stuff.grid import BusyRing, PosterGrid, ViewModeButton, attrs_subtitle, play_sfx
+from .stuff.grid import BusyRing, PosterGrid, PosterStrip, ViewModeButton, attrs_subtitle, play_sfx
 from .stuff.image_view import TiltCover, open_image, open_video
 _source_subtitle = attrs_subtitle('source', labels={'fitgirl': 'FitGirl Repacks', 'gog': 'GOG Revived'})
 
@@ -639,6 +639,7 @@ class FlowLayout(QLayout):
         total_h = y - base_spacing - effective_rect.y() if line_height else 0
         return total_h + top + bottom
 from src.core.artwork import images, image_file, FIT, FRAME
+from src.core.playback import MpvError, MpvFrameSink
 
 def _stop_previous_movie(image_label) -> None:
     try:
@@ -952,6 +953,7 @@ class PosterCard(_AnimatedPosterMixin, QWidget):
 class PopularCarousel(QWidget):
     poster_clicked = Signal(object)
     download_requested = Signal(object)
+    context_requested = Signal(object, object)
     hovered = Signal(object)
 
     PAGE_SIZE = 5
@@ -963,167 +965,105 @@ class PopularCarousel(QWidget):
         super().__init__(parent)
         self._entries: list = []
         self._page = 0
-        self._cards: list[QWidget] = []
         self._dots: list[QWidget] = []
-        self._rendered_key: tuple = (None, None)
-
-        self._card_h = PosterCard.POSTER_HEIGHT + PosterCard._HOVER_HEADROOM_PX
-        self.setFixedHeight(self._card_h + 24 + 10 + 6 + 10)
+        self._rendered_key = None
+        card_h = PosterCard.POSTER_HEIGHT + PosterCard._HOVER_HEADROOM_PX
+        self._section_h = card_h + 8 + 24 + 10 + 6 + 10
+        self.setFixedHeight(self._section_h)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(10)
-
         self._header_lbl = StrongBodyLabel(tr('repacks.most_popular_this_week'))
         self._header_lbl.setStyleSheet(f'font-size: 16px; font-weight: 600; color: {palette()["primary_text"]};')
         self._header_lbl.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         outer.addWidget(self._header_lbl)
 
+        self._strip = PosterStrip(
+            cell_w=PosterCard.POSTER_WIDTH, poster_h=PosterCard.POSTER_HEIGHT, key_attr='url', title_attr='display_title',
+            cover_attrs=('poster_path', 'poster_url', 'poster_fallback', 'steam_poster'), show_caption=False,
+            colors_fn=_grid_colors, gap=self._CARD_SPACING, height=card_h + 8, tooltip_fn=lambda _entry: '',
+            fallback_icon_fn=lambda: themed_icon('repacks.card_fallback', FluentIcon.GAME, size=48, color=_body_text_color()))
+        self._strip._badge_fn = _entry_badges
+        self._strip.poster_clicked.connect(self.poster_clicked.emit)
+        self._strip.context_requested.connect(self.context_requested.emit)
+        self._strip.hovered.connect(self.hovered.emit)
 
         row = QHBoxLayout()
+        row.setSpacing(10)
         row.addStretch(1)
-        inner = QHBoxLayout()
-        inner.setSpacing(10)
-        self.prev_btn = TransparentToolButton(themed_icon('repacks.latest_prev', FluentIcon.LEFT_ARROW), self)
-        apply_tool_button_theme(self.prev_btn)
-        self.prev_btn.setFixedSize(32, 32)
-        self.prev_btn.clicked.connect(self._go_prev)
-        inner.addWidget(self.prev_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        self._cards_row = QHBoxLayout()
-        self._cards_row.setSpacing(self._CARD_SPACING)
-        inner.addLayout(self._cards_row, 0)
-
-        self.next_btn = TransparentToolButton(themed_icon('repacks.latest_next', FluentIcon.RIGHT_ARROW), self)
-        apply_tool_button_theme(self.next_btn)
-        self.next_btn.setFixedSize(32, 32)
-        self.next_btn.clicked.connect(self._go_next)
-        inner.addWidget(self.next_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-        row.addLayout(inner, 0)
+        self.prev_btn = self._arrow('repacks.latest_prev', FluentIcon.LEFT_ARROW, -1)
+        self.next_btn = self._arrow('repacks.latest_next', FluentIcon.RIGHT_ARROW, 1)
+        row.addWidget(self.prev_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(self._strip)
+        row.addWidget(self.next_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         row.addStretch(1)
         outer.addLayout(row)
 
-        dots_row = QHBoxLayout()
-        dots_row.setSpacing(6)
-        dots_row.addStretch(1)
-        self._dots_row = dots_row
-        dots_row.addStretch(1)
-        outer.addLayout(dots_row)
+        self._dots_row = QHBoxLayout()
+        self._dots_row.setSpacing(6)
+        self._dots_row.addStretch(1)
+        self._dots_row.addStretch(1)
+        outer.addLayout(self._dots_row)
 
         self.setVisible(False)
         register_locale_refresh(self, self._apply_locale)
 
+    def _arrow(self, key, icon, step):
+        button = TransparentToolButton(themed_icon(key, icon), self)
+        apply_tool_button_theme(button)
+        button.setFixedSize(32, 32)
+        button.clicked.connect(lambda *_: self._go(step))
+        return button
+
     def _apply_locale(self, *_args) -> None:
         self._header_lbl.setText(tr('repacks.most_popular_this_week'))
-
 
     def _visible_count(self) -> int:
         row_width = self.width() - self._ROW_FIXED_OVERHEAD
         card_w = PosterCard.POSTER_WIDTH + self._CARD_SPACING
-        if card_w <= 0 or row_width <= 0:
-            return self.MIN_VISIBLE
         return max(self.MIN_VISIBLE, min(self.PAGE_SIZE, row_width // card_w))
-
-    def _page_count(self, visible_count: int) -> int:
-        if not self._entries or visible_count <= 0:
-            return 0
-        return (len(self._entries) + visible_count - 1) // visible_count
-
 
     def set_entries(self, entries: list) -> None:
         self._entries = entries or []
         self._page = 0
-        show = bool(self._entries)
-        self.setVisible(show)
-        self.setFixedHeight(self._card_h + 24 + 10 + 6 + 10 if show else 0)
-        self._rendered_key = (None, None)
+        self._rendered_key = None
+        self.setVisible(bool(self._entries))
+        self.setFixedHeight(self._section_h if self._entries else 0)
         self._render()
 
     def set_section_visible(self, visible: bool) -> None:
         self.setVisible(bool(visible) and bool(self._entries))
 
-    def _render(self) -> None:
-        if not self._entries:
-            if self._rendered_key != (None, None):
-                self._rendered_key = (None, None)
-                self._clear_cards()
-                self._rebuild_dots(0)
+    def _render(self, animate: bool = False) -> None:
+        count = self._visible_count()
+        pages = (len(self._entries) + count - 1) // count
+        self._page = max(0, min(self._page, pages - 1))
+        if self._rendered_key == (count, self._page):
             return
-
-        visible_count = self._visible_count()
-        page_count = self._page_count(visible_count)
-
-
-        self._page = max(0, min(self._page, page_count - 1)) if page_count else 0
-
-        render_key = (visible_count, self._page)
-        if render_key == self._rendered_key:
-            return
-        self._rendered_key = render_key
-
-        start = self._page * visible_count
-        page_entries = self._entries[start:start + visible_count]
-        pool = [c for c in self._cards if isinstance(c, PosterCard)]
-        for card in self._cards:
-            self._cards_row.removeWidget(card)
-            if not isinstance(card, PosterCard):
-                card.setVisible(False)
-                card.setParent(None)
-                card.deleteLater()
-        self._cards = []
-        for i, entry in enumerate(page_entries):
-            if i < len(pool):
-                card = pool[i]
-            else:
-                card = PosterCard(self)
-                card.clicked_poster.connect(self.poster_clicked.emit)
-                card.download_requested.connect(self.download_requested.emit)
-                card.hovered.connect(self.hovered)
-            _decorate_repack_entry(entry)
-            card.bind(entry)
-            card.setVisible(True)
-            self._cards_row.addWidget(card)
-            self._cards.append(card)
-            if entry.poster_url and not entry.poster_path:
-                card.set_poster_path(entry.poster_url)
-        for card in pool[len(page_entries):]:
-            card.unload_pixmap()
-            card.setVisible(False)
-            card.setParent(None)
-            card.deleteLater()
-        for _ in range(visible_count - len(page_entries)):
-            placeholder = QWidget(self)
-            placeholder.setFixedSize(PosterCard.POSTER_WIDTH, self._card_h)
-            self._cards_row.addWidget(placeholder)
-            self._cards.append(placeholder)
-
+        self._rendered_key = (count, self._page)
+        start = self._page * count
+        entries = self._entries[start:start + count]
+        self._strip.setFixedWidth(count * (PosterCard.POSTER_WIDTH + self._CARD_SPACING) - self._CARD_SPACING + 4)
+        if animate and self._strip.isVisible() and animations_enabled():
+            self._strip.play_wave(False, lambda: self._strip.set_entries(entries), 110)
+        else:
+            self._strip.set_entries(entries)
         self.prev_btn.setEnabled(self._page > 0)
-        self.next_btn.setEnabled(self._page < page_count - 1)
-        self._rebuild_dots(page_count)
+        self.next_btn.setEnabled(self._page < pages - 1)
+        self._sync_dots(pages)
 
     def refresh_badges(self, *_args) -> None:
         for entry in self._entries:
             _decorate_repack_entry(entry)
-        for card in self._cards:
-            if isinstance(card, PosterCard) and card._entry is not None:
-                card.set_badges(badges_for(card._entry))
+        self._strip.refresh()
 
-    def _clear_cards(self) -> None:
-        for card in self._cards:
-            if isinstance(card, PosterCard):
-                card.unload_pixmap()
-            self._cards_row.removeWidget(card)
-            card.setVisible(False)
-            card.setParent(None)
-            card.deleteLater()
-        self._cards.clear()
-
-    def _rebuild_dots(self, page_count: int) -> None:
-        for dot in self._dots:
+    def _sync_dots(self, pages: int) -> None:
+        while len(self._dots) > pages:
+            dot = self._dots.pop()
             self._dots_row.removeWidget(dot)
             dot.deleteLater()
-        self._dots.clear()
-        for _ in range(page_count):
+        while len(self._dots) < pages:
             dot = QWidget(self)
             dot.setFixedSize(7, 7)
             self._dots_row.insertWidget(self._dots_row.count() - 1, dot)
@@ -1135,17 +1075,9 @@ class PopularCarousel(QWidget):
             color = themeColor().name() if i == self._page else _inactive_dot_color()
             dot.setStyleSheet(f'background-color: {color}; border-radius: 3px;')
 
-    def _go_prev(self) -> None:
-        if self._page > 0:
-            self._page -= 1
-            self._render()
-
-    def _go_next(self) -> None:
-        page_count = self._page_count(self._visible_count())
-        if self._page < page_count - 1:
-            self._page += 1
-            self._render()
-
+    def _go(self, step: int) -> None:
+        self._page += step
+        self._render(True)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1471,28 +1403,17 @@ def make_tag_pill(text: str, parent=None, on_click=None, tip: str | None = None)
 class _FrameView(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        from PySide6.QtMultimedia import QVideoSink
         self._img = None
-        self._last = 0.0
         self._clip = QPainterPath()
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.sink = QVideoSink(self)
-        self.sink.videoFrameChanged.connect(self._on_frame)
 
     def resizeEvent(self, event) -> None:
         self._clip = QPainterPath()
         self._clip.addRoundedRect(QRectF(self.rect()), 8, 8)
 
-    def _on_frame(self, frame) -> None:
-        now = time.monotonic()
-        if now - self._last < 0.025 or not frame.isValid():
-            return
-        img = frame.toImage()
-        if img.isNull():
-            return
-        self._last = now
-        self._img = img
+    def set_frame(self, image: QImage) -> None:
+        self._img = image
         self.update()
 
     def paintEvent(self, event) -> None:
@@ -1530,14 +1451,16 @@ class _VideoThumb(QWidget):
     def activate(self) -> None:
         if self._player is not None:
             return
-        from PySide6.QtMultimedia import QMediaPlayer
+        try:
+            self._player = MpvFrameSink(self, max_width=round(self.MAX_W * self.devicePixelRatioF()))
+        except MpvError:
+            logging.getLogger(__name__).warning('Video preview unavailable', exc_info=True)
+            return
         self.changed = time.monotonic()
         self._view = _FrameView(self)
         self._view.setGeometry(0, 0, self.MAX_W, self.HEIGHT)
         self._view.show()
-        self._player = QMediaPlayer(self)
-        self._player.setLoops(QMediaPlayer.Loops.Infinite)
-        self._player.setVideoSink(self._view.sink)
+        self._player.frame_ready.connect(self._view.set_frame)
         self._downloader.video_ready.connect(self._on_video_ready, Qt.ConnectionType.UniqueConnection)
         self._downloader.request(self._video_url)
 
@@ -1549,9 +1472,7 @@ class _VideoThumb(QWidget):
             self._downloader.video_ready.disconnect(self._on_video_ready)
         if self._path is None:
             self._downloader.cancel(self._video_url)
-        self._player.stop()
-        self._player.setVideoSink(None)
-        self._player.setSource(QUrl())
+        self._player.close()
         self._view.hide()
         self._player.deleteLater()
         self._view.deleteLater()
@@ -1565,8 +1486,9 @@ class _VideoThumb(QWidget):
         if url != self._video_url or self._player is None:
             return
         self._path = path
-        self._player.setSource(QUrl.fromLocalFile(path))
-        self._play()
+        self._player.load(path)
+        if self._paused or not self.isVisible():
+            self._player.pause()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -3323,6 +3245,8 @@ class DownloadActionWidget(AccentColorMixin, QWidget):
         retry_count = self._setup_retry_counts.get(source, 0)
         transient = any((tok in (err or '').lower() for tok in ('invalid torrent handle', 'metadata', 'timed out')))
         if transient and retry_count < 4:
+            if len(self._setup_retry_counts) > 256:
+                self._setup_retry_counts.clear()
             self._setup_retry_counts[source] = retry_count + 1
             self._setup_cache.pop(source, None)
             delay_ms = min(3000 * (retry_count + 1), 12000)
@@ -3350,6 +3274,9 @@ class DownloadActionWidget(AccentColorMixin, QWidget):
             logger.info('setup.exe pre-fetch finished for %s -> %s', source, setup_path)
         else:
             logger.warning('setup.exe pre-fetch finished for %s but no path returned (no setup.exe filename found in torrent, or fetch timed out)', source)
+        if len(self._setup_cache) > 200:
+            self._setup_cache.clear()
+            self._setup_inspected.clear()
         self._setup_cache[source] = setup_path or None
         self._setup_inspected[source] = inspected or {}
         if self._pending_queue_args is not None and self._pending_queue_args[0] == source:
@@ -4971,6 +4898,7 @@ class SourceTab(MediaPageBase):
         self._grid.hovered.connect(self._on_grid_hover)
         self._grid.visible_changed.connect(self._on_visible_changed)
         carousel.hovered.connect(self._on_grid_hover)
+        carousel.context_requested.connect(self._show_grid_menu)
         grid_row_layout.addWidget(self._grid, 1)
         self._busy_ring = BusyRing(self._grid)
         grid_page_layout.addWidget(grid_row, 1)
@@ -5268,9 +5196,6 @@ class SourceTab(MediaPageBase):
         _badge_cache.clear()
         carousel = getattr(self._grid, '_header', None)
         if carousel is not None and hasattr(carousel, 'refresh_badges'):
-            for card in getattr(carousel, '_cards', ()):
-                if isinstance(card, PosterCard):
-                    card._badge_state = None
             carousel.refresh_badges()
         self._grid.viewport().update()
 
@@ -6262,7 +6187,7 @@ class UpcomingRepacksCard(QWidget):
         self._empty_lbl.setWordWrap(True)
         self._empty_lbl.setStyleSheet(f'color: {_muted_text_color()};')
         self._list_layout.insertWidget(0, self._empty_lbl)
-        self._ring = IndeterminateProgressRing(self._list_container)
+        self._ring = IndeterminateProgressRing(self._list_container, start=False)
         self._ring.setFixedSize(84, 84)
         self._ring.setStrokeWidth(6)
         self._list_layout.insertWidget(0, self._ring, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -6308,6 +6233,7 @@ class UpcomingRepacksCard(QWidget):
         self._title_lbl.setText(title or tr('repacks.upcoming_repacks'))
         self._date_lbl.setText(date_text)
         self._date_lbl.setVisible(bool(date_text))
+        self._ring.stop()
         self._ring.hide()
         self._clear_rows()
         game_titles = [t for t in game_titles if t and (not t.strip().startswith('#'))]
@@ -6352,8 +6278,10 @@ class UpcomingRepacksCard(QWidget):
         self._clear_rows()
         self._empty_lbl.hide()
         self._ring.show()
+        self._ring.start()
 
     def set_error(self, message: str) -> None:
+        self._ring.stop()
         self._ring.hide()
         self._clear_rows()
         self._date_lbl.setVisible(False)
