@@ -120,7 +120,7 @@ jobs:
                content: ([(if $doping then $role else empty end),
                           (if $isre then "🔁 Re-announcement" else empty end)] | join(" ")),
                allowed_mentions: (if $doping then {parse: [], roles: ["1548027542353477743"]} else {parse: []} end),
-               embeds: ((if $banner != "" then [{color: $color, image: {url: $banner}}] else [] end) + [$main])}' > payload.json
+               embeds: [ $main + (if $banner != "" then {image: {url: $banner}} else {} end) ]}' > payload.json
           # Show Discord's error message instead of a bare "400".
           HTTP=$(curl -sS --retry 3 -o response.json -w '%{http_code}' \
                       -H "Content-Type: application/json" -d @payload.json "$WEBHOOK_URL")
