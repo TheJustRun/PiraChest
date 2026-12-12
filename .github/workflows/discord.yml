@@ -81,7 +81,8 @@ jobs:
             exit 1
           fi
           JSON=$(gh release view "$TAG" --repo "$REPO" --json name,body,url,isPrerelease,assets)
-          [ -n "$TITLE" ] || TITLE=$(jq -r '.name' <<< "$JSON")
+          # Release names look like "PiraChest Canary 1.1.0-canary-16 (Chads)"; drop the repeated "Canary".
+          [ -n "$TITLE" ] || TITLE=$(jq -r '.name' <<< "$JSON" | sed -E 's/ Canary ([0-9][^ ]*-canary)/ \1/I')
           [ -n "$APP" ] || APP="${REPO#*/}"
           RAW=$(jq -r '.body' <<< "$JSON")
           BANNER=$(sed -n 's/^<!-- banner:\(.*\) -->$/\1/p' <<< "$RAW" | head -n1)
