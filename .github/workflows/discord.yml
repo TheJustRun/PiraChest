@@ -68,7 +68,14 @@ jobs:
         run: |
           REPO="${{ github.repository }}"
           EXPECTED_CHANNEL="1548012719779749910"
-          ACTUAL_CHANNEL=$(curl -fsS --retry 3 --retry-all-errors "$WEBHOOK_URL" | jq -r '.channel_id')
+          # A stray space/newline in the secret makes Discord answer 400.
+          WEBHOOK_URL=$(printf '%s' "$WEBHOOK_URL" | tr -d '[:space:]')
+          HTTP=$(curl -sS --retry 3 -o webhook.json -w '%{http_code}' "$WEBHOOK_URL")
+          if [ "$HTTP" -lt 200 ] || [ "$HTTP" -ge 300 ]; then
+            echo "::error::Webhook check returned HTTP $HTTP: $(cat webhook.json). WEBHOOK_URL is probably wrong, truncated or deleted; re-copy it from Discord."
+            exit 1
+          fi
+          ACTUAL_CHANNEL=$(jq -r '.channel_id' webhook.json)
           if [ "$ACTUAL_CHANNEL" != "$EXPECTED_CHANNEL" ]; then
             echo "::error::Webhook posts to channel $ACTUAL_CHANNEL, expected $EXPECTED_CHANNEL"
             exit 1

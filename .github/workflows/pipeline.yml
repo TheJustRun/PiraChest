@@ -38,8 +38,8 @@ jobs:
             MSG="$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=$SHA&per_page=30" \
               --jq '[.[] | select((.parents | length) == 1)][0].commit.message // ""')"
           fi
-          if grep -qiE '(^|[[:space:]])/n([[:space:]]|$)' <<< "$MSG"; then
-            echo "Commit message contains /n; skipping the pipeline."
+          if grep -qiE '(^|[[:space:]])/[ns]([[:space:]]|$)' <<< "$MSG"; then
+            echo "Commit message contains /s or /n; skipping the pipeline."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
