@@ -3846,7 +3846,7 @@ class MainWindow(FluentWindow):
         self.setProperty('pirachestCanary', IS_CANARY)
         self._apply_screen_policy(self._start_screen(), first=True)
         app_icon_path = _photo_path(LOGO_FILE, ICON_FILE, 'icon.png', 'logo.png')
-        if app_icon_path and not host.MACOS:
+        if app_icon_path:
             self.setWindowIcon(QIcon(app_icon_path))
         self.splashScreen = _ThemedSplash(self.windowIcon(), self)
         self.splashScreen.setIconSize(QSize(112, 112))
@@ -3901,7 +3901,7 @@ class MainWindow(FluentWindow):
         except Exception:
             logger.exception('Failed to restore debug console visibility')
         app_icon_path = _photo_path(LOGO_FILE, ICON_FILE, 'icon.png', 'logo.png')
-        if app_icon_path and not host.MACOS:
+        if app_icon_path:
             self.setWindowIcon(QIcon(app_icon_path))
         self._apply_taskbar_icon()
         self._enlarge_title_bar_branding()

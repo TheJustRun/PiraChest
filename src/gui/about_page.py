@@ -90,6 +90,7 @@ _SERVICE_ROWS = (
         ('The Pirate Bay', 'https://thepiratebay.org'),
         ('1337x', 'https://1337x.to'),
         ('IPTV-org', 'https://iptv-org.github.io'),
+        ('vylaSDK', 'https://gitlab.com/vyla-entertainment/sdk'),
     )),
     ('about.services_anime', (
         ('AniBD', ''),
@@ -872,16 +873,16 @@ def _mix(a: QColor, b: QColor, t: float) -> QColor:
                   round(a.blue() + (b.blue() - a.blue()) * t))
 
 
-class _Card(SimpleCardWidget):
-    """Static card: flat themed fill only; no outline, gradient, hover/press feedback or sfx."""
-
+class _Panel(QFrame):
     RADIUS = 10
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setObjectName('aboutCard')
+        self.setObjectName('aboutPanel')
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, False)
+        self._pirachest_no_kb_nav = True
         self._pirachest_no_sfx = True
-        self._bg = QColor('#202020')
+        self._bg = QColor(32, 32, 32, 95)
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -890,21 +891,10 @@ class _Card(SimpleCardWidget):
         painter.setBrush(self._bg)
         painter.drawRoundedRect(QRectF(self.rect()), self.RADIUS, self.RADIUS)
 
-    def enterEvent(self, e):
-        QFrame.enterEvent(self, e)
-
-    def leaveEvent(self, e):
-        QFrame.leaveEvent(self, e)
-
-    def mousePressEvent(self, e):
-        QFrame.mousePressEvent(self, e)
-
-    def mouseReleaseEvent(self, e):
-        QFrame.mouseReleaseEvent(self, e)
-
     def retheme(self):
         colors = palette()
         self._bg = to_color(colors.get('card_bg', colors.get('section_card_bg', '#202020')), '#202020')
+        self._bg.setAlpha(min(self._bg.alpha(), 95))
         self.update()
 
 
@@ -995,7 +985,7 @@ class _Glyph(QLabel):
 
 
 def _card(parent_layout, stretch=0, margins=(24, 20, 24, 20)):
-    card = _Card()
+    card = _Panel()
     box = QVBoxLayout(card)
     box.setContentsMargins(*margins)
     box.setSpacing(8)
@@ -1169,7 +1159,7 @@ class AboutPage(QWidget):
 
         # Static child caches: no findChildren() sweeps on every theme/locale refresh.
         self._links = self.findChildren(_Link)
-        self._cards = self.findChildren(_Card)
+        self._cards = self.findChildren(_Panel)
         self._seps = self.findChildren(_Sep)
         self._muted_labels = [w for w in self.findChildren(QWidget) if w.property('muted')]
         # The minigame easter egg is built lazily on first unlock: zero cost until then.
@@ -1212,7 +1202,10 @@ class AboutPage(QWidget):
         logo.clicked.connect(self._on_logo_clicked)
         col.addWidget(logo, 0, center)
         col.addSpacing(20)
-        col.addWidget(TitleLabel(APP_NAME), 0, center)
+        title = TitleLabel(APP_NAME)
+        title.setWordWrap(True)
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        col.addWidget(title)
         self._version_lbl = _muted(_ClickableCaption())
         self._version_lbl.clicked.connect(self._on_version_clicked)
         col.addWidget(self._version_lbl, 0, center)
@@ -1254,7 +1247,6 @@ class AboutPage(QWidget):
         who = QVBoxLayout()
         who.setSpacing(0)
         self._made_by = StrongBodyLabel()
-        self._made_by.setFixedHeight(24)
         self._made_by.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
         role = _muted(self._tr(CaptionLabel(), 'about.developer_role'))
         role.setWordWrap(True)
@@ -1265,6 +1257,8 @@ class AboutPage(QWidget):
         profile.setToolTip('')
         who.addWidget(profile, 0, Qt.AlignmentFlag.AlignLeft)
         row.addLayout(who, 1)
+        for w in (self._made_by, role):
+            w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.MinimumExpanding)
         col.addLayout(row)
 
     def _build_services(self, main):
@@ -1382,9 +1376,15 @@ class AboutPage(QWidget):
         self._bottom.setStretchFactor(self._thanks_card, 2)
         self._bottom.setStretchFactor(self._packages_card, 3)
 
+    def _fit_wrapped(self) -> None:
+        for label in self._identity.findChildren(QLabel):
+            if label.wordWrap() and label.width() > 0:
+                label.setMinimumHeight(label.heightForWidth(label.width()))
+
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._update_mode()
+        QTimer.singleShot(0, self._fit_wrapped)
         overlay = getattr(self, '_snake_overlay', None)
         if overlay is not None:
             overlay.setGeometry(self.rect())
