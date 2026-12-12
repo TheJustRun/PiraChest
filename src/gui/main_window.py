@@ -3787,12 +3787,6 @@ class MainWindow(FluentWindow):
         return self.screen() or QGuiApplication.primaryScreen()
 
     def _apply_screen_policy(self, screen, first: bool = False) -> None:
-        """Apply the shared size policy for `screen`.
-
-        first=True sizes and centres the initial window. Afterwards it only re-evaluates the
-        minimum size and shrinks a window that no longer fits; it never moves the window, so it
-        cannot fight a drag across monitors.
-        """
         if screen is None:
             return
         avail = screen.availableGeometry()
@@ -3850,11 +3844,6 @@ class MainWindow(FluentWindow):
         self._pending_open_targets = list(initial_targets or [])
         self.setWindowTitle(APP_NAME)
         self.setProperty('pirachestCanary', IS_CANARY)
-        # Same size policy on Windows, macOS and Linux (see system.window_metrics); no max size,
-        # so maximising works on ultrawide and multi-monitor setups.
-        self.setMinimumSize(*host.WINDOW_MIN)
-        self.setMaximumSize(host.QT_WIDGET_SIZE_MAX, host.QT_WIDGET_SIZE_MAX)
-        self.resize(*host.WINDOW_DEFAULT)
         self._apply_screen_policy(self._start_screen(), first=True)
         app_icon_path = _photo_path(LOGO_FILE, ICON_FILE, 'icon.png', 'logo.png')
         if app_icon_path and not host.MACOS:

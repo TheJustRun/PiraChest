@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -1140,7 +1141,19 @@ class AboutPage(QWidget):
         self._buttons = []
 
         self._wide = self._side = self._tier = None
-        root = self._root = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setStyleSheet('QScrollArea,#aboutBody{background:transparent;border:none}')
+        scroll.viewport().setAutoFillBackground(False)
+        body = QWidget()
+        body.setObjectName('aboutBody')
+        scroll.setWidget(body)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(scroll)
+        root = self._root = QBoxLayout(QBoxLayout.Direction.LeftToRight, body)
         root.setContentsMargins(28, 28, 28, 28)
         root.setSpacing(16)
         self._build_identity(root)
@@ -1344,16 +1357,12 @@ class AboutPage(QWidget):
         return value >= (limit - gap if prev else limit + gap)
 
     def _update_mode(self) -> None:
-        """Fit everything in the window without scrolling: re-flow, then shrink what is optional."""
-        w, h = self.width(), self.height()
+        w = self.width()
         wide = self._hyst(self._wide, w, self.WIDE_AT)
-        margin = 28 if w >= 700 and h >= 560 else 14
+        margin = 28 if w >= 700 else 14
         sidebar = max(236, min(self.SIDEBAR, int(w * 0.3)))
-        main_w = w - 2 * margin - ((sidebar + 16) if wide else 0)
-        side = self._hyst(self._side, main_w, self.SIDE_BY_SIDE_AT)
-        # Tight height: drop the logo size and the long texts first.
-        tight = h < (600 if wide else 760)
-        tier = (wide, side, margin, sidebar, tight)
+        side = self._hyst(self._side, w - 2 * margin - ((sidebar + 16) if wide else 0), self.SIDE_BY_SIDE_AT)
+        tier = (wide, side, margin, sidebar)
         if tier == self._tier:
             return
         self._tier = tier
@@ -1368,14 +1377,10 @@ class AboutPage(QWidget):
         else:
             self._identity.setMinimumWidth(0)
             self._identity.setMaximumWidth(16777215)
-        small = tight or not wide
-        logo = 128 if not small else (64 if not wide else 88)
-        self._logo.setFixedSize(logo, logo)
-        self._desc.setVisible(not (tight and not wide))
+        self._logo.setFixedSize(*(128 if wide else 96,) * 2)
         self._bottom.setDirection(QBoxLayout.Direction.LeftToRight if side else QBoxLayout.Direction.TopToBottom)
         self._bottom.setStretchFactor(self._thanks_card, 2)
         self._bottom.setStretchFactor(self._packages_card, 3)
-        self._packages_card.setVisible(not (tight and not side))
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

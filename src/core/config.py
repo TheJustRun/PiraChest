@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 from contextlib import suppress
 from dataclasses import dataclass, field, fields
 from datetime import datetime, timezone
@@ -791,6 +792,158 @@ def _run_pending_wipe() -> None:
         logger.error('Wipe incomplete, %d item(s) remain', len(failures))
 
 
+_RESTORE_ENV = 'PIRACHEST_RESTORE_PENDING'
+_APP_BACKUP_FORMAT = 'pirachest-app-backup'
+_APP_BACKUP_VERSION = 1
+_BACKUP_LOCAL_ONLY = frozenset({
+    'experimental_acknowledged',
+})
+
+BACKUP_CATEGORIES: tuple[tuple[str, bool], ...] = (
+    ('settings', True),
+    ('credentials', True),
+    ('themes', True),
+    ('library', True),
+    ('youtube', False),
+    ('other', False),
+    ('downloads', False),
+)
+
+
+def write_app_backup(path: str, categories=()) -> str:
+    chosen = [c for c, _default in BACKUP_CATEGORIES if c in categories]
+    target = os.path.abspath(path)
+    if not chosen:
+        raise ValueError('No backup categories selected')
+    groups = wipe_targets(chosen)
+    root = os.path.abspath(paths.app_data_dir)
+    seen: set[str] = set()
+    tmp = f'{target}.{os.getpid()}.tmp'
+    try:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+            manifest = {'format': _APP_BACKUP_FORMAT, 'format_version': _APP_BACKUP_VERSION,
+                        'categories': chosen, 'created_at': datetime.now(timezone.utc).isoformat(timespec='seconds')}
+            zf.writestr('manifest.json', json.dumps(manifest, ensure_ascii=False))
+            if 'settings' in chosen:
+                zf.writestr('settings.json', json.dumps(settings_backup_payload(), ensure_ascii=False))
+            for category, targets in groups.items():
+                if category == 'settings':
+                    continue
+                for item in targets:
+                    for file_path in _iter_backup_files(item):
+                        key = os.path.normcase(file_path)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        rel = os.path.relpath(file_path, root)
+                        if rel.startswith('..'):
+                            continue
+                        zf.write(file_path, 'files/' + rel.replace(os.sep, '/'))
+        os.replace(tmp, target)
+    except (OSError, zipfile.BadZipFile):
+        with suppress(OSError):
+            os.remove(tmp)
+        raise
+    logger.info('Backup written to %s (%d categories, %d files)', target, len(chosen), len(seen))
+    return target
+
+
+def _iter_backup_files(item: str):
+    if os.path.isfile(item):
+        yield item
+        return
+    if not os.path.isdir(item):
+        return
+    for base, _dirs, names in os.walk(item):
+        for name in names:
+            path = os.path.join(base, name)
+            if os.path.isfile(path):
+                yield path
+
+
+def stage_app_backup(path: str) -> dict:
+    source = os.path.abspath(path)
+    staging = tempfile.mkdtemp(prefix='pirachest-restore-')
+    files_root = os.path.join(staging, 'files')
+    count = 0
+    try:
+        with zipfile.ZipFile(source) as zf:
+            names = set(zf.namelist())
+            if 'manifest.json' not in names:
+                raise ValueError('Not a PiraChest backup')
+            manifest = json.loads(zf.read('manifest.json'))
+            if not isinstance(manifest, dict) or manifest.get('format') != _APP_BACKUP_FORMAT:
+                raise ValueError('Not a PiraChest backup')
+            for name in names:
+                if not name.startswith('files/') or name.endswith('/'):
+                    continue
+                dest = os.path.abspath(os.path.join(files_root, name[6:]))
+                if os.path.commonpath([dest, os.path.abspath(files_root)]) != os.path.abspath(files_root):
+                    continue
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with zf.open(name) as src, open(dest, 'wb') as dst:
+                    shutil.copyfileobj(src, dst, 1024 * 256)
+                count += 1
+            if 'settings.json' in names:
+                with open(os.path.join(staging, 'settings.json'), 'wb') as dst:
+                    dst.write(zf.read('settings.json'))
+    except (OSError, ValueError, zipfile.BadZipFile, json.JSONDecodeError) as exc:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise ValueError(str(exc)) from exc
+    return {'staging': staging, 'files': count, 'categories': list(manifest.get('categories') or []),
+            'settings': os.path.isfile(os.path.join(staging, 'settings.json'))}
+
+
+def relaunch_app_and_restore(staging: str) -> bool:
+    env = dict(os.environ)
+    env[_RESTORE_ENV] = f'{os.getpid()}:{staging}'
+    return relaunch_app(env=env)
+
+
+def _merge_settings_snapshot(source: str, target: str) -> None:
+    with open(source, encoding='utf-8') as fh:
+        data = json.load(fh)
+    raw = data.get('settings') if isinstance(data, dict) and isinstance(data.get('settings'), dict) else data
+    if not isinstance(raw, dict):
+        return
+    current: dict = {}
+    with suppress(OSError, ValueError):
+        with open(target, encoding='utf-8') as fh:
+            loaded = json.load(fh)
+        if isinstance(loaded, dict):
+            current = loaded
+    known = {item.name for item in fields(Settings)} - _BACKUP_LOCAL_ONLY
+    current.update({k: v for k, v in raw.items() if k in known})
+    tmp = target + '.restore.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        fh.write(json.dumps(current, separators=(',', ':')))
+    os.replace(tmp, target)
+
+
+def _run_pending_restore() -> None:
+    raw = os.environ.pop(_RESTORE_ENV, None)
+    if not raw:
+        return
+    pid_text, _, staging = raw.partition(':')
+    with suppress(ValueError):
+        deadline = time.monotonic() + 20
+        while _pid_alive(int(pid_text)) and time.monotonic() < deadline:
+            time.sleep(0.2)
+    try:
+        snapshot = os.path.join(staging, 'settings.json')
+        if os.path.isfile(snapshot):
+            _merge_settings_snapshot(snapshot, os.path.join(paths.config_dir, 'pirachest_settings.json'))
+        files_root = os.path.join(staging, 'files')
+        if os.path.isdir(files_root):
+            shutil.copytree(files_root, paths.app_data_dir, dirs_exist_ok=True)
+    except Exception:
+        logger.exception('Failed to restore backup from %s', staging)
+        return
+    shutil.rmtree(staging, ignore_errors=True)
+    logger.info('Backup restored')
+
+
 paths = Paths()
 network = Network()
 libtorrent_defaults = LibtorrentDefaults()
@@ -802,6 +955,7 @@ _SETTINGS_FILE = os.path.join(_CONFIG_DIR, 'pirachest_settings.json')
 _LEGACY_SETTINGS_FILE = os.path.join(_CONFIG_DIR, 'minerva_settings.json')
 _LEGACY_ROOT_CONFIG_DIR = os.path.join(_PROJECT_ROOT, '.config')
 _LEGACY_ROOT_SETTINGS_FILE = os.path.join(_LEGACY_ROOT_CONFIG_DIR, 'pirachest_settings.json')
+_run_pending_restore()
 credentials.configure(_CONFIG_DIR)
 _run_pending_wipe()
 paths.ensure_dirs()
@@ -852,7 +1006,7 @@ _last_saved: str | None = None
 def save_settings(s: Settings) -> None:
     global _last_saved
     try:
-        payload = json.dumps(s.to_dict(), indent=2)
+        payload = json.dumps(s.to_dict(), separators=(',', ':'))
     except (TypeError, ValueError) as exc:
         logger.error('Settings are not serialisable: %s', exc)
         return
@@ -864,13 +1018,12 @@ def save_settings(s: Settings) -> None:
             os.makedirs(_CONFIG_DIR, exist_ok=True)
             with open(tmp, 'w', encoding='utf-8') as fh:
                 fh.write(payload)
-            with suppress(OSError):
-                os.chmod(tmp, 0o600)
+            if os.name != 'nt':
+                with suppress(OSError):
+                    os.chmod(tmp, 0o600)
             os.replace(tmp, _SETTINGS_FILE)
-            with suppress(OSError):
-                os.chmod(_SETTINGS_FILE, 0o600)
             _last_saved = payload
-            logger.info('Settings saved to %s', _SETTINGS_FILE)
+            logger.debug('Settings saved to %s', _SETTINGS_FILE)
         except OSError as exc:
             logger.error('Failed to save settings: %s', exc)
             with suppress(OSError):
@@ -1003,9 +1156,6 @@ def continue_store() -> ContinueStore:
 _SETTINGS_BACKUP_FORMAT = 'pirachest-settings-backup'
 _SETTINGS_BACKUP_VERSION = 1
 _MAX_BACKUP_BYTES = 4 * 1024 * 1024
-_BACKUP_LOCAL_ONLY = frozenset({
-    'experimental_acknowledged',
-})
 
 
 def settings_backup_payload() -> dict:
@@ -1021,28 +1171,6 @@ def settings_backup_payload() -> dict:
         'created_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
         'settings': data,
     }
-
-
-def write_settings_backup(path: str) -> str:
-    target = os.path.abspath(path)
-    payload = json.dumps(settings_backup_payload(), indent=2, ensure_ascii=False) + '\n'
-    directory = os.path.dirname(target)
-    tmp = f'{target}.{os.getpid()}.tmp'
-    try:
-        os.makedirs(directory, exist_ok=True)
-        with open(tmp, 'w', encoding='utf-8', newline='\n') as fh:
-            fh.write(payload)
-            fh.flush()
-            os.fsync(fh.fileno())
-        with suppress(OSError):
-            os.chmod(tmp, 0o600)
-        os.replace(tmp, target)
-    except OSError:
-        with suppress(OSError):
-            os.remove(tmp)
-        raise
-    logger.info('Settings backup written to %s (%d bytes)', target, len(payload.encode('utf-8')))
-    return target
 
 
 def load_settings_backup(path: str) -> dict:
@@ -1166,7 +1294,7 @@ def apply_settings(**kwargs) -> None:
             continue
         if getattr(settings, key) != value:
             setattr(settings, key, value)
-            logger.info('Settings.%s = %s', key, value)
+            logger.debug('Settings.%s = %s', key, value)
 
 def _system_is_dark() -> bool:
     try:

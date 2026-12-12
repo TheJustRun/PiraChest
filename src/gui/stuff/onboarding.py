@@ -17,7 +17,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QDialog, QFileDialog, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel,
-    QLineEdit, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QLineEdit, QMessageBox, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 from qfluentwidgets import FluentIcon, Slider
 
@@ -26,9 +26,11 @@ from src.core.config import (
     free_space_bytes, get_launch_at_startup, save_settings, set_launch_at_startup, settings,
 )
 from src.core.theme import (
+    APP_SERIES,
+    APP_VERSION,
     dialog_gradient,
     activate_theme, all_preset_ids, animations_enabled, opengl_available, palette, preset_label, preset_meta,
-    register_theme_refresh, resolve_font_families, themed_icon, to_color,
+    register_theme_refresh, resolve_font_families, set_theme_format, theme_format_ok, theme_format_state, theme_format_version, themed_icon, to_color,
 )
 from src.core.translations import current_language, register_locale_refresh, set_language, tr, tr_for
 
@@ -771,13 +773,15 @@ class _ChoiceCard(_Tweens, QAbstractButton):
 class _ThemeCard(_Tweens, QAbstractButton):
 
     def __init__(self, option_id: str, label: str, swatch: tuple, media: str, kind: str,
-                 metrics: _Metrics, parent=None):
+                 metrics: _Metrics, parent=None, incompatible: bool = False):
         super().__init__(parent)
         self.option_id = option_id
         self._label = label
         self._bg, self._text, self._accent = (to_color(c) for c in swatch)
         self._media = media
         self._kind = kind
+        self._incompatible = incompatible
+        self._badge_text = tr('settings.theme_incompatible', 'Incompatible') if incompatible else ''
         self._metrics = metrics
         self._init_tweens(hover=0.0, sel=0.0)
         self._requested = not media or kind in ('video', 'shader')
@@ -800,6 +804,13 @@ class _ThemeCard(_Tweens, QAbstractButton):
         if self.isChecked() != selected:
             self.setChecked(selected)
         self._tween('sel', 1.0 if selected else 0.0)
+
+    def set_incompatible(self, incompatible: bool) -> None:
+        if incompatible == self._incompatible:
+            return
+        self._incompatible = incompatible
+        self._badge_text = tr('settings.theme_incompatible', 'Incompatible') if incompatible else ''
+        self.update()
 
     def refresh_theme(self) -> None:
         self.update()
@@ -903,6 +914,21 @@ class _ThemeCard(_Tweens, QAbstractButton):
         p.setPen(QColor('white'))
         p.drawText(pill, int(Qt.AlignmentFlag.AlignCenter), text)
 
+    def _paint_incompatible(self, p: QPainter, rect: QRectF) -> None:
+        if not self._incompatible:
+            return
+        font = QFont(self.font())
+        font.setPixelSize(max(9, round(self._metrics.caption_px * 0.82)))
+        font.setBold(True)
+        p.setFont(font)
+        width = QFontMetrics(font).horizontalAdvance(self._badge_text) + 14
+        pill = QRectF(rect.left() + 6, rect.top() + 6, width, 15)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(209, 138, 0, 225))
+        p.drawRoundedRect(pill, 7.5, 7.5)
+        p.setPen(QColor('white'))
+        p.drawText(pill, int(Qt.AlignmentFlag.AlignCenter), self._badge_text)
+
     def paintEvent(self, _event) -> None:
         if not self._requested:
             self._requested = True
@@ -948,6 +974,7 @@ class _ThemeCard(_Tweens, QAbstractButton):
                 self._paint_play(p, preview)
         p.restore()
         self._paint_badge(p, preview)
+        self._paint_incompatible(p, preview)
 
         label_font = self._label_font()
         p.setFont(label_font)
@@ -2189,6 +2216,11 @@ class OnboardingWizard(_OverlayDialog):
     def _pick_theme(self, option_id: str) -> None:
         if option_id == self._state.theme:
             return
+        if not _confirm_theme_format(option_id, self, self.__dict__.setdefault('_format_allowed', set())):
+            for oid, card in self._theme_cards.items():
+                card.set_selected(oid == self._state.theme)
+            return
+        _refresh_theme_badges(self._theme_cards)
         self._state.theme = option_id
         for oid, card in self._theme_cards.items():
             card.set_selected(oid == option_id)
@@ -2461,10 +2493,10 @@ def _feature_icon(slot: str):
     }.get(slot, FluentIcon.APPLICATION)
 
 
-def _theme_options() -> list[tuple[str, str, tuple, str, str]]:
+def _theme_options() -> list[tuple[str, str, tuple, str, str, bool]]:
     options = [
         (mode, tr(f'settings.theme_{mode}'),
-         tuple(palette(dark=mode == 'dark')[k] for k in _SWATCH_KEYS), '', '')
+         tuple(palette(dark=mode == 'dark')[k] for k in _SWATCH_KEYS), '', '', False)
         for mode in _PLAIN_THEMES
     ]
     for preset_id in all_preset_ids():
@@ -2476,7 +2508,8 @@ def _theme_options() -> list[tuple[str, str, tuple, str, str]]:
         ext = os.path.splitext(media)[1].lower()
         kind = 'shader' if shader else 'video' if ext in _VIDEO_EXT else 'gif' if ext == '.gif' else 'photo' if media else ''
         options.append((preset_id, preset_label(preset_id),
-                        tuple(meta.palette[k] for k in _SWATCH_KEYS), media, kind))
+                        tuple(meta.palette[k] for k in _SWATCH_KEYS), media, kind,
+                        not theme_format_ok(preset_id)))
     return options
 
 
@@ -2496,8 +2529,8 @@ def _build_theme_sections(page: '_Page', metrics: '_Metrics', current: str,
 
     def make_grid(items, min_items: int = 0) -> '_ResponsiveGrid':
         grid = _ResponsiveGrid(metrics.theme_gap, metrics.theme_min_col, 5, page, min_items=min_items)
-        for option_id, label, swatch, media, kind in items:
-            card = _ThemeCard(option_id, label, swatch, media, kind, metrics, grid)
+        for option_id, label, swatch, media, kind, incompatible in items:
+            card = _ThemeCard(option_id, label, swatch, media, kind, metrics, grid, incompatible)
             card.set_selected(option_id == current)
             if kind == 'shader' and not opengl_available():
                 card.setEnabled(False)
@@ -2515,6 +2548,50 @@ def _build_theme_sections(page: '_Page', metrics: '_Metrics', current: str,
         header.setParent(page)
         header.hide()
     return cards, header
+
+
+def _confirm_theme_format(option_id: str, parent, allowed: set) -> bool:
+    state = theme_format_state(option_id)
+    if option_id in allowed or state == 'ok':
+        return True
+    version = theme_format_version(option_id)
+    values = {'name': preset_label(option_id), 'version': version, 'current': APP_VERSION}
+    if state == 'missing':
+        body = tr('settings.theme_format_missing_body',
+                  'This theme does not say which PiraChest version it was made for. This build is {current}. It may look broken. Apply anyway?', **values)
+    elif state == 'invalid':
+        body = tr('settings.theme_format_invalid_body',
+                  'The version in this theme ({version}) is not valid. This build is {current}. It may look broken. Apply anyway?', **values)
+    else:
+        body = tr('settings.theme_format_mismatch_body',
+                  'This theme is made for {version}. This build is {current}. It may look broken. Apply anyway?', **values)
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setWindowTitle(tr('settings.theme_format_title', 'Incompatible theme'))
+    box.setText(body)
+    stamp_btn = None
+    if state in ('missing', 'invalid'):
+        stamp_btn = box.addButton(
+            tr('settings.theme_format_stamp', 'Add {current} and apply', current=APP_SERIES),
+            QMessageBox.ButtonRole.ActionRole)
+    apply_btn = box.addButton(tr('settings.theme_apply_anyway', 'Apply anyway'), QMessageBox.ButtonRole.AcceptRole)
+    box.addButton(tr('common.cancel', 'Cancel'), QMessageBox.ButtonRole.RejectRole)
+    box.exec()
+    clicked = box.clickedButton()
+    if stamp_btn is not None and clicked is stamp_btn:
+        if set_theme_format(option_id):
+            allowed.add(option_id)
+            return True
+        return False
+    ok = clicked is apply_btn
+    if ok:
+        allowed.add(option_id)
+    return ok
+
+
+def _refresh_theme_badges(cards) -> None:
+    for option_id, card in cards.items():
+        card.set_incompatible(not theme_format_ok(option_id))
 
 
 def _activate_option(option_id: str) -> bool:
@@ -2568,6 +2645,11 @@ class ThemePickerDialog(_OverlayDialog):
     def _pick(self, option_id: str) -> None:
         if option_id == self.theme:
             return
+        if not _confirm_theme_format(option_id, self.window(), self.__dict__.setdefault('_format_allowed', set())):
+            for oid, card in self._cards.items():
+                card.set_selected(oid == self.theme)
+            return
+        _refresh_theme_badges(self._cards)
         self.theme = option_id
         for oid, card in self._cards.items():
             card.set_selected(oid == option_id)

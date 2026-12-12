@@ -103,6 +103,7 @@ from src.core.tv import external_player
 from src.core.config import (
     APP_ACCENT_COLOR,
     APP_NAME,
+    BACKUP_CATEGORIES,
     HOME_ROW_KEYS,
     IS_CANARY,
     NAV_SOURCE_KEYS,
@@ -121,6 +122,7 @@ from src.core.config import (
     load_settings_backup,
     register_associations,
     relaunch_app,
+    relaunch_app_and_restore,
     relaunch_as_admin,
     save_settings,
     set_launch_at_startup,
@@ -128,6 +130,7 @@ from src.core.config import (
     settings,
     paths,
     SLUG,
+    stage_app_backup,
     ThemeMode,
     VERSION_LABEL,
     dir_size_bytes,
@@ -135,7 +138,7 @@ from src.core.config import (
     wipe_all_app_data,
     wipe_targets,
     WIPE_CATEGORIES,
-    write_settings_backup,
+    write_app_backup,
 )
 from src.core.theme import (
     accent_locked,
@@ -182,6 +185,11 @@ _WIPE_CATEGORIES = WIPE_CATEGORIES
 
 class _WipeSizeEmitter(QObject):
     sized = Signal(str, int)
+
+
+class _BackupEmitter(QObject):
+    done = Signal(str)
+    failed = Signal(str)
 
 
 class _WipeRow(QWidget):
@@ -8535,36 +8543,126 @@ class SettingsPage(QWidget):
         docs = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
         return docs or os.path.expanduser('~')
 
+    def _confirm_backup_categories(self) -> list[str] | None:
+        box = MessageBoxBase(self.window())
+        box.widget.setMinimumWidth(500)
+        layout = QVBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        title = StrongBodyLabel(self._t('settings.backup_dialog_title', 'Choose what to back up'))
+        title.setStyleSheet('font-size: 18px; font-weight: 600;')
+        subtitle = BodyLabel(self._t(
+            'settings.backup_dialog_content',
+            'The selected data is packed into one .zip file. Restoring it replaces these folders on this PC.'))
+        subtitle.setWordWrap(True)
+        layout.addWidget(title)
+        layout.addWidget(subtitle)
+        layout.addSpacing(6)
+        rows: dict[str, _WipeRow] = {}
+        for cat_id, default in BACKUP_CATEGORIES:
+            row = _WipeRow(self._t(f'settings.wipe_cat_{cat_id}'),
+                           self._t('settings.backup_row_desc', 'Included in the .zip archive.'), default)
+            layout.addWidget(row)
+            rows[cat_id] = row
+        box.viewLayout.addLayout(layout)
+        box.yesButton.setText(self._t('settings.backup_export', 'Export'))
+        box.cancelButton.setText(self._t('common.cancel', 'Cancel'))
+        if not box.exec():
+            return None
+        chosen = [cat for cat, row in rows.items() if row.isChecked()]
+        return chosen or None
+
     def _on_export_settings(self) -> None:
-        name = time.strftime('pirachest-settings-%Y-%m-%d.json')
+        categories = self._confirm_backup_categories()
+        if not categories:
+            return
+        name = time.strftime('pirachest-backup-%Y-%m-%d.zip')
         path, _filter = QFileDialog.getSaveFileName(
-            self, self._t('settings.backup_export_title'),
-            os.path.join(self._default_backup_dir(), name), 'JSON files (*.json)')
+            self, self._t('settings.backup_export_title'), os.path.join(self._default_backup_dir(), name),
+            'PiraChest backup (*.zip)')
         if not path:
             return
-        if not path.lower().endswith('.json'):
-            path += '.json'
-        try:
-            target = write_settings_backup(path)
-        except (OSError, ValueError) as exc:
-            logger.exception('Failed to export settings backup')
-            InfoBar.error(
-                title=self._t('settings.backup_export_failed_title'),
-                content=str(exc), orient=Qt.Orientation.Horizontal, isClosable=True,
-                position=InfoBarPosition.TOP_RIGHT, duration=5000, parent=self.window())
-            return
-        logger.info('Settings exported to %s', target)
+        if not path.lower().endswith('.zip'):
+            path += '.zip'
+        emitter = _BackupEmitter(self)
+        emitter.done.connect(self._on_backup_exported)
+        emitter.failed.connect(self._on_backup_export_failed)
+        self._backup_emitter = emitter
+        self._btn_export_settings.setEnabled(False)
+
+        def run() -> None:
+            try:
+                emitter.done.emit(write_app_backup(path, categories))
+            except Exception as exc:
+                emitter.failed.emit(str(exc))
+
+        threading.Thread(target=run, name='settings-backup', daemon=True).start()
+
+    def _on_backup_exported(self, target: str) -> None:
+        self._btn_export_settings.setEnabled(True)
+        logger.info('Backup exported to %s', target)
         InfoBar.success(
             title=self._t('settings.backup_export_done_title'),
             content=self._t('settings.backup_export_done_content'),
             orient=Qt.Orientation.Horizontal, isClosable=True,
             position=InfoBarPosition.TOP_RIGHT, duration=3500, parent=self.window())
 
+    def _on_backup_export_failed(self, error: str) -> None:
+        self._btn_export_settings.setEnabled(True)
+        logger.error('Failed to export backup: %s', error)
+        InfoBar.error(
+            title=self._t('settings.backup_export_failed_title'),
+            content=error, orient=Qt.Orientation.Horizontal, isClosable=True,
+            position=InfoBarPosition.TOP_RIGHT, duration=5000, parent=self.window())
+
+    def _restore_zip_backup(self, path: str) -> None:
+        try:
+            info = stage_app_backup(path)
+        except ValueError as exc:
+            logger.exception('Failed to read backup archive')
+            InfoBar.error(
+                title=self._t('settings.backup_import_failed_title'),
+                content=str(exc), orient=Qt.Orientation.Horizontal, isClosable=True,
+                position=InfoBarPosition.TOP_RIGHT, duration=6000, parent=self.window())
+            return
+        box = MessageBoxBase(self.window())
+        box.widget.setMinimumWidth(470)
+        layout = QVBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        layout.addWidget(StrongBodyLabel(self._t('settings.backup_confirm_title')))
+        content = BodyLabel(self._t(
+            'settings.backup_confirm_files_content',
+            'This replaces the selected data on this PC: preferences, themes, logins and files that are in the backup. PiraChest will restart to apply everything.'))
+        content.setWordWrap(True)
+        layout.addWidget(content)
+        box.viewLayout.addLayout(layout)
+        box.yesButton.setText(self._t('settings.backup_restore_button'))
+        box.cancelButton.setText(self._t('common.cancel'))
+        if not box.exec():
+            shutil.rmtree(info['staging'], ignore_errors=True)
+            return
+        if not relaunch_app_and_restore(info['staging']):
+            shutil.rmtree(info['staging'], ignore_errors=True)
+            InfoBar.error(
+                title=self._t('settings.backup_import_failed_title'),
+                content=self._t('admin.restart_failed', 'Could not restart PiraChest.'),
+                orient=Qt.Orientation.Horizontal, isClosable=True,
+                position=InfoBarPosition.TOP_RIGHT, duration=5000, parent=self.window())
+            return
+        window = self.window()
+        if hasattr(window, '_force_quit'):
+            window._force_quit = True
+        window.close()
+
     def _on_import_settings(self) -> None:
         path, _filter = QFileDialog.getOpenFileName(
             self, self._t('settings.backup_import_title'),
-            self._default_backup_dir(), 'JSON files (*.json)')
+            self._default_backup_dir(), 'PiraChest backup (*.zip *.json)')
         if not path:
+            return
+        if path.lower().endswith('.zip'):
+            self._restore_zip_backup(path)
             return
         box = MessageBoxBase(self.window())
         box.widget.setMinimumWidth(470)

@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import zipfile
+from contextlib import suppress
 from typing import Callable, Optional
 from urllib.parse import parse_qs, urlsplit
 
@@ -512,8 +513,12 @@ def _install(url: str, dest: str, on_progress: Callable[[int, int], None], is_ca
     try:
         job.run()
     except Cancelled:
+        with suppress(OSError):
+            os.remove(tmp)
         raise YtError("Cancelled") from None
     except Exception as exc:
+        with suppress(OSError):
+            os.remove(tmp)
         raise YtError(str(exc)) from exc
     os.replace(tmp, dest)
     if os.name != "nt":
@@ -550,10 +555,39 @@ def _install_ffmpeg(on_progress: Callable[[int, int], None], is_cancelled: Optio
             pass
 
 
+def _purge_tools(name: str) -> None:
+    files = ("ffmpeg", "ffprobe") if name == "ffmpeg" else (name,)
+    for tool in files:
+        for suffix in ("", ".download"):
+            with suppress(OSError):
+                os.remove(_tool(tool) + suffix)
+    if name == "ffmpeg":
+        with suppress(OSError):
+            os.remove(os.path.join(_dir(), "_ffmpeg.zip"))
+        shutil.rmtree(os.path.join(_dir(), "_extract"), ignore_errors=True)
+
+
+def _retry_install(name: str, install: Callable[[], None], is_cancelled: Optional[Callable[[], bool]]) -> None:
+    for attempt in (0, 1):
+        try:
+            install()
+            return
+        except YtError:
+            _purge_tools(name)
+            if (is_cancelled and is_cancelled()) or attempt:
+                raise
+
+
 def install_ffmpeg(on_progress: Callable[[int, int], None],
                    is_cancelled: Optional[Callable[[], bool]] = None) -> None:
     os.makedirs(_dir(), exist_ok=True)
-    _install_ffmpeg(on_progress, is_cancelled)
+
+    def run() -> None:
+        _install_ffmpeg(on_progress, is_cancelled)
+        if not has_ffmpeg():
+            raise YtError("ffmpeg install incomplete")
+
+    _retry_install("ffmpeg", run, is_cancelled)
 
 
 def _qjs_asset() -> str:
@@ -573,5 +607,9 @@ def download_yt_tools(on_progress: Callable[[str, int, int], None], is_cancelled
         (has_ffmpeg, "ffmpeg", lambda cb: _install_ffmpeg(cb, is_cancelled)),
     )
     for present, name, install in steps:
+        if present():
+            continue
+        _retry_install(name, lambda _install=install, _name=name: _install(
+            lambda n, t, _label=_name: on_progress(_label, n, t)), is_cancelled)
         if not present():
-            install(lambda n, t, _name=name: on_progress(_name, n, t))
+            raise YtError(f"{name} install did not complete")

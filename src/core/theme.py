@@ -89,7 +89,10 @@ from qframelesswindow.titlebar.title_bar_buttons import TitleBarButtonState
 from qframelesswindow.utils import toggleMaxState
 
 from PySide6.QtOpenGL import QOpenGLShader, QOpenGLShaderProgram, QOpenGLVersionFunctionsFactory, QOpenGLVersionProfile
-from src.core.config import IS_CANARY
+from src.core.config import BUILD, IS_CANARY, VERSION
+
+
+GL_VERSION = (4, 1) if sys.platform == "darwin" else (3, 3)
 
 
 @functools.cache
@@ -99,11 +102,11 @@ def opengl_available() -> bool:
     try:
         fmt = QSurfaceFormat()
         fmt.setRenderableType(QSurfaceFormat.RenderableType.OpenGL)
-        fmt.setVersion(3, 3)
+        fmt.setVersion(*GL_VERSION)
         fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
         ctx = QOpenGLContext()
         ctx.setFormat(fmt)
-        if not ctx.create() or ctx.isOpenGLES() or ctx.format().version() < (3, 3):
+        if not ctx.create() or ctx.isOpenGLES() or ctx.format().version() < GL_VERSION:
             return False
         surface = QOffscreenSurface()
         surface.setFormat(ctx.format())
@@ -114,7 +117,7 @@ def opengl_available() -> bool:
         if not made_current:
             return False
         profile = QOpenGLVersionProfile()
-        profile.setVersion(3, 3)
+        profile.setVersion(*GL_VERSION)
         profile.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
         if QOpenGLVersionFunctionsFactory.get(profile, ctx) is None:
             return False
@@ -939,6 +942,10 @@ class TitleBarSpec:
         )
 
 
+APP_VERSION = f"{VERSION}-{BUILD}" if BUILD else VERSION
+APP_SERIES = ".".join(VERSION.split(".")[:2]) + ".x"
+_MAX_BUILD = 999999
+
 _DEFAULT_TITLEBAR = TitleBarSpec.from_dict({})
 
 
@@ -981,6 +988,96 @@ def _float(value, lo, hi, default):
     return max(lo, min(hi, n)) if n == n else default
 
 
+def _format_spec(value) -> Optional[str]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        value = f"{value}.0"
+    elif isinstance(value, float):
+        value = str(value)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _version_tuple(text: str):
+    text = text.strip().lower()
+    text = re.sub(r"[.\-_]?canary[.\-_]?", "-", text).strip("-")
+    match = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?(?:-(\d+))?$", text)
+    if not match:
+        return None
+    major, minor, patch, build = match.groups()
+    return (int(major), int(minor or 0), int(patch or 0), int(build or 0)), build is not None
+
+
+def _next_base(version):
+    return (version[0], version[1], version[2] + 1, 0) if version[2] < _MAX_BUILD else (version[0], version[1] + 1, 0, 0)
+
+
+def _prev_end(version):
+    if version[2]:
+        return (version[0], version[1], version[2] - 1, _MAX_BUILD)
+    if version[1]:
+        return (version[0], version[1] - 1, _MAX_BUILD, _MAX_BUILD)
+    if version[0]:
+        return (version[0] - 1, _MAX_BUILD, _MAX_BUILD, _MAX_BUILD)
+    return None
+
+
+def _format_bounds(spec: str):
+    text = spec.strip().lower()
+    if text in ("*", "any"):
+        return (0, 0, 0, 0), (_MAX_BUILD, _MAX_BUILD, _MAX_BUILD, _MAX_BUILD)
+    lo = (0, 0, 0, 0)
+    hi = (_MAX_BUILD, _MAX_BUILD, _MAX_BUILD, _MAX_BUILD)
+    seen = False
+    for part in re.split(r"[,\s]+", text):
+        if not part:
+            continue
+        seen = True
+        wildcard = re.match(r"^(\d+)(?:\.(\d+))?\.(?:x|\*)$", part)
+        if wildcard:
+            major, minor = int(wildcard.group(1)), wildcard.group(2)
+            if minor is None:
+                lo = max(lo, (major, 0, 0, 0))
+                hi = min(hi, (major, _MAX_BUILD, _MAX_BUILD, _MAX_BUILD))
+            else:
+                lo = max(lo, (major, int(minor), 0, 0))
+                hi = min(hi, (major, int(minor), _MAX_BUILD, _MAX_BUILD))
+            continue
+        match = re.match(r"^(>=|<=|>|<|=)?(.+)$", part)
+        parsed = _version_tuple(match.group(2)) if match else None
+        if parsed is None:
+            return None
+        op = (match.group(1) or "=") if match else "="
+        version, has_build = parsed
+        if op in ("=", ">="):
+            lo = max(lo, version)
+            if op == "=":
+                hi = min(hi, version if has_build else version[:3] + (_MAX_BUILD,))
+        elif op == ">":
+            lo = max(lo, version[:3] + (version[3] + 1,) if has_build else _next_base(version))
+        elif op == "<=":
+            hi = min(hi, version if has_build else version[:3] + (_MAX_BUILD,))
+        else:
+            end = (version[:3] + (version[3] - 1,)) if has_build and version[3] else _prev_end(version)
+            if end is None:
+                return None
+            hi = min(hi, end)
+    return (lo, hi) if seen else None
+
+
+APP_VERSION_TUPLE = (_version_tuple(APP_VERSION) or ((0, 0, 0, 0), False))[0]
+
+
+def _format_accepts(spec: Optional[str]) -> bool:
+    bounds = _format_bounds(spec) if spec is not None else None
+    if bounds is None:
+        return False
+    lo, hi = bounds
+    return lo <= APP_VERSION_TUPLE <= hi
+
+
 @dataclass(frozen=True)
 class ThemePreset:
     id: str
@@ -1012,6 +1109,7 @@ class ThemePreset:
     rules: tuple = ()
     widget_icons: tuple = ()
     win7_frame: bool = False
+    format_version: Optional[str] = None
 
     @property
     def accent(self) -> str:
@@ -1201,6 +1299,8 @@ class PresetRegistry:
                 errors[name] = f"id '{preset.id}' is already used by '{winner}'"
                 continue
             merged[preset.id] = preset
+            if preset.dir and not _format_accepts(preset.format_version):
+                w.append(f"theme version {preset.format_version or 'missing'}, this build is {APP_VERSION}")
             if w:
                 warns[name] = w
         self._all, self.errors, self.warnings = merged, errors, warns
@@ -1269,6 +1369,8 @@ class PresetRegistry:
                        if isinstance(i, dict) and i.get("match") and (s := _parse_icon_spec(theme_dir, i.get("spec"))))
         custom_qss = "\n".join(x for x in (custom_qss, str(data.get("qss") or ""),
                                            *(f'{r["selector"]}{r["state"]} {{ {r["css"]} }}' for r in rules)) if x)
+        fmt = data.get("format_version")
+        format_version = _format_spec(fmt)
         return ThemePreset(
             id=tid, label=str(data.get("label") or tid), palette=palette, base_dark=dark,
             font_families=families, font_paths=fonts,
@@ -1277,6 +1379,7 @@ class PresetRegistry:
             titlebar=TitleBarSpec.from_dict(data.get("titlebar")),
             transparent_window=bool(data.get("transparent_window", False)),
             src=src, layout=layout, custom_qss=custom_qss, dir=theme_dir, rules=rules, widget_icons=wicons, win7_frame=bool(data.get("win7_frame", False)),
+            format_version=format_version,
             **_parse_background(theme_dir, data.get("background")),
         )
 
@@ -2484,6 +2587,69 @@ resolve_icon_color = manager.resolve_icon_color
 set_icon_override = manager.set_icon_override
 clear_icon_override = manager.clear_icon_override
 clear_all_icon_overrides = manager.clear_all_icon_overrides
+
+
+def theme_format_version(preset_id) -> Optional[str]:
+    meta = preset_meta(preset_id)
+    return meta.format_version if meta is not None else None
+
+
+def theme_format_state(preset_id) -> str:
+    meta = preset_meta(preset_id)
+    if meta is None or not meta.dir:
+        return "ok"
+    if meta.format_version is None:
+        return "missing"
+    bounds = _format_bounds(meta.format_version)
+    if bounds is None:
+        return "invalid"
+    lo, hi = bounds
+    if APP_VERSION_TUPLE < lo:
+        return "new"
+    if APP_VERSION_TUPLE > hi:
+        return "old"
+    return "ok"
+
+
+def theme_format_ok(preset_id) -> bool:
+    return theme_format_state(preset_id) == "ok"
+
+
+def set_theme_format(preset_id, version: str = APP_SERIES) -> bool:
+    meta = preset_meta(preset_id)
+    if meta is None or not meta.dir:
+        return False
+    path = os.path.join(meta.dir, "theme.json")
+    try:
+        with open(path, encoding="utf-8-sig") as fh:
+            text = fh.read()
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            return False
+        if data.get("format_version") == version:
+            return True
+        existing = _format_spec(data.get("format_version"))
+        if existing is not None and _format_bounds(existing) is not None:
+            return False
+        tmp = path + ".tmp"
+        if "format_version" in data:
+            data["format_version"] = version
+            with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+                json.dump(data, fh, ensure_ascii=False, indent=2)
+                fh.write("\n")
+        else:
+            index = text.find("{")
+            if index < 0:
+                return False
+            with open(tmp, "w", encoding="utf-8", newline="") as fh:
+                fh.write(text[:index + 1] + f'\n  "format_version": {json.dumps(version, ensure_ascii=False)},' + text[index + 1:])
+        os.replace(tmp, path)
+    except (OSError, ValueError, TypeError):
+        with suppress(OSError):
+            os.remove(path + ".tmp")
+        return False
+    manager.reload_custom_presets()
+    return True
 
 
 def register_theme_refresh(widget, callback) -> None:
@@ -7096,6 +7262,7 @@ class ThemeMaker(QWidget):
 
     def _pack(self) -> dict:
         out = json.loads(json.dumps(self.data))
+        out["format_version"] = APP_SERIES
         out["id"] = tid = _slug(out.get("label", "my-theme"))
         assets = os.path.join(_themes_dir(), tid, "assets")
         os.makedirs(assets, exist_ok=True)
