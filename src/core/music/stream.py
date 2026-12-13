@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import logging
+import socketserver
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -13,6 +14,7 @@ import httpx
 
 from src.core.cache import cache
 from src.core.models import MusicItem
+from src.core.worker import IO, NET, Priority, submit
 from src.core.yt import provider
 
 logger = logging.getLogger(__name__)
@@ -23,8 +25,7 @@ _TTL = 25 * 60
 _MAX_TTL = 6 * 60 * 60
 _MARGIN = 10 * 60
 _CHUNK = 256 * 1024
-_KEEP = 3
-_IDLE = 15 * 60
+_KEEP = 6
 _ATTEMPTS = 8
 
 _lock = threading.Lock()
@@ -33,11 +34,12 @@ _memory: dict[str, dict] = {}
 _resolving: dict[str, threading.Lock] = {}
 _tracks: OrderedDict[str, _Track] = OrderedDict()
 _server = None
-_warm_pool = ThreadPoolExecutor(3, thread_name_prefix='yt-warm')
 _inflight: set[str] = set()
 _bad: set[str] = set()
 _ytdlp = threading.Lock()
 _http = None
+_preconnected = False
+_hot: tuple = ()
 
 
 def _client():
@@ -82,20 +84,27 @@ _VR_UA = 'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 1
 
 
 def _direct(vid: str) -> dict | None:
-    # one InnerTube call (~0.3s) instead of spawning yt-dlp (~1-2s); any failure -> yt-dlp path
-    try:
-        r = _client().post('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', timeout=5.0,
-                           headers={'User-Agent': _VR_UA, 'X-YouTube-Client-Name': '28', 'X-YouTube-Client-Version': _VR['clientVersion']},
-                           json={'videoId': vid, 'context': {'client': _VR}, 'contentCheckOk': True, 'racyCheckOk': True})
-        fmts = [f for f in r.json()['streamingData']['adaptiveFormats']
-                if f.get('url') and f.get('mimeType', '').startswith('audio/')]
-        fmts = [f for f in fmts if f.get('audioTrack', {}).get('audioIsDefault', True) and 'drmFamilies' not in f] or fmts
-        best = max(fmts, key=lambda f: ('mp4a.40.2' in f['mimeType'], 'mp4' in f['mimeType'], f.get('bitrate', 0)))
-        return {'url': best['url'], 'headers': {'User-Agent': _VR_UA}, 'ext': 'm4a' if 'mp4' in best['mimeType'] else 'webm',
-                'at': time.time()}
-    except Exception as exc:
-        logger.debug('Direct resolve failed: %s', exc)
-        return None
+    for attempt in (0, 1):
+        try:
+            r = _client().post('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', timeout=5.0,
+                               headers={'User-Agent': _VR_UA, 'X-YouTube-Client-Name': '28', 'X-YouTube-Client-Version': _VR['clientVersion']},
+                               json={'videoId': vid, 'context': {'client': _VR}, 'contentCheckOk': True, 'racyCheckOk': True})
+            return _pick(r.json())
+        except httpx.TransportError as exc:
+            logger.debug('Direct resolve transport error (attempt %d): %s', attempt + 1, exc)
+        except Exception as exc:
+            logger.debug('Direct resolve failed: %s', exc)
+            break
+    return None
+
+
+def _pick(data: dict) -> dict:
+    fmts = [f for f in data['streamingData']['adaptiveFormats']
+            if f.get('url') and f.get('mimeType', '').startswith('audio/')]
+    fmts = [f for f in fmts if f.get('audioTrack', {}).get('audioIsDefault', True) and 'drmFamilies' not in f] or fmts
+    best = max(fmts, key=lambda f: ('mp4a.40.2' in f['mimeType'], 'mp4' in f['mimeType'], f.get('bitrate', 0)))
+    return {'url': best['url'], 'headers': {'User-Agent': _VR_UA}, 'ext': 'm4a' if 'mp4' in best['mimeType'] else 'webm',
+            'at': time.time()}
 
 
 def ensure_tools() -> None:
@@ -117,6 +126,11 @@ def _valid(result) -> bool:
     except (KeyError, IndexError, ValueError):
         return now - result.get('at', 0) < _TTL
     return expire - now > _MARGIN
+
+
+def _save(vid: str, value: dict) -> None:
+    if submit(cache.save, args=(_NS, vid, value), priority=Priority.PREFETCH, pool=IO) is None:
+        cache.save(_NS, vid, value)
 
 
 def resolve(song: MusicItem, fresh: bool = False, cheap: bool = False) -> dict:
@@ -149,7 +163,7 @@ def resolve(song: MusicItem, fresh: bool = False, cheap: bool = False) -> dict:
             if direct:
                 with _lock:
                     _memory[vid] = direct
-                cache.save(_NS, vid, direct)
+                _save(vid, direct)
                 return direct
         if cheap:
             raise RuntimeError('No direct stream')
@@ -160,7 +174,7 @@ def resolve(song: MusicItem, fresh: bool = False, cheap: bool = False) -> dict:
                 info = provider.fetch_audio(url, not fresh) if fresh or vid in _bad else provider.fetch_fast(url)
             except Exception as exc:
                 logger.debug('Fast resolve failed, using full: %s', exc)
-                info = provider.fetch_audio(url, False)
+                info = provider.fetch_info(url, use_cache=False)
             audio = provider.best_audio(info)
             if audio and 'expire=' in str(audio.get('url')) and not _valid({'url': audio['url']}) and not fresh:
                 audio = provider.best_audio(provider.fetch_audio(url, False))
@@ -265,7 +279,10 @@ class _Track:
                 return
             self.filling = True
         index = failures = 0
-        while not self.closed.is_set() and index * _CHUNK < self.size:
+        while not self.closed.is_set() and (index == 0 or index * _CHUNK < self.size):
+            if index and self.token not in _hot:
+                self.filling = False
+                return
             try:
                 self.chunk(index)
                 index, failures = index + 1, 0
@@ -360,14 +377,39 @@ class _Handler(BaseHTTPRequestHandler):
             logger.warning('Stream proxy failed: %s', exc)
 
 
-def _local_url(track: _Track) -> str:
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def server_bind(self) -> None:
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = 'localhost', self.server_address[1]
+
+
+def _ensure_server() -> int:
     global _server
     with _lock:
         if _server is None:
-            _server = ThreadingHTTPServer(('127.0.0.1', 0), _Handler)
-            _server.daemon_threads = True
-            threading.Thread(target=_server.serve_forever, daemon=True).start()
-        return f'http://127.0.0.1:{_server.server_address[1]}/{track.token}'
+            _server = _Server(('127.0.0.1', 0), _Handler)
+            threading.Thread(target=_server.serve_forever, daemon=True, name='yt-proxy').start()
+        return _server.server_address[1]
+
+
+def _local_url(track: _Track) -> str:
+    return f'http://127.0.0.1:{_ensure_server()}/{track.token}'
+
+
+def preconnect() -> None:
+    global _preconnected
+    if _preconnected:
+        return
+    _preconnected = True
+
+    def go() -> None:
+        _ensure_server()
+        with suppress(Exception):
+            _client().head('https://www.youtube.com/generate_204', timeout=4.0)
+
+    threading.Thread(target=go, daemon=True, name='yt-preconnect').start()
 
 
 def discard(song: MusicItem, bad: bool = False) -> None:
@@ -398,14 +440,12 @@ def shutdown() -> None:
         _tracks.clear()
     for track in tracks:
         track.closed.set()
-    _warm_pool.shutdown(wait=False, cancel_futures=True)
     _http = None
     if _server is not None:
         threading.Thread(target=_server.shutdown, daemon=True).start()
 
 
 def _evict() -> None:
-    now = time.monotonic()
     for key, track in list(_tracks.items()):
         if len(_tracks) <= _KEEP:
             break
@@ -415,47 +455,81 @@ def _evict() -> None:
             t.chunks.clear()
 
 
+def _find(vid: str) -> _Track | None:
+    for track in _tracks.values():
+        if video_id(track.song) == vid:
+            return track
+    return None
+
+
+def _register(track: _Track) -> _Track:
+    vid = video_id(track.song)
+    with _lock:
+        known = _find(vid)
+        if known is not None:
+            _tracks.move_to_end(known.token)
+            track.closed.set()
+            return known
+        _tracks[track.token] = track
+        _evict()
+        return track
+
+
+def _is_manifest(url: str) -> bool:
+    return '.m3u8' in url or '/manifest/' in url
+
+
+def _touch(track: _Track) -> None:
+    global _hot
+    with _lock:
+        _hot = tuple(t for t in _hot if t != track.token)[-1:] + (track.token,)
+
+
 def prepare(song: MusicItem, cheap: bool = False) -> str:
     vid = video_id(song)
     with _lock:
-        for key, track in _tracks.items():
-            if video_id(track.song) == vid:
-                _tracks.move_to_end(key)
-                break
-        else:
-            track = None
+        track = _find(vid)
+        if track is not None:
+            _tracks.move_to_end(track.token)
     if track is None:
         source = resolve(song, cheap=cheap)
-        if '.m3u8' in source['url'] or '/manifest/' in source['url']:
+        if _is_manifest(source['url']):
             return source['url']
-        track = _Track(song, source)
-        track.chunk(0)
-        with _lock:
-            _tracks[track.token] = track
-            _evict()
-    threading.Thread(target=track.fill, daemon=True).start()
+        track = _register(_Track(song, source))
+    _touch(track)
+    if not track.filling:
+        threading.Thread(target=track.fill, daemon=True, name='yt-fill').start()
     return _local_url(track)
 
 
-def _warm_one(song: MusicItem, vid: str) -> None:
+def _warm_one(song: MusicItem, vid: str, head: bool) -> None:
     try:
-        resolve(song, cheap=True)
+        source = resolve(song, cheap=not head)
+        if head and not _is_manifest(source['url']):
+            with _lock:
+                known = _find(vid) is not None
+            if not known:
+                _register(_Track(song, source)).chunk(0)
     except Exception as exc:
         logger.debug('Warm-up failed: %s', exc)
     finally:
         _inflight.discard(vid)
 
 
-def warm(songs: list, limit: int = 6) -> None:
-    for song in songs[:limit]:
+def warm(songs: list, limit: int = 6, heads: int = 0) -> None:
+    preconnect()
+    for n, song in enumerate(songs[:limit]):
         if not is_sentinel(song.download_url):
             continue
         vid = video_id(song)
+        head = n < heads
         with _lock:
-            if vid in _inflight or _valid(_memory.get(vid)):
+            if vid in _inflight or _find(vid) is not None or (not head and _valid(_memory.get(vid))):
                 continue
             _inflight.add(vid)
-        _warm_pool.submit(_warm_one, song, vid)
+        if submit(_warm_one, args=(song, vid, head), priority=Priority.PREFETCH, pool=NET) is None:
+            _inflight.discard(vid)
+            return
 
 
 def download(song: MusicItem, dest_dir: str, on_progress, is_cancelled=None) -> str:

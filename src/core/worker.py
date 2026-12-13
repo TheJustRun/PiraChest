@@ -4,17 +4,19 @@ import heapq
 import inspect
 import itertools
 import logging
-import os
 import threading
 import time
 import weakref
 from collections import deque
+from contextlib import suppress
 from concurrent.futures import Future
 from enum import IntEnum
 from typing import Any, Callable, Optional
 
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, QThread, QTimer, Signal
 from shiboken6 import isValid as _alive
+
+from src.core.system import usable_cpus
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +36,13 @@ NET = "net"
 
 
 _DRAIN_BUDGET_MS = 16.0
-_CPU_THREADS = max(2, min(6, (os.cpu_count() or 4) // 2))
+_CPUS = usable_cpus()
+_CPU_THREADS = max(2, min(3, _CPUS // 2))
+_IO_THREADS = max(2, min(3, _CPUS))
+_NET_THREADS = max(3, min(4, _CPUS))
+_DL_THREADS = 2
+_IDLE_S = 20.0
+_BURST = 1
 
 
 def _ref_live(ref) -> bool:
@@ -167,6 +175,8 @@ class _Pool:
         self._cv = threading.Condition()
         self._closed = False
         self._threads: list[threading.Thread] = []
+        self._idle = 0
+        self._serial = 0
         self._runner: Optional[Callable[[Task], None]] = None
         self._discard: Optional[Callable[[Task], None]] = None
 
@@ -179,12 +189,10 @@ class _Pool:
             if self._closed:
                 return False
             heapq.heappush(self._heap, (-task._prio, task._seq, task))
-            if len(self._threads) < self._max_threads:
-                thread = threading.Thread(
-                    target=self._loop,
-                    name=f"{self.name}-{len(self._threads)}",
-                    daemon=True,
-                )
+            limit = self._max_threads + (_BURST if task._prio >= Priority.HIGH else 0)
+            if len(self._heap) > self._idle and len(self._threads) < limit:
+                self._serial += 1
+                thread = threading.Thread(target=self._loop, name=f"{self.name}-{self._serial}", daemon=True)
                 self._threads.append(thread)
                 thread.start()
             self._cv.notify()
@@ -199,8 +207,13 @@ class _Pool:
         while True:
             with self._cv:
                 while not self._heap and not self._closed:
-                    if not self._cv.wait(timeout=1.0):
-                        continue
+                    self._idle += 1
+                    woke = self._cv.wait(timeout=_IDLE_S)
+                    self._idle -= 1
+                    if not woke and not self._heap:
+                        with suppress(ValueError):
+                            self._threads.remove(threading.current_thread())
+                        return
                 if self._closed:
                     return
                 _, _, task = heapq.heappop(self._heap)
@@ -221,15 +234,15 @@ class _Pool:
 
     def join(self, timeout_s: float) -> None:
         end = time.monotonic() + timeout_s
-        for t in self._threads:
+        for t in list(self._threads):
             t.join(max(0.0, end - time.monotonic()))
 
     def alive_count(self) -> int:
-        return sum(t.is_alive() for t in self._threads)
+        return sum(t.is_alive() for t in list(self._threads))
 
 
 class TaskEngine:
-    def __init__(self, io_threads: int = 4, cpu_threads: int = _CPU_THREADS, dl_threads: int = 2, net_threads: int = 16) -> None:
+    def __init__(self, io_threads: int = _IO_THREADS, cpu_threads: int = _CPU_THREADS, dl_threads: int = _DL_THREADS, net_threads: int = _NET_THREADS) -> None:
         self._inbox = _Inbox()
         app = QCoreApplication.instance()
         if app is not None and QThread.currentThread() != app.thread():

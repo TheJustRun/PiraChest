@@ -75,6 +75,13 @@ def os_key() -> str:
     return "linux"
 
 
+def usable_cpus() -> int:
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        return max(1, os.cpu_count() or 1)
+
+
 def is_64bit() -> bool:
     return arch() in ("x64", "arm64")
 

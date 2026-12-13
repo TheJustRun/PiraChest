@@ -486,6 +486,8 @@ _RULES = {
     "nav_hover_bg": "alpha(@primary_text,.07)",
     "dialog_bg": "@page_bg", "dialog_border": "@card_border", "dialog_title_text": "@primary_text",
     "dialog_body_text": "@body_text", "dialog_accent_text": "@accent", "icon_color": "@primary_text",
+    "state_queued": "@muted", "state_downloading": "@accent", "state_verifying": "@accent",
+    "state_seeding": "@accent", "state_error": "#d13438",
 }
 _ROLE_SET = frozenset(PALETTE_ROLES)
 _RGB_RE = re.compile(r"rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)", re.I)

@@ -8,10 +8,11 @@ from src.core.cache import cache
 from rapidfuzz import fuzz
 import json
 from src.core.music import metadata, stream
+from src.core.worker import NET, Priority, spawn
 import os
 import re
 from contextlib import suppress
-from .player import _BL_URL, _LRC_POOL, _LRC_RE, _first_artist, _http, logger, music_settings
+from .player import _BL_URL, _LRC_RE, _first_artist, _http, logger, music_settings
 
 
 _RECENT_LIMIT = 100
@@ -287,12 +288,11 @@ def _fetch_lrc_online(song, ns: str, use_local: bool) -> str:
     if full and cands:
         variants.insert(0, (cands[0], full))
     jobs = [(path, field, conv, {'s': t, 'a': a, **extra}) for rank, (path, field, conv) in enumerate(_BL_SOURCES) for (t, a), extra in variants[:2 if rank == 0 else 1]]
-    ex = _LRC_POOL
     text = ''
     futs = []
     try:
-        lib = ex.submit(_lrclib, cands, dur)
-        futs = [ex.submit(_bl_get, *j, dur) for j in jobs]
+        lib = spawn(_lrclib, cands, dur, priority=Priority.LOW, pool=NET)
+        futs = [spawn(_bl_get, *j, dur, priority=Priority.LOW, pool=NET) for j in jobs]
         done, _ = _futures_wait(futs, timeout=8)
         for fut in futs:
             if fut in done:

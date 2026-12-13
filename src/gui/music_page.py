@@ -1094,10 +1094,18 @@ class _SongView(_Ticker):
             self._nav = hit and hit[0]
             self.viewport().setCursor(Qt.PointingHandCursor if hit else Qt.ArrowCursor)
             self.viewport().update()
+        it = self.itemAt(e.position().toPoint())
+        song = it.data(Qt.UserRole) if it is not None else None
+        if song is not getattr(self, '_hsong', None):
+            self._hsong = song
+            self.hover.emit(song)
 
     def leaveEvent(self, e):
         super().leaveEvent(e)
         self._nav = None
+        if getattr(self, '_hsong', None) is not None:
+            self._hsong = None
+            self.hover.emit(None)
 
     def paintEvent(self, e):
         super().paintEvent(e)
@@ -1173,7 +1181,7 @@ class _SongView(_Ticker):
 
 
 class SongList(Wave, _SongView, ListWidget):
-    play, add, download, remove = (Signal(object), Signal(object), Signal(object), Signal(object))
+    play, add, download, remove, hover = (Signal(object), Signal(object), Signal(object), Signal(object), Signal(object))
 
     def __init__(self, removable=False, parent=None):
         ListWidget.__init__(self, parent)
@@ -1496,7 +1504,7 @@ class ListHeader(QWidget):
 
 
 class SongSwitch(QWidget):
-    play, add, download, remove = (Signal(object), Signal(object), Signal(object), Signal(object))
+    play, add, download, remove, hover = (Signal(object), Signal(object), Signal(object), Signal(object), Signal(object))
 
     def __init__(self, removable=False, parent=None):
         super().__init__(parent)
@@ -1519,6 +1527,8 @@ class SongSwitch(QWidget):
         for view in (self.list, self.tiles):
             for name in ('play', 'add', 'download', 'remove'):
                 getattr(view, name).connect(getattr(self, name))
+        self.list.hover.connect(self.hover)
+        self.tiles.hovered.connect(self.hover)
 
     @property
     def playing_key(self):
@@ -3689,6 +3699,8 @@ class _CardActions(QWidget):
 
 
 class _Card(ClickWidget):
+    hovered = Signal(object)
+
     def __init__(self, title: str, sub: str, url, round_cover: bool, on_click, menu=None, actions=None, explicit: bool=False, on_sub=None):
         super().__init__()
         self._url, self._art, self._title, self._menu = (url, url, title, menu)
@@ -3721,11 +3733,14 @@ class _Card(ClickWidget):
         if self._ov is not None:
             self._ov.show()
             self._ov.raise_()
+        self.hovered.emit(getattr(self, '_song', None))
 
     def leaveEvent(self, e):
         super().leaveEvent(e)
         if self._ov is not None:
             self._ov.hide()
+        if getattr(self, '_song', None) is not None:
+            self.hovered.emit(None)
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -4061,6 +4076,7 @@ class ArtistHeader(QWidget):
 
 class DiscoverView(SmoothScrollArea):
     song = Signal(object, object)
+    hover_song = Signal(object)
     collection = Signal(str, str)
     artist = Signal(str)
     add = Signal(object)
@@ -4136,8 +4152,14 @@ class DiscoverView(SmoothScrollArea):
         self._lay.addStretch(1)
         self.verticalScrollBar().setValue(0)
 
+    def _song_card(self, x, items):
+        card = _Card(x.song_name, x.singers, x.cover_url, False, partial(self.song.emit, x, items), partial(self._song_menu, x, items), {'play': partial(self.song.emit, x, items), 'add': partial(self.add.emit, x), 'dl': partial(self.download.emit, x)}, ytmusic.is_explicit(x), self.artist.emit)
+        card._song = x
+        card.hovered.connect(self.hover_song)
+        return card
+
     def _song_cards(self, items: list) -> list:
-        return [lambda x=x: _Card(x.song_name, x.singers, x.cover_url, False, partial(self.song.emit, x, items), partial(self._song_menu, x, items), {'play': partial(self.song.emit, x, items), 'add': partial(self.add.emit, x), 'dl': partial(self.download.emit, x)}, ytmusic.is_explicit(x), self.artist.emit) for x in items]
+        return [partial(self._song_card, x, items) for x in items]
 
     def _album_open(self, a: dict):
         if a.get('id'):
@@ -5129,6 +5151,7 @@ class SoulseekView(QWidget):
 
 
 class MusicPage(QWidget):
+    _sls_tab = 4
     _fade_until = 0.0
 
     def __init__(self, parent=None):
@@ -5140,6 +5163,7 @@ class MusicPage(QWidget):
         _tip_filter = _TipFilter(self)
         QApplication.instance().installEventFilter(_tip_filter)
         self._player = MusicPreviewPlayer(self)
+        stream.preconnect()
         self._store = PlaylistStore(self)
         self._dl_manager = None
         self._dl_speed: dict = {}
@@ -5170,6 +5194,8 @@ class MusicPage(QWidget):
         self._lrc_signals = _LrcSignals(self)
         self._lrc_signals.finished.connect(self._on_lrc)
         self._lrc_shown = None
+        self._hover_pick = None
+        self._hover_timer = QTimer(self, singleShot=True, interval=120, timeout=self._hover_warm)
         self._cancel_ev = threading.Event()
         self._sid = 0
         root = QVBoxLayout(self)
@@ -5345,7 +5371,6 @@ class MusicPage(QWidget):
         self._tabs.addWidget(pt)
         self._tabs.addWidget(self._build_local())
         self._tabs.addWidget(self._build_soulseek())
-        self._sls_tab = 4
         top.addWidget(self._sls_view.toolbar, 1)
         self._shown_tabs, self._sls_saved = ({0}, None)
         self._tabs.currentChanged.connect(self._sync_toolbars)
@@ -5359,6 +5384,9 @@ class MusicPage(QWidget):
             lst.play.connect(partial(self._on_play_song, name))
             lst.download.connect(self._on_download)
             lst.add.connect(self._on_add_to_playlist)
+        for lst in (self.results, self.pl_songs, self.recent, self.local_songs):
+            lst.hover.connect(self._hover_song)
+        self.view.queue.hover.connect(self._hover_song)
         self.pl_songs.remove.connect(lambda s: self._store.remove_song(self._cur_pl, s.key))
         self.grid.open.connect(self._open_playlist)
         self.grid.play.connect(self._play_playlist)
@@ -5387,6 +5415,7 @@ class MusicPage(QWidget):
         self.view.online_toggled.connect(self._on_prefer_online)
         self.view.lyrics.seek.connect(self._player.seek)
         self._discover.song.connect(self._play)
+        self._discover.hover_song.connect(self._hover_song)
         self._discover.collection.connect(self._open_collection)
         self._discover.add.connect(self._on_add_to_playlist)
         self._discover.album_query.connect(self._open_album_by_name)
@@ -5516,37 +5545,45 @@ class MusicPage(QWidget):
         self._search.setText(self._empty_search.text())
         self._on_search()
 
-    def _render_empty(self) -> None:
-        prompt = self._empty_kind == 'start' and self._discover_done
+    def _prompting(self) -> bool:
+        return self._empty_on and self._empty_kind == 'start' and self._discover_done
+
+    def _sync_search(self) -> None:
+        tab = self._tabs.currentIndex()
+        prompt = tab == 0 and self._prompting()
         self._empty_search.setVisible(prompt)
-        self._search.setVisible(not prompt and self._tabs.currentIndex() != getattr(self, '_sls_tab', 4))
-        if prompt:
+        self._search.setVisible(not prompt and tab != self._sls_tab)
+
+    def _render_empty(self) -> None:
+        if self._prompting():
             self._empty.set_state(FluentIcon.MUSIC, 'Search and listen to build your discovery', 'Your artists, mixes and on-repeat songs will show up here as you listen.')
         elif self._empty_kind == 'none':
             self._empty.set_state(FluentIcon.SEARCH, tr('music.no_results_title'), tr('music.no_results_hint'))
         else:
             self._empty.set_loading(True)
+        self._sync_search()
 
     def _show_empty(self, kind: str) -> None:
         self._empty_kind = kind
         self._set_home(kind != 'start')
-        self._render_empty()
         home = kind == 'start' and self._discover.filled
+        self._empty_on = not home
         self._discover.setVisible(home)
         self._empty.setVisible(not home)
         self.results.hide()
+        self._render_empty()
 
     def _set_home(self, on: bool) -> None:
         self._home_on = on
         self._b_home.setVisible(on and self._tabs.currentIndex() != 3)
 
     def _hide_empty(self) -> None:
-        self._empty_search.hide()
-        self._search.setVisible(self._tabs.currentIndex() != getattr(self, '_sls_tab', 4))
+        self._empty_on = False
         self._set_home(True)
         self._empty.hide()
         self._discover.hide()
         self.results.show()
+        self._sync_search()
 
     def _apply_locale(self, *_):
         if not hasattr(self, '_b_home'):
@@ -5585,6 +5622,7 @@ class MusicPage(QWidget):
             self.recent.set_songs(self._recent_songs)
             self.recent.set_playing(self._cur_key)
             self._update_recent_empty()
+            stream.warm(self._recent_songs[:3], heads=1)
         elif i == 2:
             self._refresh_playlists()
         elif i == 3:
@@ -5602,9 +5640,9 @@ class MusicPage(QWidget):
 
     def _sync_toolbars(self, *_) -> None:
         tab = self._tabs.currentIndex()
-        sls_tab = getattr(self, '_sls_tab', 4)
-        for w in (self._search, self._cluster):
-            w.setVisible(tab != sls_tab)
+        sls_tab = self._sls_tab
+        self._cluster.setVisible(tab != sls_tab)
+        self._sync_search()
         local = tab == 3
         self._sync_actions()
         self._b_local_shuffle.setVisible(local)
@@ -5859,14 +5897,14 @@ class MusicPage(QWidget):
         self._pivot.setCurrentItem('songs')
         self._tabs.setCurrentIndex(0)
         self._hide_empty()
-        submit(stream.warm, args=(self._songs[:8],))
+        stream.warm(self._songs[:8], heads=1)
 
     def _on_discover_failed(self, _err) -> None:
         QTimer.singleShot(8000, self._retry_discover)
 
     def _retry_discover(self) -> None:
         try:
-            if self._empty_kind == 'start' and (not self._discover.filled):
+            if self._empty_kind == 'start' and not self._discover.filled:
                 self._refresh_discover()
         except RuntimeError:
             pass
@@ -5878,14 +5916,14 @@ class MusicPage(QWidget):
             return
         self._discover_sig = sig
         self._discover.fill(data)
-        if self._empty_kind == 'start' and (not self._empty.isHidden()):
+        if self._empty_kind == 'start' and self._empty_on:
             self._show_empty('start')
 
     def _sls_restore(self, saved) -> None:
         if saved:
             self._sls_user.setText(saved[0])
             if music_settings.sls_autologin:
-                if getattr(self, '_sls_tab', 4) in self._shown_tabs:
+                if self._sls_tab in self._shown_tabs:
                     self._sls_connect(*saved, save=False)
                 else:
                     self._sls_saved = saved
@@ -6007,7 +6045,7 @@ class MusicPage(QWidget):
         if not self._songs:
             self._show_empty('none')
         else:
-            submit(stream.warm, args=(self._songs[:8],))
+            stream.warm(self._songs[:8], heads=1)
 
     def _on_error(self, sid: int, error: str) -> None:
         if sid != self._sid:
@@ -6064,6 +6102,18 @@ class MusicPage(QWidget):
         if self._player.current_song is not song:
             return
         self._toast('error', tr('music.playback_error_title'), str(error or tr('music.playback_error_content'))[:120], 4000)
+
+    def _hover_song(self, song) -> None:
+        self._hover_pick = song
+        if song is None:
+            self._hover_timer.stop()
+        else:
+            self._hover_timer.start()
+
+    def _hover_warm(self) -> None:
+        song, self._hover_pick = (self._hover_pick, None)
+        if song is not None:
+            stream.warm([song], 1, 1)
 
     def _play(self, song, queue: list, start_ms: int=0) -> None:
         if not _playable(song):
@@ -6258,6 +6308,7 @@ class MusicPage(QWidget):
         self._pl_cover.set_url(next((s.cover_url for s in pl.songs if s.cover_url), None))
         self.pl_songs.set_songs(pl.songs)
         self.pl_songs.set_playing(self._cur_key)
+        stream.warm(pl.songs[:3], heads=1)
 
     def _pl_songs_now(self) -> list:
         pl = self._store.get(self._cur_pl) if self._cur_pl else None

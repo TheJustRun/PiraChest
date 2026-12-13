@@ -73,15 +73,29 @@ def _is_ip(host: str) -> bool:
     return bool(_ip_version(host))
 
 
+_doh_session = None
+_doh_lock = threading.Lock()
+
+
+def _doh_client():
+    global _doh_session
+    session = _doh_session
+    if session is None:
+        with _doh_lock:
+            if _doh_session is None:
+                _doh_session = guarded_requests(2)
+            session = _doh_session
+    return session
+
+
 def _doh_lookup(urls: tuple, host: str, version: int) -> list[str]:
     last: Exception | None = None
     for index, url in enumerate(urls):
         if index and _block_ipv6:
             break
         try:
-            with guarded_requests(1) as session:
-                response = session.get(url, params={'name': host, 'type': 'AAAA' if version == 6 else 'A'},
-                                       headers={'accept': 'application/dns-json'}, timeout=5)
+            response = _doh_client().get(url, params={'name': host, 'type': 'AAAA' if version == 6 else 'A'},
+                                         headers={'accept': 'application/dns-json'}, timeout=5)
             response.raise_for_status()
             return [a['data'] for a in response.json().get('Answer', [])
                     if _ip_version(a.get('data', '')) == version]
@@ -251,8 +265,14 @@ def reset_clients() -> None:
             client.close()
         except Exception:
             pass
-    global _shared_http
+    global _shared_http, _doh_session
     _shared_http = None
+    session, _doh_session = _doh_session, None
+    if session is not None:
+        try:
+            session.close()
+        except Exception:
+            pass
 
 
 _shared_http = None

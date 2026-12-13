@@ -3,7 +3,6 @@ from src.core.net import LazyHttpClient
 from src.core.playback import MpvPlayer
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from src.core.models import MusicItem as Song
-from concurrent.futures import ThreadPoolExecutor
 import re as _tm_re
 from src.core.theme import animations_enabled
 from src.core.config import paths as app_paths
@@ -17,7 +16,7 @@ import os
 from functools import partial
 import random
 import re
-from src.core.worker import submit
+from src.core.worker import NET, Priority, submit
 from contextlib import suppress
 import sys
 import time
@@ -61,8 +60,6 @@ _UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like
 _LRC_RE = re.compile('\\[(\\d+):(\\d+(?:\\.\\d+)?)\\]')
 
 _http = LazyHttpClient(timeout=30, follow_redirects=True, headers={'User-Agent': _UA}, limits=httpx.Limits(max_connections=8, max_keepalive_connections=8))
-
-_LRC_POOL = ThreadPoolExecutor(4, thread_name_prefix='pirachest-lyrics')
 
 _MUSIC_CFG_DIR = os.path.join(app_paths.config_dir, 'music')
 
@@ -311,6 +308,7 @@ class MusicPreviewPlayer(QObject):
         self._pre = None
         self._fading = None
         self._fade_timer = QTimer(self, interval=16, timeout=self._fade_step, timerType=Qt.PreciseTimer)
+        self._prefetch_timer = QTimer(self, singleShot=True, interval=300, timeout=self._prefetch_next)
         self._wire_deck(self._decks[0])
         self._current_song: Song | None = None
         self._queue: list[Song] = []
@@ -399,7 +397,7 @@ class MusicPreviewPlayer(QObject):
         self.song_changed.emit(pre['song'])
         self.duration_changed.emit(new.player.duration())
         self.position_changed.emit(0)
-        self._prefetch_next()
+        self._prefetch_timer.start()
 
     def _fade_step(self) -> None:
         old, new, t0, dur = self._fading
@@ -411,7 +409,7 @@ class MusicPreviewPlayer(QObject):
             self._set_gain(old, g[1])
         if t >= 1.0:
             self._end_fade()
-            self._prefetch_next()
+            self._prefetch_timer.start()
 
     def _end_fade(self) -> None:
         self._fade_timer.stop()
@@ -531,14 +529,14 @@ class MusicPreviewPlayer(QObject):
         self._apply_rate()
         self.song_changed.emit(song)
         if stream.is_sentinel(url):
-            submit(stream.prepare, args=(song,), on_done=partial(self._resolved, self._generation), on_error=partial(self._resolve_failed, self._generation))
+            submit(stream.prepare, args=(song,), on_done=partial(self._resolved, self._generation), on_error=partial(self._resolve_failed, self._generation), priority=Priority.HIGH, pool=NET)
         else:
             self._open(url)
 
     def _open(self, url: str) -> None:
         self._failed = False
         self._player.load(url)
-        self._prefetch_next()
+        self._prefetch_timer.start()
 
     def _next_index(self):
         nxt = self._index + 1
@@ -560,7 +558,7 @@ class MusicPreviewPlayer(QObject):
         if not (music_settings.gapless or music_settings.crossfade_s > 0):
             self._drop_preload()
             if stream.is_sentinel(url):
-                submit(stream.prepare, args=(song, True), on_error=warm)
+                submit(stream.prepare, args=(song, True), on_error=warm, priority=Priority.PREFETCH, pool=NET)
             return
         if self._pre and self._pre['key'] == song.key:
             return
@@ -573,7 +571,7 @@ class MusicPreviewPlayer(QObject):
         gen = self._generation
         self._pre = {'key': song.key, 'song': song, 'idx': nxt, 'deck': deck, 'ready': False}
         if stream.is_sentinel(url):
-            submit(stream.prepare, args=(song,), on_done=partial(self._preload_url, song.key, gen), on_error=warm)
+            submit(stream.prepare, args=(song,), on_done=partial(self._preload_url, song.key, gen), on_error=warm, priority=Priority.LOW, pool=NET)
         else:
             self._preload_url(song.key, gen, url)
 
