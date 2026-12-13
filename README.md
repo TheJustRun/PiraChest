@@ -16,7 +16,7 @@
   <img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial-lightgrey" alt="License">
 </p>
 
-**PiraChest is an all-in-one app for Windows, Linux and macOS: games, ROMs, music, anime, manga, movies, TV, downloads, torrents, and a whole lot of customization.**
+**PiraChest is an all-in-one app for Windows, Linux, and macOS: games, ROMs, music, anime, manga, movies, TV, downloads, torrents, and a whole lot of customization.**
 
 The idea is simple: stop jumping between a million different apps and websites when you can have the stuff you actually use in one place.
 
@@ -33,10 +33,12 @@ Get the latest build from [GitHub Releases](https://github.com/TheJustRun/PiraCh
 | Platform | Formats |
 | --- | --- |
 | Windows (x64) | Installer (`.exe`), Portable (`.zip`), Chocolatey |
-| Linux (x64, arm64) | Debian package (`.deb`), Portable (`.tar.gz`) |
+| Linux (x64, arm64) | Debian package (`.deb`), AppImage, Portable (`.tar.gz`) |
 | macOS (Apple Silicon, Intel) | Disk image (`.dmg`), Portable (`.zip`) |
 
-Linux `.deb` packages install under `/opt` and are managed by your package manager (they do not self-update). Extracted `.tar.gz` builds, portable ZIPs, DMGs and the Windows portable build keep the built-in updater.
+The Windows installer supports per-user installation without an admin prompt, creates Start Menu and desktop shortcuts, and registers with Windows Settings so the app is easy to remove.
+
+Linux `.deb` packages install under `/opt` and are managed by your package manager (they do not self-update). AppImages, extracted `.tar.gz` builds, portable ZIPs, DMGs and the Windows portable build keep the built-in updater.
 
 macOS builds are ad-hoc signed, not notarized. On first launch, allow the app in **System Settings → Privacy & Security → Open Anyway**, or run:
 
@@ -58,7 +60,7 @@ choco install pirachest
 
 ### Home
 
-There's a new Home page that acts as a central starting point for discovering content and getting to the main parts of PiraChest.
+The Home page acts as a central starting point for discovering content and getting to the main parts of PiraChest, with a customizable card, a New Manga section, and the option to continue previously watched or listened-to content.
 
 ### Sailseek
 
@@ -83,20 +85,21 @@ Browse games in a grid, check game details, look at upcoming releases, and choos
 * Upcoming games page
 * Selective downloads
 * Torrent integration
+* Categories and Genres
 
 ### Music
 
-Search for music, play tracks, choose audio quality, and customize the lyrics panel.
+Search for music, play local tracks, and stream, with gapless playback, independent playback speed and pitch controls, and word-by-word timed lyrics. There's a dedicated Soulseek tab, music discovery and personalized recommendations, artist biographies, explicit-content indicators, fullscreen lyrics, and a customizable lyrics panel. Search and initial loading are fast.
 
 ### Manga and Books
 
-Browse manga and books from available sources. Manga is considerably more developed; books are limited because finding reliable sources is a pain.
+Browse manga and books from available sources. Manga is considerably more developed; books are available through Anna's Archive and are a bit iffy because of the nature of Anna's.
 
 ### Movies, TV Shows, IPTV and Anime
 
-Browse and watch movies, TV shows, series, anime, and TV channels with metadata and details. Playback works now, and Watch Later is supported.
+Browse and watch movies, TV shows, series, anime, and TV channels with metadata and details. Playback uses libmpv, with an option to open TV content in an external player, and Watch Later is supported. TV series details include logos and hero artwork.
 
-Vyla is built in for movie and show streams. PiraChest downloads a private Node.js runtime and the SDK dependencies on first use, so there is no separate SDK to install. DASH downloads use FFmpeg, if it is missing, PiraChest offers to download it before starting the download. PiraChest also has torrent support, you can select between direct or torrent sources.
+Vyla is built in for movie and show streams. PiraChest downloads a private Node.js runtime and the SDK dependencies on first use, with an auto-update option enabled by default, so there is no separate SDK to install. DASH downloads use FFmpeg, which is installed automatically in the background if missing. PiraChest also has torrent support, you can select between direct or torrent sources.
 
 ### YouTube
 
@@ -124,6 +127,8 @@ TBHB is currently the only torrent aggregator integrated into PiraChest, with it
 * Peer limits
 * Seeding ratio and time limits
 * Force recheck
+* Global listening-port setting with per-download overrides
+* DNS configuration and network adapter selection (including VPN adapters)
 * Many details 
 
 ### Customization
@@ -133,7 +138,7 @@ This is one of the things I care about most. I don't want you stuck with the sam
 You can customize things like:
 
 * Themes and interface styling
-* GPU shaders
+* GPU shaders, including built-in themes like Bloom, Ocean, Synthware, XMB, and Aurora
 * Photos and images
 * GIFs and videos
 * Custom title bars
@@ -141,7 +146,7 @@ You can customize things like:
 * Application backgrounds (with blur and darkness controls)
 * Other visual details
 
-Themes can now control their own appearance independently instead of being stuck to the global accent color, and they can follow your accent color if you want. They can also bring their own configurable settings, custom icons, images, GIFs, videos, and GPU shaders. Want to share your theme or show off what you've made? There's a [Discord server](https://discord.gg/kkPbmpgMTF) for that. Guides and documentation are on the [website](https://justrun.is-a.dev/pirachest/).
+Themes control their own appearance independently instead of being stuck to the global accent color, and they can follow your accent color if you want. They can also bring their own configurable settings, custom icons, images, GIFs, videos, and GPU shaders. There's also settings search and configurable startup behavior, including returning to the last page. Want to share your theme or show off what you've made? There's a [Discord server](https://discord.gg/kkPbmpgMTF) for that. Guides and documentation are on the [website](https://justrun.is-a.dev/pirachest/).
 
 ## Roadmap
 
@@ -151,11 +156,12 @@ Stuff that's done, stuff that's planned, and stuff that might take longer than I
 * [x] PC game repacks browsing
 * [x] Upcoming games page
 * [x] Selective downloads
-* [x] Music search and playback
+* [x] Music search, local playback, and Soulseek
 * [x] Anime browsing and downloads
 * [x] YouTube downloads
 * [x] Download manager
 * [x] Torrent engine
+* [x] libmpv playback for music and video
 * [x] The Black Hole Bay integration
 * [x] Advanced customization
 * [x] Chocolatey support
@@ -170,66 +176,67 @@ Stuff that's done, stuff that's planned, and stuff that might take longer than I
 
 ### Home
 
-![Home](https://github.com/user-attachments/assets/63da344d-f6d1-4155-ba71-37446c2386f8)
+<img width="1552" height="900" alt="home" src="https://github.com/user-attachments/assets/5f86f460-b8e3-4102-8373-d5cc4171511d" />
 
 ### Sailseek
 
-![Sailseek](https://github.com/user-attachments/assets/22b1c541-5fbc-4941-ac78-e52fac67b7f5)
-
-### PC Game Repacks
-
-![Repacks](https://github.com/user-attachments/assets/87745b5d-50af-4b9a-be20-c4f91e2dda29)
-
-![Repacks Selective Download](https://github.com/user-attachments/assets/eb7b18a3-0772-42c5-b649-abc208a83a6f)
-
-![Repacks Details](https://github.com/user-attachments/assets/76336ec8-4e68-4512-9b01-f602e551429c)
-
-![Repack Sources](https://github.com/user-attachments/assets/224a4474-69c0-422b-8c43-60e8d32fc1bc)
-
-![GOG](https://github.com/user-attachments/assets/29680df6-3954-44ce-b4af-d0b793eeedff)
-
-![Upcoming](https://github.com/user-attachments/assets/e3b07b4c-7c93-43b4-8321-5bfb226ba71c)
+<img width="668" height="442" alt="sailseek" src="https://github.com/user-attachments/assets/0b687fd0-0ff2-436a-b041-9ad8d953f05d" />
 
 ### Music
 
-![Music](https://github.com/user-attachments/assets/ee4cd666-7cb0-4b56-8c6d-57540bc6b24b)
+<img width="1552" height="900" alt="music search" src="https://github.com/user-attachments/assets/1e18d072-dc60-4cd4-9f16-248999bb0383" />
 
-### Minerva
+<img width="1552" height="900" alt="music discovery" src="https://github.com/user-attachments/assets/05e7faf0-ebf3-476f-b9b3-85b85eb23dd1" />
 
-![Minerva](https://github.com/user-attachments/assets/bf773d12-1a87-48dd-8171-22c6ff44104b)
+<img width="1552" height="900" alt="music lyrics" src="https://github.com/user-attachments/assets/ec27bb37-f4ca-4b36-a8d7-52f18c21337c" />
 
-### Downloads
-
-![Downloads](https://github.com/user-attachments/assets/9e48aff8-474f-4bf0-8586-1f19eb32a91b)
-
-### Books
-
-![Books](https://github.com/user-attachments/assets/3c5b7893-e5b5-4a79-a2a9-274199d9d261)
-
-### Settings
-
-![Settings](https://github.com/user-attachments/assets/b5ba2962-207a-4864-bdc8-21257c4b8cdb)
-
-### YouTube
-
-![YouTube](https://github.com/user-attachments/assets/d5036c06-b8d8-4c61-a9de-8388eb168ac1)
+<img width="1600" height="900" alt="music fullscreen" src="https://github.com/user-attachments/assets/d44f8ef4-a24e-4e88-a21b-e4885f375181" />
 
 ### Movies and TV
 
-![TV](https://github.com/user-attachments/assets/464ca861-de93-43fa-8cf3-1a4a6a78a21b)
+<img width="1552" height="900" alt="tv page" src="https://github.com/user-attachments/assets/c3bd4e58-7a24-4fdf-b2e6-64012ce001ac" />
+
+<img width="1552" height="900" alt="tv about" src="https://github.com/user-attachments/assets/3876cfc0-ff60-4c85-b8a4-5d452e3143f1" />
+
+### Manga
+
+<img width="1552" height="900" alt="manga" src="https://github.com/user-attachments/assets/6b18089e-b562-4698-84c6-063081260970" />
+
+### Books
+
+<img width="1552" height="900" alt="books" src="https://github.com/user-attachments/assets/4c6644ce-47d5-4aca-ac28-4ac976b7dc4c" />
+
+### YouTube
+
+<img width="1552" height="900" alt="youtube" src="https://github.com/user-attachments/assets/18d1c5ac-ea93-406c-a0d9-7c926de3ec51" />
+
+### PC Game Repacks
+
+<img width="1552" height="900" alt="repacks" src="https://github.com/user-attachments/assets/d1190e39-ff07-47fe-bef4-bfc325cf043c" />
+
+<img width="1552" height="900" alt="repacks upcoming" src="https://github.com/user-attachments/assets/905165d6-f7b2-47b1-98ad-33a6fd311cf8" />
+
+<img width="1552" height="900" alt="repacks about" src="https://github.com/user-attachments/assets/3ea6c615-8bc7-4848-b9e0-7bc8fd02e6cc" />
+
+### Minerva
+
+<img width="1552" height="900" alt="minerva" src="https://github.com/user-attachments/assets/09982e83-df40-4684-919a-dafbed406249" />
+
+### Downloads
+
+<img width="1552" height="900" alt="downloads" src="https://github.com/user-attachments/assets/62f65f6d-30a8-43c2-9ac6-208ea461a89d" />
 
 ### The Black Hole Bay (TBHB)
 
-![TBHB Search](https://github.com/user-attachments/assets/9e9e07d8-50b1-466b-8972-728c8d333ab3)
+<img width="1552" height="900" alt="tbhb" src="https://github.com/user-attachments/assets/88896fc3-d2a1-4ba7-9505-764747fff88b" />
 
-![TBHB Results](https://github.com/user-attachments/assets/fff44a0a-97e0-4659-a635-dcda5c718809)
+<img width="1552" height="900" alt="tbhb search" src="https://github.com/user-attachments/assets/d0269d58-8ec7-4cc6-9952-092443151026" />
 
 ## Current Limitations
 
 PiraChest is in beta. Here's what isn't ready yet:
 
 * Debrid support is unfinished and needs testing.
-* Book support is not yet available.
 * TBHB is currently the only integrated torrent aggregator.
 * Some parts of the app are still rough or incomplete.
 
@@ -274,7 +281,7 @@ If you find PiraChest useful, consider supporting its development.
     <td align="center" width="33%">
       <strong>Ethereum (ETH)</strong><br><br>
       <img src="https://github.com/user-attachments/assets/499a6be1-158a-434e-8727-93f3788ab8cc" width="140" alt="Ethereum donation QR code"><br>
-      <code>0xD8e4d1408aF248B97C2cdCe85afbeD83e61Cc3f8xv</code>
+      <code>0xD8e4d1408aF248B97C2cdCe85afbeD83e61Cc3f8</code>
     </td>
     <td align="center" width="33%">
       <strong>Litecoin (LTC)</strong><br><br>
