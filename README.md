@@ -152,22 +152,13 @@ Themes control their own appearance independently instead of being stuck to the 
 
 Stuff that's done, stuff that's planned, and stuff that might take longer than I'd like.
 
-* [x] ROM catalog and platform filters
-* [x] PC game repacks browsing
-* [x] Upcoming games page
-* [x] Selective downloads
-* [x] Music search, local playback, and Soulseek
-* [x] Anime browsing and downloads
-* [x] YouTube downloads
-* [x] Download manager
-* [x] Torrent engine
-* [x] libmpv playback for music and video
-* [x] The Black Hole Bay integration
-* [x] Advanced customization
-* [x] Chocolatey support
-* [ ] One unified Torrenting page
-* [ ] Multiple torrent aggregators as tabs
-* [ ] More fixes, improvements, and features
+* [ ] Full-screen experience or Playnite integration
+* [ ] Support for connection with self-hosted servers
+* [ ] Phone companion app or straight-up port
+* [ ] Plugins support
+* [ ] Finding Contributors to join the development of the app
+* [ ] Adding more sources and fallbacks
+* [ ] Audiobooks and Comics support
 
 > [!IMPORTANT]
 > A checked box means the feature is implemented, not that it's flawless. And an unchecked box doesn't mean it'll magically appear next Tuesday.
