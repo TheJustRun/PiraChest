@@ -9,48 +9,35 @@ import re
 import shutil
 import subprocess
 import sys
-import tarfile
-import tempfile
 import threading
 import time
-import urllib.request
-import zipfile
 from typing import Any, Optional
 
+from .. import net
 from ..config import paths, settings
-from ..net import shared_ssl_context
-from ..system import clean_env
 from .streams import StreamSource, quality_of
 
 logger = logging.getLogger(__name__)
 
-_NODE_VERSION = "22.23.2"
-_MIN_NODE_MAJOR = 18
-_DEPS = {
-    "node-tls-client": "^2.1.0",
-}
-_ASSET_VERSION = "2"
+def _tr(key: str, **kw) -> str:
+    from src.core.translations import tr
+    return tr(key, **kw)
+
+
 _TIMEOUT_FLOOR = 8
-_SDK_REGISTRY = "https://registry.npmjs.org/@vyla-entertainment/sdk/latest"
-_SDK_MAX_BYTES = 64 << 20
-_vyla_update_lock = threading.Lock()
-
-_BUNDLED_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "node")
-_BUNDLED_VYLA = os.path.join(_BUNDLED_DIR, "vyla_sdk")
-_INTEGRATIONS_DIR = os.path.join(paths.app_data_dir, "integrations")
-_VYLA_DIR = os.path.join(_INTEGRATIONS_DIR, "vyla")
-_RUNTIME_DIR = os.path.join(paths.app_data_dir, "runtime", "node")
-
-_VYLA_BRIDGE = os.path.join(_INTEGRATIONS_DIR, "vyla_bridge.mjs")
+_ROOT = os.path.join(paths.app_data_dir, "vyla")
+_SDK_DIR = os.path.join(_ROOT, "vyla-sdk")
+_VYLA_BRIDGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "node", "vyla_bridge.mjs")
+_LEGACY_DIRS = (
+    os.path.join(paths.app_data_dir, "integrations"),
+    os.path.join(paths.app_data_dir, "runtime", "node"),
+    os.path.join(paths.app_data_dir, "cache", "npm"),
+)
 
 _provision_lock = threading.Lock()
-_sync_lock = threading.Lock()
 _provision_thread: Optional[threading.Thread] = None
-_provision_done = threading.Event()
 _provision_error = ""
-_provision_started = 0.0
 _startup_started = False
-_node_path: Optional[str] = None
 
 _cache: dict[str, tuple[float, Any]] = {}
 _cache_lock = threading.Lock()
@@ -63,99 +50,18 @@ def _creationflags() -> int:
     return 0x08000000 if os.name == "nt" else 0
 
 
-def _node_env(node: str = "") -> dict:
-    env = clean_env()
-    if node:
-        env["PATH"] = os.path.dirname(os.path.abspath(node)) + os.pathsep + env.get("PATH", "")
-    env["NODE_NO_WARNINGS"] = "1"
-    npm_cache = os.path.join(paths.app_data_dir, "cache", "npm")
-    try:
-        os.makedirs(npm_cache, exist_ok=True)
-    except OSError:
-        pass
-    env["npm_config_cache"] = npm_cache
-    env["npm_config_update_notifier"] = "false"
-    env["npm_config_fund"] = "false"
-    env["npm_config_audit"] = "false"
-    env["npm_config_progress"] = "false"
-    return env
-
-
-def _node_candidates() -> list[str]:
-    candidates: list[str] = []
-    configured = (getattr(settings, "tv_node_path", "") or "").strip().strip('"')
-    if configured:
-        candidates.append(configured)
-    found = shutil.which("node")
-    if found:
-        candidates.append(found)
-    if os.name == "nt":
-        candidates.extend([
-            os.path.join(_RUNTIME_DIR, "node.exe"),
-            os.path.join(os.environ.get("LOCALAPPDATA", ""), "pi-node", "current", "node.exe"),
-            os.path.join(os.environ.get("ProgramFiles", ""), "nodejs", "node.exe"),
-            os.path.join(os.environ.get("ProgramFiles(x86)", ""), "nodejs", "node.exe"),
-        ])
-    else:
-        candidates.extend([
-            os.path.join(_RUNTIME_DIR, "bin", "node"),
-            "/usr/bin/node",
-            "/usr/local/bin/node",
-            "/opt/homebrew/bin/node",
-        ])
-    out: list[str] = []
-    for candidate in candidates:
-        if candidate and candidate not in out:
-            out.append(candidate)
-    return out
-
-
-def _valid_node(path: str) -> bool:
-    if not path or not os.path.isfile(path):
-        return False
-    try:
-        proc = subprocess.run(
-            [path, "--version"], capture_output=True, text=True, timeout=4,
-            env=_node_env(), creationflags=_creationflags(),
-        )
-        if proc.returncode != 0:
-            return False
-        version = proc.stdout.strip()
-        if not version.startswith("v"):
-            return False
-        try:
-            major = int(version[1:].split(".", 1)[0])
-        except ValueError:
-            return False
-        return major >= _MIN_NODE_MAJOR
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
 def find_node() -> Optional[str]:
-    global _node_path
-    if _node_path and os.path.isfile(_node_path):
-        return _node_path
-    for candidate in _node_candidates():
-        if _valid_node(candidate):
-            _node_path = candidate
-            return candidate
-    _node_path = None
-    return None
+    name = "node.exe" if sys.platform == "win32" else "node"
+    path = os.path.join(_ROOT, f"node-{net.NODE_VERSION}", name)
+    return path if os.path.isfile(path) else None
 
 
-def _deps_ready() -> bool:
-    marker = os.path.join(_INTEGRATIONS_DIR, ".deps-ready")
-    if not os.path.isfile(marker):
-        return False
-    try:
-        with open(marker, encoding="utf-8") as fh:
-            if fh.read().strip() != _ASSET_VERSION:
-                return False
-    except OSError:
-        return False
-    modules = os.path.join(_INTEGRATIONS_DIR, "node_modules")
-    return all(os.path.isdir(os.path.join(modules, name)) for name in _DEPS)
+def vyla_sdk_version() -> str:
+    return net.installed_version(net.Path(_SDK_DIR))
+
+
+def _ready() -> bool:
+    return bool(find_node() and vyla_sdk_version())
 
 
 def runtime_status() -> dict:
@@ -163,156 +69,11 @@ def runtime_status() -> dict:
     return {
         "node": bool(node),
         "node_path": node or "",
-        "deps": _deps_ready(),
-        "ready": bool(node and _deps_ready()),
+        "deps": bool(vyla_sdk_version()),
+        "ready": _ready(),
         "provisioning": bool(_provision_thread and _provision_thread.is_alive()),
         "error": _provision_error,
     }
-
-
-def _download_node() -> Optional[str]:
-    arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(
-        os.uname().machine.lower() if hasattr(os, "uname") else os.environ.get("PROCESSOR_ARCHITECTURE", "AMD64").lower(),
-        "x64",
-    )
-    if os.name == "nt":
-        asset = f"node-v{_NODE_VERSION}-win-{arch}.zip"
-        kind = "zip"
-    elif sys.platform == "darwin":
-        asset = f"node-v{_NODE_VERSION}-darwin-{arch}.tar.gz"
-        kind = "tar"
-    else:
-        asset = f"node-v{_NODE_VERSION}-linux-{arch}.tar.xz"
-        kind = "tar"
-    url = f"https://nodejs.org/dist/v{_NODE_VERSION}/{asset}"
-    os.makedirs(_RUNTIME_DIR, exist_ok=True)
-    archive = os.path.join(_RUNTIME_DIR, asset)
-    logger.info("Downloading Node.js runtime from %s", url)
-    request = urllib.request.Request(url, headers={"User-Agent": "PiraChest"})
-    context = shared_ssl_context()
-    with urllib.request.urlopen(request, timeout=60, context=context) as response, open(archive, "wb") as fh:
-        shutil.copyfileobj(response, fh, length=1024 * 256)
-    extract_dir = os.path.join(_RUNTIME_DIR, "_extract")
-    shutil.rmtree(extract_dir, ignore_errors=True)
-    os.makedirs(extract_dir, exist_ok=True)
-    if kind == "zip":
-        with zipfile.ZipFile(archive) as zf:
-            zf.extractall(extract_dir)
-    else:
-        with tarfile.open(archive, "r:*") as tf:
-            tf.extractall(extract_dir)
-    try:
-        os.remove(archive)
-    except OSError:
-        pass
-    for root, _dirs, names in os.walk(extract_dir):
-        for name in names:
-            if name == "node.exe" or (name == "node" and os.access(os.path.join(root, name), os.X_OK)):
-                candidate = os.path.join(root, name)
-                if not _valid_node(candidate):
-                    continue
-
-
-                source_root = os.path.dirname(candidate)
-                if os.name != "nt" and os.path.basename(source_root) == "bin":
-
-
-                    source_root = os.path.dirname(source_root)
-                relative = os.path.relpath(candidate, source_root)
-                if os.path.abspath(source_root) != os.path.abspath(_RUNTIME_DIR):
-                    for entry in os.listdir(source_root):
-                        source = os.path.join(source_root, entry)
-                        target = os.path.join(_RUNTIME_DIR, entry)
-                        if os.path.isdir(target) and not os.path.islink(target):
-                            shutil.rmtree(target, ignore_errors=True)
-                        elif os.path.exists(target):
-                            os.remove(target)
-                        shutil.move(source, target)
-                shutil.rmtree(extract_dir, ignore_errors=True)
-                installed = os.path.join(_RUNTIME_DIR, relative)
-                return installed if _valid_node(installed) else candidate
-    raise RuntimeError("The downloaded Node.js archive did not contain a usable node executable")
-
-
-def _copy_if_changed(source: str, target: str) -> None:
-    if not os.path.isfile(source):
-        return
-    try:
-        if os.path.isfile(target) and os.path.getsize(source) == os.path.getsize(target) and \
-                os.path.getmtime(source) <= os.path.getmtime(target):
-            return
-    except OSError:
-        pass
-    os.makedirs(os.path.dirname(target), exist_ok=True)
-    shutil.copy2(source, target)
-
-
-def _sync_assets() -> None:
-    with _sync_lock:
-        _sync_assets_unlocked()
-
-
-def _sync_assets_unlocked() -> None:
-    os.makedirs(_INTEGRATIONS_DIR, exist_ok=True)
-    marker = os.path.join(_INTEGRATIONS_DIR, ".assets")
-    signature = _ASSET_VERSION
-    current = ""
-    try:
-        with open(marker, encoding="utf-8") as fh:
-            current = fh.read().strip()
-    except OSError:
-        pass
-    _copy_if_changed(os.path.join(_BUNDLED_DIR, "vyla_bridge.mjs"), _VYLA_BRIDGE)
-    installed = _read_sdk_version(_VYLA_DIR)
-    bundled = _read_sdk_version(_BUNDLED_VYLA)
-    stale = not installed or (
-        bundled and _version_tuple(installed) < _version_tuple(bundled))
-    if current != signature or stale:
-        if os.path.isdir(_BUNDLED_VYLA):
-            shutil.copytree(_BUNDLED_VYLA, _VYLA_DIR, dirs_exist_ok=True)
-        with open(marker, "w", encoding="utf-8") as fh:
-            fh.write(signature)
-    package = os.path.join(_INTEGRATIONS_DIR, "package.json")
-    package_data = {"private": True, "name": "pirachest-integrations", "version": "1.0.0",
-                    "dependencies": _DEPS}
-    try:
-        with open(package, encoding="utf-8") as fh:
-            current_package = fh.read()
-    except OSError:
-        current_package = ""
-    wanted_package = json.dumps(package_data, indent=2)
-    if current_package.strip() != wanted_package.strip():
-        with open(package, "w", encoding="utf-8") as fh:
-            fh.write(wanted_package)
-    notice = os.path.join(_INTEGRATIONS_DIR, "NOTICE.md")
-    if not os.path.isfile(notice):
-        with open(notice, "w", encoding="utf-8") as fh:
-            fh.write(
-                "PiraChest native provider runtime\n\n"
-                "Vyla SDK: (c) Vyla Entertainment, licensed CC BY-NC 4.0.\n"
-                "https://gitlab.com/vyla-entertainment/sdk\n"
-            )
-
-
-def _version_tuple(text: str) -> tuple:
-    parts = []
-    for piece in text.split("."):
-        digits = "".join(ch for ch in piece if ch.isdigit())
-        parts.append(int(digits) if digits else 0)
-    return tuple(parts)
-
-
-def _read_sdk_version(path: str) -> str:
-    try:
-        with open(os.path.join(path, "package.json"), encoding="utf-8") as fh:
-            version = json.load(fh).get("version")
-        return str(version) if version else ""
-    except (OSError, ValueError):
-        return ""
-
-
-def vyla_sdk_version() -> str:
-    return _read_sdk_version(_VYLA_DIR) or _read_sdk_version(_BUNDLED_VYLA)
 
 
 def shutdown_external() -> None:
@@ -326,269 +87,78 @@ def shutdown_external() -> None:
             logger.debug("Could not stop Vyla bridge", exc_info=True)
 
 
-def _download_file(url: str, target: str) -> None:
-    request = urllib.request.Request(url, headers={"User-Agent": "PiraChest"})
-    written = 0
-    with urllib.request.urlopen(request, timeout=60, context=shared_ssl_context()) as response, \
-            open(target, "wb") as fh:
-        while True:
-            chunk = response.read(256 * 1024)
-            if not chunk:
-                break
-            written += len(chunk)
-            if written > _SDK_MAX_BYTES:
-                raise RuntimeError("Vyla SDK download is unexpectedly large")
-            fh.write(chunk)
-
-
-def _merge_sdk_dependencies(package_dir: str) -> None:
-    try:
-        with open(os.path.join(package_dir, "package.json"), encoding="utf-8") as fh:
-            wanted = json.load(fh).get("dependencies") or {}
-    except (OSError, ValueError):
-        return
-    if not isinstance(wanted, dict):
-        return
-    path = os.path.join(_INTEGRATIONS_DIR, "package.json")
-    try:
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
-        data = {"private": True, "name": "pirachest-integrations", "version": "1.0.0"}
-    deps = data.setdefault("dependencies", {})
-    changed = False
-    for name, spec in wanted.items():
-        if name not in deps:
-            deps[name] = spec
-            changed = True
-    if changed:
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(data, indent=2))
-
-
 def update_vyla_sdk(only_if_newer: bool = False) -> str:
-    if not _vyla_update_lock.acquire(blocking=False):
-        raise RuntimeError("A Vyla SDK update is already running")
-    staging = ""
-    try:
-        with urllib.request.urlopen(
-                urllib.request.Request(_SDK_REGISTRY, headers={"User-Agent": "PiraChest"}),
-                timeout=30, context=shared_ssl_context()) as response:
-            meta = json.loads(response.read().decode("utf-8"))
-        tarball = ((meta.get("dist") or {}).get("tarball") or "").strip()
-        if not tarball.startswith(("http://", "https://")):
-            raise RuntimeError("The registry did not return a download URL")
-        latest = str(meta.get("version") or "").strip()
-        current = _read_sdk_version(_VYLA_DIR)
-        if only_if_newer and current and latest and _version_tuple(current) >= _version_tuple(latest):
-            return current
-        os.makedirs(_INTEGRATIONS_DIR, exist_ok=True)
-        staging = tempfile.mkdtemp(prefix="vyla-", dir=_INTEGRATIONS_DIR)
-        archive = os.path.join(staging, "sdk.tgz")
-        extracted = os.path.join(staging, "extract")
-        _download_file(tarball, archive)
-        with tarfile.open(archive, "r:gz") as tf:
-            try:
-                tf.extractall(extracted, filter="data")
-            except TypeError:
-                tf.extractall(extracted)
-        package = os.path.join(extracted, "package")
-        version = _read_sdk_version(package)
-        if not version or not os.path.isfile(os.path.join(package, "src", "sdk.js")):
-            raise RuntimeError("The downloaded package is not a valid Vyla SDK")
+    current = vyla_sdk_version()
+    if only_if_newer and current and not net.check_vyla(_ROOT):
+        net.ensure_node(_ROOT)
+        return current
+    version = net.install_vyla(_ROOT)
+    if version != current:
         shutdown_external()
-        backup = ""
-        if os.path.isdir(_VYLA_DIR):
-            backup = _VYLA_DIR + f".old-{int(time.time())}"
-            os.replace(_VYLA_DIR, backup)
-        try:
-            os.replace(package, _VYLA_DIR)
-        except Exception:
-            if backup and not os.path.isdir(_VYLA_DIR):
-                os.replace(backup, _VYLA_DIR)
-            raise
-        if backup:
-            shutil.rmtree(backup, ignore_errors=True)
-        _merge_sdk_dependencies(_VYLA_DIR)
         with _cache_lock:
             _cache.clear()
-        node = find_node()
-        if node:
-            try:
-                _install_deps(node, force=True)
-            except Exception as exc:
-                logger.warning("Vyla SDK updated but dependencies failed: %s", exc)
-        logger.info("Vyla SDK updated to %s (latest %s)", version, latest)
-        return version
-    finally:
-        if staging:
-            shutil.rmtree(staging, ignore_errors=True)
-        _vyla_update_lock.release()
-
-
-def _npm_command(node: str) -> Optional[list[str]]:
-    node_dir = os.path.dirname(node)
-    candidates = [
-        os.path.join(node_dir, "node_modules", "npm", "bin", "npm-cli.js"),
-        os.path.join(node_dir, "lib", "node_modules", "npm", "bin", "npm-cli.js"),
-        os.path.join(node_dir, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"),
-    ]
-    for candidate in candidates:
-        if os.path.isfile(candidate):
-            return [node, os.path.abspath(candidate)]
-    npm = shutil.which("npm")
-    if npm:
-        if os.name == "nt" and npm.lower().endswith((".cmd", ".bat")):
-            return ["cmd.exe", "/c", npm]
-        return [npm]
-    return None
-
-
-def _npm_failure_detail(output: str, limit: int = 10) -> str:
-    lines = [line.strip() for line in output.splitlines() if line.strip()]
-    if not lines:
-        return ""
-    relevant = [line for line in lines if not line.startswith("npm notice")]
-    return " | ".join((relevant or lines)[-limit:])
-
-
-def _save_npm_log(output: str, append: bool = False) -> str:
-    target = os.path.join(_INTEGRATIONS_DIR, "npm-install.log")
-    try:
-        with open(target, "a" if append else "w", encoding="utf-8") as fh:
-            if append:
-                fh.write("\n\n=== retry ===\n")
-            fh.write(output)
-            match = re.search(
-                r"complete log of this run can be found in:?\s*(\S+)", output)
-            if match and os.path.isfile(match.group(1)):
-                try:
-                    with open(match.group(1), encoding="utf-8", errors="replace") as log:
-                        fh.write("\n\n--- npm debug log ---\n")
-                        fh.write("".join(log.readlines()[-80:]))
-                except OSError:
-                    pass
-    except OSError:
-        return ""
-    return target
-
-
-def _reset_deps() -> None:
-    shutil.rmtree(os.path.join(_INTEGRATIONS_DIR, "node_modules"), ignore_errors=True)
-    for name in ("package-lock.json", ".deps-ready"):
-        try:
-            os.remove(os.path.join(_INTEGRATIONS_DIR, name))
-        except OSError:
-            pass
-
-
-def _install_deps(node: str, force: bool = False) -> None:
-    if not force and _deps_ready():
-        return
-    npm = _npm_command(node)
-    if not npm:
-        raise RuntimeError("npm was not found next to the Node.js runtime")
-    cmd = npm + ["install", "--omit=dev", "--no-audit", "--no-fund",
-                 "--progress=false", "--loglevel=error"]
-    logger.info("Installing native provider dependencies in %s", _INTEGRATIONS_DIR)
-    output = ""
-    for attempt in (0, 1):
-        proc = subprocess.run(
-            cmd, cwd=_INTEGRATIONS_DIR, capture_output=True, text=True, timeout=300,
-            env=_node_env(node), creationflags=_creationflags(),
-        )
-        output = "\n".join(part for part in (proc.stdout, proc.stderr) if part)
-        if proc.returncode == 0:
-            marker = os.path.join(_INTEGRATIONS_DIR, ".deps-ready")
-            with open(marker, "w", encoding="utf-8") as fh:
-                fh.write(_ASSET_VERSION)
-            return
-        detail = _npm_failure_detail(output)
-        log_path = _save_npm_log(output, append=bool(attempt))
-        if attempt == 0:
-            logger.warning("npm install failed, retrying with a clean tree: %s", detail)
-            _reset_deps()
-            continue
-        tail = detail or f"exit {proc.returncode}"
-        if log_path:
-            tail = f"{tail} (see {log_path})"
-        raise RuntimeError(f"npm install failed: {tail}")
+    return version
 
 
 def _provision_worker() -> None:
-    global _provision_error, _node_path
+    global _provision_error
     try:
-        node = find_node() or _download_node()
-        if not node or not _valid_node(node):
-            raise RuntimeError("Node.js runtime is not available")
-        _node_path = node
-        _sync_assets()
-        _install_deps(node)
+        if vyla_sdk_version():
+            net.ensure_node(_ROOT)
+        else:
+            update_vyla_sdk()
         _provision_error = ""
-        logger.info("Native provider runtime is ready (%s)", node)
     except Exception as exc:
         _provision_error = str(exc) or type(exc).__name__
-        logger.warning("Native provider runtime setup failed: %s", _provision_error)
-    finally:
-        _provision_done.set()
+        logger.warning("Vyla setup failed: %s", _provision_error)
 
 
 def ensure_runtime(wait: bool = False, force: bool = False) -> bool:
-    global _provision_thread, _provision_started
-    if find_node() and _deps_ready():
-        _sync_assets()
+    global _provision_thread
+    if _ready() and not force:
         return True
     with _provision_lock:
-        alive = bool(_provision_thread and _provision_thread.is_alive())
-        if not alive:
-            if not force and _provision_error and time.time() - _provision_started < 60:
-                return False
-            _provision_started = time.time()
-            _provision_done.clear()
-            _provision_thread = threading.Thread(
-                target=_provision_worker, daemon=True, name="pirachest-providers-setup",
-            )
+        if not (_provision_thread and _provision_thread.is_alive()):
+            _provision_thread = threading.Thread(target=_provision_worker, daemon=True, name="vyla-setup")
             _provision_thread.start()
+        thread = _provision_thread
     if wait:
-        _provision_done.wait(180)
-    return bool(find_node() and _deps_ready())
+        thread.join(180)
+    return _ready()
 
 
 def _startup_worker() -> None:
-    if getattr(settings, "tv_external_auto_setup", True):
-        ensure_runtime(wait=True)
-    if getattr(settings, "tv_vyla_enabled", True) and getattr(settings, "tv_vyla_auto_update", True):
-        try:
-            update_vyla_sdk(only_if_newer=True)
-        except Exception as exc:
-            logger.info("Vyla SDK auto-update skipped: %s", exc)
+    for path in _LEGACY_DIRS:
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def start_background_setup() -> None:
     global _startup_started
     with _provision_lock:
-        if _startup_started or not getattr(settings, "tv_external_enabled", True):
+        if _startup_started:
             return
         _startup_started = True
-    threading.Thread(target=_startup_worker, daemon=True, name="pirachest-providers-startup").start()
+    threading.Thread(target=_startup_worker, daemon=True, name="vyla-cleanup").start()
 
 
 def _ensure_ready_for_request() -> None:
-    status = runtime_status()
-    if status["ready"]:
-
-
-        _sync_assets()
+    if _ready():
         return
-    if not getattr(settings, "tv_external_auto_setup", True):
-        raise _BridgeUnavailable("The native provider runtime is not set up")
-    ensure_runtime(wait=False)
+    allowed = vyla_sdk_version() or getattr(settings, "tv_vyla_auto_update", False)
+    if not (allowed and getattr(settings, "tv_external_auto_setup", True)):
+        raise _BridgeUnavailable(_tr("vyla.err.not_installed"))
+    if not ensure_runtime(wait=True):
+        raise _BridgeUnavailable(_provision_error or _tr("vyla.err.preparing"))
 
 
-    if status["node"]:
-        _provision_done.wait(7)
-    if not (find_node() and _deps_ready()):
-        raise _BridgeUnavailable(_provision_error or "The native provider runtime is still being prepared")
+def _network_env() -> dict:
+    net.guard()
+    proxy = net.proxy_url()
+    if net.source_ip() or (proxy and not proxy.startswith("http://")):
+        raise _BridgeUnavailable(_tr("vyla.err.no_socks"))
+    if not proxy:
+        return {}
+    return {"NODE_USE_ENV_PROXY": "1", "HTTP_PROXY": proxy, "HTTPS_PROXY": proxy}
 
 
 atexit.register(shutdown_external)
@@ -615,22 +185,22 @@ class _Bridge:
         self._idle_lock = threading.Lock()
         self._idle_timer: Optional[threading.Timer] = None
         self._seq = 0
+        self._network: dict = {}
 
-    def _start(self) -> None:
+    def _start(self, network: dict) -> None:
         _ensure_ready_for_request()
-        node = find_node()
-        if not node:
-            raise _BridgeUnavailable("Node.js runtime is not available")
-        env = _node_env(node)
-        env["PIRACHEST_INTEGRATIONS_DIR"] = _INTEGRATIONS_DIR
-        env["VYLA_SDK_PATH"] = _VYLA_DIR
+        argv, env = net.node_command(find_node(), _VYLA_BRIDGE, _SDK_DIR)
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"):
+            env.pop(name, None)
+        env.update(network)
         env["NODE_NO_WARNINGS"] = "1"
         proc = subprocess.Popen(
-            [node, self.script],
+            argv,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace", bufsize=1,
-            cwd=_INTEGRATIONS_DIR, env=env, creationflags=_creationflags(),
+            cwd=_ROOT, env=env, creationflags=_creationflags(),
         )
+        self._network = network
         self._proc = proc
         threading.Thread(target=self._read_stdout, args=(proc,), daemon=True,
                          name=f"{self.name}-stdout").start()
@@ -655,7 +225,7 @@ class _Bridge:
                     waiter["message"] = message
                     waiter["event"].set()
         finally:
-            self._fail_all(f"{self.name} bridge exited", proc)
+            self._fail_all(_tr("vyla.err.bridge_exited", name=self.name), proc)
             if self._proc is proc:
                 self._proc = None
 
@@ -683,8 +253,15 @@ class _Bridge:
     def request(self, method: str, params: Optional[dict] = None, timeout: Optional[float] = None) -> Any:
         timeout = max(_TIMEOUT_FLOOR, float(timeout or getattr(settings, "tv_external_timeout", 30)))
         with self._write_lock:
+            try:
+                network = _network_env()
+            except Exception:
+                self.stop()
+                raise
+            if network != self._network:
+                self.stop()
             if self._proc is None or self._proc.poll() is not None:
-                self._start()
+                self._start(network)
             with self._pending_lock:
                 self._seq += 1
                 request_id = str(self._seq)
@@ -698,17 +275,17 @@ class _Bridge:
                 self._proc.stdin.write(payload + "\n")
                 self._proc.stdin.flush()
             except (OSError, ValueError) as exc:
-                self._fail_all(f"{self.name} bridge is unavailable: {exc}")
+                self._fail_all(_tr("vyla.err.bridge_unavailable", name=self.name, error=exc))
                 raise _BridgeUnavailable(str(exc)) from exc
         if not waiter["event"].wait(timeout):
             with self._pending_lock:
                 self._pending.pop(request_id, None)
-            raise _BridgeError(f"{self.name} request timed out after {timeout:.0f}s")
+            raise _BridgeError(_tr("vyla.err.timeout", name=self.name, seconds=f"{timeout:.0f}"))
         if waiter["error"]:
             raise _BridgeError(waiter["error"])
         message = waiter["message"] or {}
         if not message.get("ok"):
-            raise _BridgeError(str(message.get("error") or f"{self.name} request failed"))
+            raise _BridgeError(str(message.get("error") or _tr("vyla.err.failed", name=self.name)))
         self._schedule_idle_stop()
         return message.get("result")
 
@@ -788,7 +365,7 @@ def _subtitle_tracks(raw: Any) -> list[dict]:
         url = str(item.get("file") or item.get("url") or "").strip()
         if not url.startswith(("http://", "https://")):
             continue
-        label = str(item.get("label") or item.get("language") or "Subtitle").strip()
+        label = str(item.get("label") or item.get("language") or _tr("anime.subtitle")).strip()
         key = (url, label)
         if key in seen:
             continue
@@ -824,13 +401,43 @@ def _vyla_subtitles_sync(imdb_id: str = "", tmdb_id: Optional[int] = None,
     return tracks
 
 
+_VYLA_LANGS = {
+    "en": ("english", "eng"), "de": ("german", "deutsch"), "es": ("spanish", "espanol", "español", "latino"),
+    "fr": ("french", "francais", "français"), "it": ("italian", "italiano"), "pt": ("portuguese", "portugues", "português"),
+    "ru": ("russian", "russkiy"), "ar": ("arabic", "العربية"), "hi": ("hindi",), "ta": ("tamil",),
+    "te": ("telugu",), "ja": ("japanese",), "ko": ("korean",), "zh": ("chinese", "mandarin", "cantonese"),
+    "tr": ("turkish",), "nl": ("dutch",), "pl": ("polish",), "uk": ("ukrainian",), "id": ("indonesian",),
+    "th": ("thai",), "vi": ("vietnamese",), "he": ("hebrew",), "sv": ("swedish",), "da": ("danish",),
+    "no": ("norwegian",), "fi": ("finnish",), "el": ("greek",), "cs": ("czech",), "hu": ("hungarian",),
+    "ro": ("romanian",),
+}
+
+
+def _vyla_language(item: dict) -> str:
+    parts = []
+    for key in ("language", "lang", "audioLanguage", "audio_lang", "audio", "name", "server", "sourceLabel",
+                "quality", "languages", "audioLanguages"):
+        value = item.get(key)
+        if isinstance(value, (list, tuple)):
+            parts.extend(str(part) for part in value if part)
+        elif value:
+            parts.append(str(value))
+    blob = " ".join(parts).lower()
+    if re.search(r"\b(multi|dual)[- ]?audio\b", blob):
+        return "multi"
+    for code, words in _VYLA_LANGS.items():
+        if any(re.search(rf"\b{re.escape(word)}\b", blob) for word in words):
+            return code
+    return ""
+
+
 def _vyla_source(item: dict) -> Optional[StreamSource]:
     url = str(item.get("url") or "").strip()
     if not url.startswith(("http://", "https://")):
         return None
     headers = {
         str(key): str(value) for key, value in (item.get("headers") or {}).items()
-        if isinstance(value, (str, int, float))
+        if isinstance(value, (str, int, float)) and not any(c in f"{key}{value}" for c in "\r\n\0")
     }
     referer = headers.pop("Referer", "") or headers.pop("referer", "")
     quality = str(item.get("quality") or "").strip()
@@ -840,7 +447,7 @@ def _vyla_source(item: dict) -> Optional[StreamSource]:
     return StreamSource(
         source="vyla", name=label, quality=quality, url=url, headers=headers,
         referer=str(referer or ""), indexer=str(item.get("sourceKey") or ""),
-        filename="",
+        filename="", language=_vyla_language(item),
     )
 
 
@@ -914,6 +521,6 @@ def vyla_subtitles(imdb_id: str = "", tmdb_id: Optional[int] = None,
 
 def integration_status() -> dict:
     status = runtime_status()
-    status["vyla_sdk"] = os.path.isdir(_VYLA_DIR)
+    status["vyla_sdk"] = bool(status["deps"])
     status["vyla_version"] = vyla_sdk_version()
     return status

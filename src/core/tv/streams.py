@@ -44,6 +44,29 @@ _QUALITY_PATTERNS = (
 
 
 _QUALITY_WEIGHT = {"1080p": 1.0, "720p": 0.9, "4k": 0.8, "480p": 0.55, "": 0.7}
+_LANGUAGE_LABELS = {
+    "en": "English", "de": "German", "es": "Spanish", "fr": "French", "it": "Italian",
+    "pt": "Portuguese", "ru": "Russian", "ar": "Arabic", "hi": "Hindi", "ta": "Tamil",
+    "te": "Telugu", "ja": "Japanese", "ko": "Korean", "zh": "Chinese", "tr": "Turkish",
+    "nl": "Dutch", "pl": "Polish", "uk": "Ukrainian", "id": "Indonesian", "th": "Thai",
+    "vi": "Vietnamese", "he": "Hebrew", "sv": "Swedish", "da": "Danish", "no": "Norwegian",
+    "fi": "Finnish", "el": "Greek", "cs": "Czech", "hu": "Hungarian", "ro": "Romanian",
+    "multi": "Multi-audio",
+}
+
+
+def language_label(code: str) -> str:
+    lang = (code or "").lower()
+    return _LANGUAGE_LABELS.get(lang, lang.upper() if lang else "")
+
+
+def language_rank(code: str) -> int:
+    lang = (code or "").lower()
+    if lang == "en":
+        return 0
+    if lang == "multi":
+        return 1
+    return 2 if not lang else 3
 _PACK_RE = re.compile(r"(?:\bcomplete\b|\bseason\s*\d+|\bs\d{1,2}\b(?!\s*e\d))", re.I)
 
 
@@ -65,6 +88,7 @@ class StreamSource:
     subtitles: list = field(default_factory=list)
     referer: str = ""
     is_live: bool = False
+    language: str = ""
 
     @property
     def is_direct(self) -> bool:
@@ -198,7 +222,8 @@ async def find_streams(imdb_id: str, media_type: str, season: Optional[int] = No
             logger.info("Stream provider failed: %s: %s", type(result).__name__, result)
             continue
         _merge_sources(merged, result or [])
-    return sorted(merged.values(), key=stream_score, reverse=True)
+    return sorted(merged.values(), key=lambda s: (0 if s.is_direct else 1, language_rank(s.language),
+                                                  -stream_score(s)))
 
 
 def _merge_sources(merged: dict[str, StreamSource], sources) -> None:
@@ -236,7 +261,8 @@ async def _find_streams_quick(providers: list, timeout: float = 10.0) -> list[St
             task.cancel()
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
-    return sorted(merged.values(), key=stream_score, reverse=True)
+    return sorted(merged.values(), key=lambda s: (0 if s.is_direct else 1, language_rank(s.language),
+                                                  -stream_score(s)))
 
 
 def _extra_addon_bases(primary: str = "") -> list[str]:
@@ -590,4 +616,4 @@ def pick_source(sources: list) -> Optional[StreamSource]:
     if lo or hi:
         pool = [s for s in pool if s.size == 0 or ((not lo or s.size >= lo) and (not hi or s.size <= hi))] or pool
     pool = [s for s in pool if s.is_direct or s.seeders > 0] or pool
-    return max(pool, key=stream_score)
+    return max(pool, key=lambda s: (0 if s.is_direct else 1, language_rank(s.language), stream_score(s)))

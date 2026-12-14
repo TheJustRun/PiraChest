@@ -51,16 +51,18 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: ${{ matrix.target }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
 
       - name: Restore libmpv
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: src/vendor/mpv/mac-${{ matrix.arch }}
           key: libmpv-mac-${{ matrix.arch }}-${{ hashFiles('.github/workflows/build-libmpv.yml', '.github/scripts/build-libmpv-deps.sh') }}
           fail-on-cache-miss: true
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.13"
           cache: pip
@@ -91,6 +93,7 @@ jobs:
 
       - name: Measure and set minimum macOS version
         env:
+          APP_NAME: ${{ inputs.app_name }}
           MACHINE: ${{ matrix.machine }}
           LIMIT: ${{ matrix.floor }}
         run: |
@@ -111,7 +114,7 @@ jobs:
           done
           S
           export MACHINE LIMIT
-          app="dist/${{ inputs.app_name }}.app"
+          app="dist/$APP_NAME.app"
           floor=$(find "$app" -type f \( -name '*.so' -o -name '*.dylib' -o -perm -u+x \) -print0 \
             | xargs -0 -n 50 -P "$(sysctl -n hw.ncpu)" bash patch.sh | sort -V | tail -n1)
           [ -n "$floor" ] || { echo "::error::Could not measure the macOS minimum version."; exit 1; }
@@ -123,10 +126,14 @@ jobs:
 
       - name: Package + checksum
         shell: bash
+        env:
+          SLUG: ${{ inputs.slug }}
+          APP_NAME: ${{ inputs.app_name }}
+          BASE_BUILD: ${{ inputs.base_build }}
         run: |
-          slug="${{ inputs.slug }}"
-          app="${{ inputs.app_name }}.app"
-          base="${{ inputs.base_build }}"
+          slug="$SLUG"
+          app="$APP_NAME.app"
+          base="$BASE_BUILD"
           mkdir -p package
           codesign --force --deep --sign - "dist/$app"
           name="$slug-$base-macOS-${{ matrix.arch }}.zip"
@@ -137,7 +144,7 @@ jobs:
           ln -s /Applications build/dmg/Applications
           dmg="$slug-$base-macOS-${{ matrix.arch }}.dmg"
           for i in 1 2 3; do
-            hdiutil create -quiet -volname "${{ inputs.app_name }}" \
+            hdiutil create -quiet -volname "$APP_NAME" \
               -srcfolder build/dmg -ov -format UDZO "package/$dmg" && break
             [ "$i" = 3 ] && exit 1
             sleep 10
@@ -147,7 +154,7 @@ jobs:
             shasum -a 256 "$f" > "$f.sha256"
           done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: macos-${{ matrix.arch }}-package
           path: package/*
@@ -155,7 +162,7 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: macos-${{ matrix.arch }}-minos
           path: minos-${{ matrix.arch }}.txt

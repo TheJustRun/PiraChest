@@ -1,18 +1,31 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import http.client
 import importlib.util
+import io
 import ipaddress
+import json
 import os
+import platform
 import random
+import re
 import socket
 import ssl
 import struct
+import sys
+import tarfile
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
 import weakref
+import zipfile
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
 
 _lock = threading.Lock()
@@ -22,6 +35,11 @@ _clients: weakref.WeakSet = weakref.WeakSet()
 
 class NetworkBlocked(RuntimeError):
     pass
+
+def _tr(key: str, **kw) -> str:
+    from src.core.translations import tr
+    return tr(key, **kw)
+
 
 
 def _prefs():
@@ -115,7 +133,8 @@ def _udp_lookup(server: str, host: str, version: int) -> list[str]:
         source = source_ip()
         if source and (_ip_version(source) == 6) == (family == socket.AF_INET6):
             sock.bind((source, 0))
-        sock.sendto(query, (server, 53))
+        sock.connect((server, 53))
+        sock.send(query)
         data = sock.recv(2048)
     if len(data) < 12 or struct.unpack('>H', data[:2])[0] != qid:
         raise OSError('DNS reply does not match the query')
@@ -234,7 +253,7 @@ def apply_network_policy() -> None:
 def _transport_options(verify, extra):
     proxy = proxy_url()
     if proxy and not proxy.startswith(('http://', 'https://')) and importlib.util.find_spec('socksio') is None:
-        proxy = ''
+        raise NetworkBlocked(_tr('net.err.socks_missing'))
     source = source_ip()
     if not proxy and not source and not extra:
         return None
@@ -456,15 +475,22 @@ class _BoundHTTPSHandler(urllib.request.HTTPSHandler):
         return self.do_open(_BoundHTTPSConnection, req, context=self._context)
 
 
+class _BlockedHandler(urllib.request.BaseHandler):
+    handler_order = 100
+
+    def default_open(self, req):
+        raise NetworkBlocked(_tr('net.err.proxy_unusable'))
+
+
 def _socks_handler(url: str):
     try:
         import socks
         import sockshandler
     except ImportError:
-        return urllib.request.ProxyHandler({})
+        return _BlockedHandler()
     parts = urlsplit(url)
     if not parts.hostname:
-        return urllib.request.ProxyHandler({})
+        return _BlockedHandler()
     return sockshandler.SocksiPyHandler(
         socks.SOCKS5, parts.hostname, parts.port or 1080, rdns=True,
         username=unquote(parts.username) if parts.username else None,
@@ -482,3 +508,194 @@ def install_urllib_guard() -> None:
         handlers.append(urllib.request.ProxyHandler({}))
     handlers.extend((_BoundHTTPHandler(), _BoundHTTPSHandler(context=shared_ssl_context())))
     urllib.request.install_opener(urllib.request.build_opener(*handlers))
+
+
+_install_lock = threading.Lock()
+PACKAGE = '@vyla-entertainment/sdk'
+REGISTRY = 'https://registry.npmjs.org/'
+MIN_AGE_DAYS = 3
+MAX_SDK_BYTES = 8 << 20
+MAX_SDK_UNPACKED = 32 << 20
+
+NPM_KEYS = {
+    'SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U':
+        'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEY6Ya7W++7aUPzvMTrezH6Ycx3c+HOKYCcNGybJZSCJq/'
+        'fd7Qa8uuAKtdIkUQtQiEKERhAmE5lMMJhP8OkDOa2g==',
+}
+
+NODE_VERSION = 'v24.24.0'
+NODE_BUILDS = {
+    ('win32', 'x64'): ('win-x64.zip', '97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc'),
+    ('win32', 'arm64'): ('win-arm64.zip', 'e182bd1026a6811c5ef22d8380dcc0bbb78006f752ee911f830f9b418e0da22f'),
+    ('darwin', 'x64'): ('darwin-x64.tar.gz', '584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272'),
+    ('darwin', 'arm64'): ('darwin-arm64.tar.gz', 'a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14'),
+    ('linux', 'x64'): ('linux-x64.tar.gz', 'dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937'),
+    ('linux', 'arm64'): ('linux-arm64.tar.gz', 'b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8'),
+}
+
+
+class InstallError(RuntimeError):
+    pass
+
+
+def _download(client, url: str, limit: int) -> bytes:
+    data = bytearray()
+    with client.stream('GET', url) as r:
+        r.raise_for_status()
+        for chunk in r.iter_bytes(1 << 16):
+            data += chunk
+            if len(data) > limit:
+                raise InstallError(_tr('net.err.too_large', url=url))
+    return bytes(data)
+
+
+def _version(text: str) -> tuple[int, ...] | None:
+    return tuple(map(int, text.split('.'))) if re.fullmatch(r'\d+\.\d+\.\d+', text) else None
+
+
+def pick_version(meta: dict) -> str:
+    cutoff = datetime.now(timezone.utc) - timedelta(days=MIN_AGE_DAYS)
+    latest = _version(meta['dist-tags']['latest'])
+    good = []
+    for name, info in meta['versions'].items():
+        parsed = _version(name)
+        published = meta['time'].get(name)
+        if not parsed or not published or info.get('deprecated') or (latest and parsed > latest):
+            continue
+        if datetime.fromisoformat(published.replace('Z', '+00:00')) <= cutoff:
+            good.append((parsed, name))
+    if not good:
+        raise InstallError(_tr('net.err.too_old'))
+    return max(good)[1]
+
+
+def verify_signature(name: str, version: str, dist: dict) -> None:
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    message = f'{name}@{version}:{dist['integrity']}'.encode()
+    for sig in dist.get('signatures', []):
+        key = NPM_KEYS.get(sig.get('keyid'))
+        if key:
+            public = serialization.load_der_public_key(base64.b64decode(key))
+            public.verify(base64.b64decode(sig['sig']), message, ec.ECDSA(hashes.SHA256()))
+            return
+    raise InstallError(_tr('net.err.no_sig'))
+
+
+def _extract_sdk(blob: bytes, dest: Path) -> None:
+    total = 0
+    with tarfile.open(fileobj=io.BytesIO(blob), mode='r:gz') as tar:
+        for member in tar:
+            if member.isdir():
+                continue
+            parts = PurePosixPath(member.name).parts
+            if (not member.isfile() or len(parts) < 2 or parts[0] != 'package'
+                    or any(p == '..' or '\\' in p or ':' in p for p in parts)):
+                raise InstallError(_tr('net.err.unsafe_entry', name=repr(member.name)))
+            total += member.size
+            if total > MAX_SDK_UNPACKED:
+                raise InstallError(_tr('net.err.unpack_large'))
+            target = dest.joinpath(*parts[1:])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(tar.extractfile(member).read())
+
+
+def installed_version(sdk_dir: Path) -> str:
+    try:
+        return json.loads((sdk_dir / 'package.json').read_text('utf-8'))['version']
+    except (OSError, ValueError, KeyError):
+        return ''
+
+
+def _client():
+    return LazyHttpClient(follow_redirects=False, trust_env=False, timeout=30)
+
+
+def _latest(client) -> tuple[str, dict]:
+    meta = json.loads(_download(client, REGISTRY + PACKAGE.replace('/', '%2F'), 8 << 20))
+    version = pick_version(meta)
+    return version, meta['versions'][version]
+
+
+def check_vyla(root) -> str:
+    with closing(_client()) as client:
+        version, _release = _latest(client)
+    current = installed_version(Path(root) / 'vyla-sdk')
+    newer = not current or _version(version) > (_version(current) or ())
+    return version if newer else ''
+
+
+def install_vyla(root) -> str:
+    with _install_lock:
+        target = Path(root) / 'vyla-sdk'
+        current = installed_version(target)
+        with closing(_client()) as client:
+            version, release = _latest(client)
+            if current and _version(version) <= (_version(current) or ()):
+                ensure_node(root)
+                return current
+            if release.get('dependencies') or release.get('optionalDependencies'):
+                raise InstallError(_tr('net.err.sdk_deps'))
+            dist = release['dist']
+            verify_signature(PACKAGE, version, dist)
+            if not dist['tarball'].startswith(REGISTRY):
+                raise InstallError(_tr('net.err.not_registry'))
+            blob = _download(client, dist['tarball'], MAX_SDK_BYTES)
+        if 'sha512-' + base64.b64encode(hashlib.sha512(blob).digest()).decode() != dist['integrity']:
+            raise InstallError(_tr('net.err.sdk_hash'))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+            staged, old = Path(tmp) / 'new', Path(tmp) / 'old'
+            _extract_sdk(blob, staged)
+            if target.exists():
+                os.replace(target, old)
+            try:
+                os.replace(staged, target)
+            except OSError:
+                if old.exists():
+                    os.replace(old, target)
+                raise
+        ensure_node(root)
+        return version
+
+
+def ensure_node(root: Path) -> Path:
+    arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x64'
+    build = NODE_BUILDS.get((sys.platform, arch))
+    if not build:
+        raise InstallError(_tr('net.err.no_node', platform=sys.platform, arch=arch))
+    suffix, sha256 = build
+    exe = 'node.exe' if sys.platform == 'win32' else 'node'
+    target = Path(root) / f'node-{NODE_VERSION}' / exe
+    if target.is_file():
+        return target
+    with closing(_client()) as client:
+        blob = _download(client, f'https://nodejs.org/dist/{NODE_VERSION}/node-{NODE_VERSION}-{suffix}', 120 << 20)
+    if hashlib.sha256(blob).hexdigest() != sha256:
+        raise InstallError(_tr('net.err.node_hash'))
+    folder = f'node-{NODE_VERSION}-{suffix.removesuffix('.zip').removesuffix('.tar.gz')}'
+    if suffix.endswith('.zip'):
+        with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+            data = archive.read(f'{folder}/node.exe')
+    else:
+        with tarfile.open(fileobj=io.BytesIO(blob), mode='r:gz') as archive:
+            data = archive.extractfile(f'{folder}/bin/node').read()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_suffix('.part')
+    partial.write_bytes(data)
+    partial.chmod(0o755)
+    os.replace(partial, target)
+    return target
+
+
+def node_command(node: Path, bridge: Path, sdk: Path) -> tuple[list[str], dict]:
+    '''argv and env for the bridge. The SDK runs code scraped from websites,
+    so it gets no eval, no writes, no child processes and a bare environment.'''
+    bridge, sdk = Path(bridge).resolve(), Path(sdk).resolve()
+    argv = [str(node), '--permission', f'--allow-fs-read={sdk}', f'--allow-fs-read={bridge}',
+            '--disallow-code-generation-from-strings', str(bridge)]
+    keep = ('SYSTEMROOT', 'TEMP', 'TMP', 'TMPDIR', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY')
+    env = {k: os.environ[k] for k in keep if k in os.environ}
+    env['VYLA_SDK_PATH'] = str(sdk)
+    return argv, env

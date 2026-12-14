@@ -746,7 +746,7 @@ class MpvPlayer(QObject):
         self._set_state('stopped')
         self.status_changed.emit('loading')
         if headers or referer:
-            fields = ','.join(f'{k}: {v}' for k, v in (headers or {}).items() if v)
+            fields = ','.join(f'{k}: {v}'.replace('\r', '').replace('\n', '').replace(',', '\\,') for k, v in (headers or {}).items() if v)
             self._set_prop('http-header-fields', fields)
             self._set_prop('referrer', referer or '')
         else:
@@ -979,7 +979,7 @@ class MpvPlayer(QObject):
             item = {key: self._get_str(f'track-list/{i}/{key}') for key in _TRACK_PROPS}
             if item.get('albumart') == 'yes':
                 continue
-            item['index'] = i
+            item['index'] = int(item['id'] or 0)
             out.append(item)
         return out
 

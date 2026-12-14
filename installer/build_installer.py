@@ -92,13 +92,7 @@ def compile_exe(stem: str, meta: str) -> str:
     return built
 
 
-def build_uninstaller(base_exe: str) -> str:
-    target = os.path.join(BUILD_DIR, 'Uninstall.exe')
-    shutil.copy2(base_exe, target)
-    return target
-
-
-def build_payload(uninstaller: str) -> str:
+def build_payload() -> str:
     payload = os.path.join(BUILD_DIR, 'payload.zip')
     os.makedirs(BUILD_DIR, exist_ok=True)
     top = os.path.abspath(DIST)
@@ -111,8 +105,6 @@ def build_payload(uninstaller: str) -> str:
                     continue
                 path = os.path.join(current, name)
                 archive.write(path, os.path.relpath(path, DIST).replace('\\', '/'))
-        if os.path.isfile(uninstaller):
-            archive.write(uninstaller, 'Uninstall.exe')
     return payload
 
 
@@ -144,7 +136,7 @@ def verify(target: str) -> None:
         raise RuntimeError('payload trailer missing')
     with zipfile.ZipFile(os.path.join(BUILD_DIR, 'payload.zip')) as archive:
         names = set(archive.namelist())
-    missing = {EXE_NAME, 'Uninstall.exe'} - names
+    missing = {EXE_NAME} - names
     if missing:
         raise RuntimeError(f'payload is missing: {sorted(missing)}')
 
@@ -168,9 +160,8 @@ def main() -> int:
     meta = write_meta()
     print('[installer] compiling setup binary')
     base_exe = compile_exe(SETUP_STEM, meta)
-    uninstaller = build_uninstaller(base_exe)
     print('[installer] packing payload')
-    payload = build_payload(uninstaller)
+    payload = build_payload()
     print('[installer] assembling setup')
     target = build_installer(base_exe, payload)
     verify(target)

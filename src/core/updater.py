@@ -43,6 +43,23 @@ _MANIFEST_NAME = "update-manifest.json"
 _ERROR_LOG = "pirachest_update_error.log"
 _CACHE: dict[str, tuple[float, bytes]] = {}
 _CACHE_TTL = 300.0
+_MAX_META = 8 << 20
+
+
+class _HttpsRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.lower().startswith("https://"):
+            raise urllib.error.HTTPError(newurl, code, "Refused insecure redirect", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_HttpsRedirect)
+
+
+def _open(req, timeout):
+    if not req.full_url.lower().startswith("https://"):
+        raise ValueError("Updates require HTTPS")
+    return _OPENER.open(req, timeout=timeout)
 
 
 def _exe_name() -> str:
@@ -130,8 +147,10 @@ def _get(url: str) -> bytes:
         return hit[1]
     for attempt in (0, 1):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=_HEADERS), timeout=10) as resp:
-                data = resp.read()
+            with _open(urllib.request.Request(url, headers=_HEADERS), 10) as resp:
+                data = resp.read(_MAX_META)
+                if resp.read(1):
+                    raise RuntimeError("Update metadata is too large")
             break
         except OSError as exc:
             if attempt or (isinstance(exc, urllib.error.HTTPError) and exc.code < 500):
@@ -402,7 +421,7 @@ def _download(url: str, dest: str, expected_sha256: str | None, on_progress, is_
     last_emit = 0.0
     view = memoryview(bytearray(4 << 20))
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp, open(dest, "wb", buffering=8 << 20) as fh:
+        with _open(req, 60) as resp, open(dest, "wb", buffering=8 << 20) as fh:
             total = int(resp.headers.get("Content-Length", 0))
             while True:
                 if is_cancelled is not None and is_cancelled():
@@ -440,7 +459,7 @@ _SEG_MIN = 8 << 20
 
 def _probe_ranges(url: str) -> tuple[int, bool]:
     req = urllib.request.Request(url, headers={**_HEADERS, "Range": "bytes=0-0"})
-    with urllib.request.urlopen(req, timeout=20) as resp:
+    with _open(req, 20) as resp:
         resp.read(1)
         content_range = resp.headers.get("Content-Range", "")
         if getattr(resp, "status", 200) == 206 and "/" in content_range:
@@ -498,7 +517,7 @@ def _download_parallel(url: str, dest: str, total: int, expected: str | None, on
                     raise UpdateCancelled()
                 try:
                     req = urllib.request.Request(url, headers={**_HEADERS, "Range": f"bytes={pos}-{end}"})
-                    with urllib.request.urlopen(req, timeout=30) as resp:
+                    with _open(req, 30) as resp:
                         if getattr(resp, "status", 206) != 206:
                             raise RuntimeError("Server ignored the range request")
                         fh.seek(pos)

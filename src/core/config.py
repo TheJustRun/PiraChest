@@ -18,6 +18,11 @@ from src.core import credentials
 from src.core import system as host
 logger = logging.getLogger(__name__)
 
+def _tr(key: str, **kw) -> str:
+    from src.core.translations import tr
+    return tr(key, **kw)
+
+
 
 def _parse_version_lines(lines: list[str]) -> tuple[str, str, bool, str]:
     first = lines[0]
@@ -384,7 +389,7 @@ class Settings:
     tv_stream_clear_on_exit: bool = False
     tv_external_enabled: bool = True
     tv_vyla_enabled: bool = True
-    tv_vyla_auto_update: bool = True
+    tv_vyla_auto_update: bool = False
     tv_external_auto_setup: bool = True
     tv_external_timeout: int = 30
     tv_node_path: str = ''
@@ -814,7 +819,7 @@ def write_app_backup(path: str, categories=()) -> str:
     chosen = [c for c, _default in BACKUP_CATEGORIES if c in categories]
     target = os.path.abspath(path)
     if not chosen:
-        raise ValueError('No backup categories selected')
+        raise ValueError(_tr('backup.err.no_categories'))
     groups = wipe_targets(chosen)
     root = os.path.abspath(paths.app_data_dir)
     seen: set[str] = set()
@@ -871,10 +876,10 @@ def stage_app_backup(path: str) -> dict:
         with zipfile.ZipFile(source) as zf:
             names = set(zf.namelist())
             if 'manifest.json' not in names:
-                raise ValueError('Not a PiraChest backup')
+                raise ValueError(_tr('backup.err.not_backup', app=APP_NAME))
             manifest = json.loads(zf.read('manifest.json'))
             if not isinstance(manifest, dict) or manifest.get('format') != _APP_BACKUP_FORMAT:
-                raise ValueError('Not a PiraChest backup')
+                raise ValueError(_tr('backup.err.not_backup', app=APP_NAME))
             for name in names:
                 if not name.startswith('files/') or name.endswith('/'):
                     continue
@@ -1178,16 +1183,16 @@ def load_settings_backup(path: str) -> dict:
     try:
         size = os.path.getsize(source)
     except OSError as exc:
-        raise ValueError(f'Cannot read backup: {exc}') from exc
+        raise ValueError(_tr('backup.err.cannot_read', error=exc)) from exc
     if size > _MAX_BACKUP_BYTES:
-        raise ValueError('Backup is too large to be a settings file')
+        raise ValueError(_tr('backup.err.too_large'))
     try:
         with open(source, encoding='utf-8') as fh:
             data = json.load(fh)
     except (OSError, ValueError) as exc:
-        raise ValueError(f'Invalid settings backup: {exc}') from exc
+        raise ValueError(_tr('backup.err.invalid', error=exc)) from exc
     if not isinstance(data, dict):
-        raise ValueError('Invalid settings backup: expected a JSON object')
+        raise ValueError(_tr('backup.err.not_object'))
     raw = data.get('settings') if isinstance(data.get('settings'), dict) else data
     known = {f.name for f in fields(Settings)} - _BACKUP_LOCAL_ONLY
     base = settings.to_dict()
@@ -1199,7 +1204,7 @@ def load_settings_backup(path: str) -> dict:
         if _coerce(value, getattr(settings, key)) is not _INVALID:
             base[key] = value
     if not recognised:
-        raise ValueError('Invalid settings backup: no recognised settings found')
+        raise ValueError(_tr('backup.err.no_settings'))
     snapshot = Settings.from_dict(base).to_dict()
     logger.info('Read settings backup from %s (%d recognised fields)', source, recognised)
     return snapshot
@@ -1369,7 +1374,7 @@ def register_associations(exe_path: str | None = None) -> bool:
     app_key_path = rf'Software\Classes\Applications\{os.path.basename(exe_path)}'
     try:
         with _assoc_reg_create(rf'Software\Classes\{_PROG_ID_TORRENT}') as k:
-            _assoc_reg_set(k, '', 'PiraChest Torrent File', winreg.REG_SZ)
+            _assoc_reg_set(k, '', _tr('assoc.torrent_file', app=_APP_NAME), winreg.REG_SZ)
             _assoc_reg_set(k, 'FriendlyTypeName', _APP_NAME, winreg.REG_SZ)
         with _assoc_reg_create(rf'Software\Classes\{_PROG_ID_TORRENT}\DefaultIcon') as k:
             _assoc_reg_set(k, '', f'{quoted},0', winreg.REG_SZ)
@@ -1377,7 +1382,7 @@ def register_associations(exe_path: str | None = None) -> bool:
             _assoc_reg_set(k, '', f'{quoted} "%1"', winreg.REG_SZ)
 
         with _assoc_reg_create(rf'Software\Classes\{_PROG_ID_MAGNET}') as k:
-            _assoc_reg_set(k, '', 'PiraChest Magnet Link', winreg.REG_SZ)
+            _assoc_reg_set(k, '', _tr('assoc.magnet_link', app=_APP_NAME), winreg.REG_SZ)
             _assoc_reg_set(k, 'URL Protocol', '', winreg.REG_SZ)
         with _assoc_reg_create(rf'Software\Classes\{_PROG_ID_MAGNET}\DefaultIcon') as k:
             _assoc_reg_set(k, '', f'{quoted},0', winreg.REG_SZ)
@@ -1393,7 +1398,7 @@ def register_associations(exe_path: str | None = None) -> bool:
 
         with _assoc_reg_create(_CAPABILITIES_KEY) as k:
             _assoc_reg_set(k, 'ApplicationName', _APP_NAME, winreg.REG_SZ)
-            _assoc_reg_set(k, 'ApplicationDescription', f'{_APP_NAME} torrent client', winreg.REG_SZ)
+            _assoc_reg_set(k, 'ApplicationDescription', _tr('assoc.client_desc', app=_APP_NAME), winreg.REG_SZ)
         with _assoc_reg_create(rf'{_CAPABILITIES_KEY}\FileAssociations') as k:
             _assoc_reg_set(k, '.torrent', _PROG_ID_TORRENT, winreg.REG_SZ)
         with _assoc_reg_create(rf'{_CAPABILITIES_KEY}\URLAssociations') as k:

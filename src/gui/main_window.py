@@ -124,6 +124,7 @@ from qfluentwidgets import (
     InfoBadgePosition,
     InfoBar,
     InfoBarPosition,
+    MessageBox,
     MessageBoxBase,
     NavigationItemPosition,
     Pivot,
@@ -1152,7 +1153,7 @@ class ShaderBackgroundWidget(_GLBackground):
 
     def initializeGL(self) -> None:
         if not self._init_gl():
-            self._fail('OpenGL 3.3 core profile is not available')
+            self._fail(tr('bg.err.opengl'))
             return
         self._gl.glClearColor(0.0, 0.0, 0.0, 1.0)
         self._gl.glClear(_GL_COLOR_BUFFER_BIT)
@@ -1227,11 +1228,11 @@ class ShaderBackgroundWidget(_GLBackground):
             with open(path, 'r', encoding='utf-8', errors='replace') as f:
                 source = _translate_fragment(f.read())
         except OSError as exc:
-            self._fail(f'Shader file not found: {path} ({exc})')
+            self._fail(tr('bg.err.shader_missing', path=path, error=exc))
             return
         program, log = self._build_program(source)
         if program is None:
-            self._fail(f'Shader failed to compile:\n{(log or "unknown compile error").strip()}')
+            self._fail(tr('bg.err.shader_compile', log=(log or tr('bg.err.unknown_compile')).strip()))
             return
         if self._program is not None:
             self._program.delete_later()
@@ -1321,7 +1322,7 @@ class MediaBackgroundWidget(_GLBackground):
         elif kind == 'gif':
             movie = QMovie(path, parent=self)
             if not movie.isValid():
-                self._fail('GIF failed to load')
+                self._fail(tr('bg.err.gif'))
                 return
             self._movie = movie
             movie.frameChanged.connect(self._on_movie_frame)
@@ -1382,7 +1383,7 @@ class MediaBackgroundWidget(_GLBackground):
         if not self._attached:
             from src.core.playback.mpv import gl_get_proc_address
             if not player.attach_render(self, gl_get_proc_address) or player.software:
-                self._fail('mpv GPU render context unavailable')
+                self._fail(tr('bg.err.mpv'))
                 return
             self._attached = True
             player._rf_flip.value = 0
@@ -1470,21 +1471,21 @@ class MediaBackgroundWidget(_GLBackground):
 
     def initializeGL(self) -> None:
         if not self._init_gl():
-            self._fail('OpenGL 3.3 core profile is not available')
+            self._fail(tr('bg.err.opengl'))
             return
         self._gl.glClearColor(0.0, 0.0, 0.0, 1.0)
         self._gl.glClear(_GL_COLOR_BUFFER_BIT)
         self._blur_program, log = self._build_program(_MEDIA_BLUR_FRAG)
         if self._blur_program is None:
-            self._fail(f'Blur shader failed to compile: {log}')
+            self._fail(tr('bg.err.blur_compile', log=log))
             return
         self._blit_program, log = self._build_program(_BLIT_FRAG)
         if self._blit_program is None:
-            self._fail(f'Blit shader failed to compile: {log}')
+            self._fail(tr('bg.err.blit_compile', log=log))
             return
         self._solid_program, log = self._build_program(_SOLID_FRAG)
         if self._solid_program is None:
-            self._fail(f'Overlay shader failed to compile: {log}')
+            self._fail(tr('bg.err.overlay_compile', log=log))
             return
         aa = _shader_aa_samples()
         _report_bg_mode('OpenGL', f'media, AA={str(aa) + "x" if aa else "off"}')
@@ -1596,7 +1597,7 @@ class MediaBackgroundWidget(_GLBackground):
         self._fbo_a = QOpenGLFramebufferObject(size[0], size[1])
         self._fbo_b = QOpenGLFramebufferObject(size[0], size[1])
         if not self._fbo_a.isValid() or not self._fbo_b.isValid():
-            self._fail('Could not allocate blur framebuffers')
+            self._fail(tr('bg.err.fbo'))
             return False
         self._fbo_size = size
         return True
@@ -2621,29 +2622,25 @@ def install_global_tool_tip(app) -> None:
 class VPNDisclaimerDialog(MessageBoxBase):
     def __init__(self, parent=None):
         super().__init__(parent)
-        t = tr_or
         self.widget.setMinimumWidth(480)
         head = QHBoxLayout()
         head.setSpacing(10)
         icon = IconWidget(FluentIcon.INFO, self.widget)
         icon.setFixedSize(22, 22)
         head.addWidget(icon)
-        head.addWidget(SubtitleLabel(t('disclaimer.title', 'Privacy and legal notice'), self.widget), 1)
+        head.addWidget(SubtitleLabel(tr('disclaimer.title'), self.widget), 1)
         self.viewLayout.addLayout(head)
         self.viewLayout.setSpacing(10)
-        for key, text in (
-            ('disclaimer.safety', 'PiraChest includes privacy and security options, but no app can guarantee your safety or anonymity.'),
-            ('disclaimer.legal', 'Piracy may be illegal where you live. Use a VPN and any other protection that fits your situation. You are responsible for your own safety and for following local laws.'),
-        ):
-            label = BodyLabel(t(key, text), self.widget)
+        for key in ('disclaimer.safety', 'disclaimer.legal'):
+            label = BodyLabel(tr(key), self.widget)
             label.setWordWrap(True)
             self.viewLayout.addWidget(label)
-        etiquette = StrongBodyLabel(t('disclaimer.etiquette', "Have a pirate's etiquette and know what you're doing. This app is for the lazy, not the stupid."), self.widget)
+        etiquette = StrongBodyLabel(tr('disclaimer.etiquette'), self.widget)
         etiquette.setWordWrap(True)
         self.viewLayout.addWidget(etiquette)
-        self._chk_never_show = CheckBox(t('disclaimer.never_show', "Don't show this again"), self.widget)
+        self._chk_never_show = CheckBox(tr('disclaimer.never_show'), self.widget)
         self.viewLayout.addWidget(self._chk_never_show)
-        self.yesButton.setText(t('disclaimer.confirm', 'I understand'))
+        self.yesButton.setText(tr('disclaimer.confirm'))
         self.cancelButton.hide()
 
     def never_show_again(self) -> bool:
@@ -2667,6 +2664,7 @@ def _maybe_run_onboarding(parent: MainWindow) -> None:
     QTimer.singleShot(2500, parent, parent._freeze_gc)
     _maybe_show_vpn_disclaimer(parent)
     _idle_call(parent, 15000, parent._check_update_on_startup)
+    _idle_call(parent, 25000, parent._check_vyla_on_startup)
 
 
 def _maybe_show_vpn_disclaimer(parent: MainWindow) -> None:
@@ -2930,23 +2928,15 @@ class _DonateCoin:
 _EVM_ADDRESS = '0xD8e4d1408aF248B97C2cdCe85afbeD83e61Cc3f8'
 
 _DONATE_COINS: tuple[_DonateCoin, ...] = (
-    _DonateCoin('btc', 'BTC', 'Bitcoin', 'Bitcoin network', 'bc1qkghdq757u9lwntjr3029ljg3phwv9yffj926vv'),
-    _DonateCoin('eth', 'ETH', 'Ethereum', 'Ethereum network', _EVM_ADDRESS),
-    _DonateCoin('ltc', 'LTC', 'Litecoin', 'Litecoin network', 'Lb3qSpBgc8Bb1xAnBKpPvuCSEwFjMNeuPm'),
-    _DonateCoin('sol', 'SOL', 'Solana', 'Solana network', 'Fe1JqgUTPkq45r7aSx9BYtz2nAbH6cPMSWztBJYu7Mc8'),
-    _DonateCoin('usdc', 'USDC', 'USD Coin', 'Dollar stablecoin, EVM address', _EVM_ADDRESS, True),
-    _DonateCoin('usdt', 'USDT', 'Tether', 'Dollar stablecoin, EVM address', _EVM_ADDRESS, True),
+    _DonateCoin('btc', 'BTC', 'Bitcoin', 'donate.net_btc', 'bc1qkghdq757u9lwntjr3029ljg3phwv9yffj926vv'),
+    _DonateCoin('eth', 'ETH', 'Ethereum', 'donate.net_eth', _EVM_ADDRESS),
+    _DonateCoin('ltc', 'LTC', 'Litecoin', 'donate.net_ltc', 'Lb3qSpBgc8Bb1xAnBKpPvuCSEwFjMNeuPm'),
+    _DonateCoin('sol', 'SOL', 'Solana', 'donate.net_sol', 'Fe1JqgUTPkq45r7aSx9BYtz2nAbH6cPMSWztBJYu7Mc8'),
+    _DonateCoin('usdc', 'USDC', 'USD Coin', 'donate.net_stable', _EVM_ADDRESS, True),
+    _DonateCoin('usdt', 'USDT', 'Tether', 'donate.net_stable', _EVM_ADDRESS, True),
 )
 
 _DONATE_SELF_PAINTED = 'background: transparent; border: none;'
-
-
-def _donate_t(key: str, default: str) -> str:
-    try:
-        value = tr(key)
-    except Exception:
-        return default
-    return default if not value or value == key else value
 
 
 def _switch_ink(alpha: int) -> QColor:
@@ -3212,14 +3202,12 @@ class DonateDialog(MessageBoxBase):
             self._show_copy_idle()
 
     def _apply_locale(self) -> None:
-        self._title.setText(_donate_t('donate.title', 'Support PiraChest'))
-        self._intro.setText(_donate_t(
-            'donate.intro', "PiraChest is free. Chipping in with crypto is optional, but appreciated."))
-        self._note.setText(_donate_t('donate.verify', 'Check the coin and network before you send anything.'))
-        self._warn.setText(_donate_t(
-            'donate.stablecoin_warning',
-            'USDC and USDT exist on several networks. Confirm which one before you send.'))
-        self.yesButton.setText(_donate_t('donate.close', 'Close'))
+        self._title.setText(tr('donate.title'))
+        self._intro.setText(tr('donate.intro'))
+        self._note.setText(tr('donate.verify'))
+        self._warn.setText(tr('donate.stablecoin_warning'))
+        self.yesButton.setText(tr('donate.close'))
+        self._network.setText(tr(self._coin.network))
         self._show_copy_idle()
 
     def _load_qr(self, coin: _DonateCoin) -> QPixmap | None:
@@ -3251,8 +3239,8 @@ class DonateDialog(MessageBoxBase):
     def _show_coin(self, *, animate: bool) -> None:
         coin = self._coin
         self._name.setText(coin.name)
-        self._network.setText(coin.network)
-        self._qr.set_content(self._load_qr(coin), _donate_t('donate.qr_missing', 'No QR code for this coin'))
+        self._network.setText(tr(coin.network))
+        self._qr.set_content(self._load_qr(coin), tr('donate.qr_missing'))
         self._address.set_address(coin.address)
         self._warn.setVisible(coin.stablecoin)
         self._show_copy_idle()
@@ -3280,13 +3268,13 @@ class DonateDialog(MessageBoxBase):
 
     def _copy(self) -> None:
         QApplication.clipboard().setText(self._coin.address)
-        self._copy_btn.setText(_donate_t('donate.copied', 'Copied'))
+        self._copy_btn.setText(tr('donate.copied'))
         self._copy_btn.setIcon(themed_icon(None, FluentIcon.ACCEPT, 16))
         self._copy_timer.start(1800)
 
     def _show_copy_idle(self) -> None:
         self._copy_timer.stop()
-        self._copy_btn.setText(_donate_t('donate.copy', 'Copy address'))
+        self._copy_btn.setText(tr('donate.copy'))
         self._copy_btn.setIcon(themed_icon('download.donate_copy_address', FluentIcon.COPY, 16))
 
 
@@ -3452,11 +3440,8 @@ class MainWindow(FluentWindow):
             widget.hide()
             widget.clear()
         InfoBar.warning(
-            title=self.tr_or('notifications.opengl_missing_title', 'OpenGL not available'),
-            content=self.tr_or(
-                'notifications.opengl_missing_content',
-                'OpenGL 3.3 is missing or outdated. Update your graphics drivers; '
-                'shader and animated backgrounds are disabled and the app will not function fully as intended.'),
+            title=tr('notifications.opengl_missing_title'),
+            content=tr('notifications.opengl_missing_content'),
             orient=Qt.Orientation.Horizontal, isClosable=True,
             position=InfoBarPosition.TOP_RIGHT, duration=12000, parent=self)
 
@@ -3955,7 +3940,7 @@ class MainWindow(FluentWindow):
 
         self.home_nav_page = HomePage(self)
         self.home_nav_page.setObjectName('homePage')
-        self._nav_home = self.addSubInterface(self.home_nav_page, themed_nav_icon('nav.home', FluentIcon.HOME), 'Home', position=NavigationItemPosition.TOP)
+        self._nav_home = self.addSubInterface(self.home_nav_page, themed_nav_icon('nav.home', FluentIcon.HOME), tr('nav.home'), position=NavigationItemPosition.TOP)
 
         if settings.onboarding_completed:
             self._sync_optional_pages()
@@ -4241,8 +4226,8 @@ class MainWindow(FluentWindow):
             logger.debug('Could not clean the download-complete title', exc_info=True)
         try:
             if self._tray_icon is not None:
-                title = self.tr_or('notifications.download_complete_title', 'Download complete')
-                body = self.tr_or('notifications.download_complete_content', '{name} has finished downloading.').format(name=display_name)
+                title = tr('notifications.download_complete_title')
+                body = tr('notifications.download_complete_content').format(name=display_name)
                 self._tray_icon.showMessage(
                     title,
                     body,
@@ -4270,8 +4255,8 @@ class MainWindow(FluentWindow):
     def _on_game_install_queued(self, title: str) -> None:
         name = title or tr('download.rom_fallback')
         InfoBar.info(
-            title=self.tr_or('notifications.install_queued_title', 'Installation queued'),
-            content=self.tr_or('notifications.install_queued_content', '{name} will be installed after the current game.').format(name=name),
+            title=tr('notifications.install_queued_title'),
+            content=tr('notifications.install_queued_content').format(name=name),
             orient=Qt.Orientation.Horizontal, isClosable=True,
             position=InfoBarPosition.TOP_RIGHT, duration=5000, parent=self)
 
@@ -4281,8 +4266,8 @@ class MainWindow(FluentWindow):
         self._install_progress_ts = 0.0
         try:
             self._install_bar = InfoBar.info(
-                title=f"{self.tr_or('notifications.install_started_title', 'Installing game')} · {title}",
-                content=self.tr_or('notifications.install_preparing', 'Preparing installer…'),
+                title=f"{tr('notifications.install_started_title')} · {title}",
+                content=tr('notifications.install_preparing'),
                 orient=Qt.Orientation.Horizontal, isClosable=True,
                 position=InfoBarPosition.TOP_RIGHT, duration=-1, parent=self)
             self._install_progress_bar = ProgressBar(self)
@@ -4292,8 +4277,8 @@ class MainWindow(FluentWindow):
         except Exception:
             logger.exception('Could not show install progress')
         self._install_tray_message(
-            self.tr_or('notifications.install_started_title', 'Installing game'),
-            self.tr_or('notifications.install_started_content', '{name} is being installed.').format(name=title),
+            tr('notifications.install_started_title'),
+            tr('notifications.install_started_content').format(name=title),
             QSystemTrayIcon.MessageIcon.Information)
 
     def _on_game_install_progress(self, title: str, pct: int, status: str) -> None:
@@ -4315,8 +4300,8 @@ class MainWindow(FluentWindow):
         exe = str((record or {}).get('exe') or '')
         if not exe or not os.path.isfile(exe):
             InfoBar.warning(
-                title=self.tr_or('library.play_failed_title', 'Could not launch the game'),
-                content=self.tr_or('library.play_missing_exe', 'The game executable was not found.'),
+                title=tr('library.play_failed_title'),
+                content=tr('library.play_missing_exe'),
                 orient=Qt.Orientation.Horizontal, isClosable=True,
                 position=InfoBarPosition.TOP_RIGHT, duration=6000, parent=self)
             return
@@ -4331,7 +4316,7 @@ class MainWindow(FluentWindow):
         except Exception as exc:
             logger.exception('Could not launch installed game %s', exe)
             InfoBar.error(
-                title=self.tr_or('library.play_failed_title', 'Could not launch the game'),
+                title=tr('library.play_failed_title'),
                 content=str(exc),
                 orient=Qt.Orientation.Horizontal, isClosable=True,
                 position=InfoBarPosition.TOP_RIGHT, duration=8000, parent=self)
@@ -4340,20 +4325,20 @@ class MainWindow(FluentWindow):
         self._close_install_bar()
         title = (record or {}).get('title') or tr('download.rom_fallback')
         exe = str((record or {}).get('exe') or '')
-        content = self.tr_or('notifications.install_done_content', '{name} is ready to play.').format(name=title)
+        content = tr('notifications.install_done_content').format(name=title)
         if not exe:
-            content = self.tr_or('library.install_no_exe', 'Installed, but no game executable was detected.')
+            content = tr('library.install_no_exe')
         bar = InfoBar.success(
-            title=self.tr_or('notifications.install_done_title', 'Game installed'),
+            title=tr('notifications.install_done_title'),
             content=content,
             orient=Qt.Orientation.Horizontal, isClosable=True,
             position=InfoBarPosition.TOP_RIGHT, duration=15000, parent=self)
         if exe:
-            play = PrimaryPushButton(self.tr_or('library.play_now', 'Play now'), self)
+            play = PrimaryPushButton(tr('library.play_now'), self)
             play.clicked.connect(lambda _=False, rec=dict(record): self._launch_game_from_record(rec))
             bar.addWidget(play)
         self._install_tray_message(
-            self.tr_or('notifications.install_done_title', 'Game installed'),
+            tr('notifications.install_done_title'),
             content,
             QSystemTrayIcon.MessageIcon.Information)
         try:
@@ -4367,12 +4352,12 @@ class MainWindow(FluentWindow):
         self._close_install_bar()
         name = title or tr('download.rom_fallback')
         InfoBar.error(
-            title=self.tr_or('notifications.install_failed_title', 'Installation failed'),
+            title=tr('notifications.install_failed_title'),
             content=f'{name}: {message}',
             orient=Qt.Orientation.Horizontal, isClosable=True,
             position=InfoBarPosition.TOP_RIGHT, duration=10000, parent=self)
         self._install_tray_message(
-            self.tr_or('notifications.install_failed_title', 'Installation failed'),
+            tr('notifications.install_failed_title'),
             f'{name}: {message}',
             QSystemTrayIcon.MessageIcon.Critical)
 
@@ -4644,7 +4629,7 @@ class MainWindow(FluentWindow):
         try:
             chrome = self._chrome
             try:
-                discord_label = self.tr_or('titlebar.discord', 'Discord')
+                discord_label = tr('titlebar.discord')
             except Exception:
                 discord_label = 'Discord'
             chip = ChromeChip(discord_label, FluentIcon.CHAT, title_bar)
@@ -4674,7 +4659,7 @@ class MainWindow(FluentWindow):
         with suppress(Exception):
             discord = getattr(self, '_discord_chip', None)
             if discord is not None:
-                discord.setText(self.tr_or('titlebar.discord', 'Discord'))
+                discord.setText(tr('titlebar.discord'))
 
     def _strip_titlebar_tooltips(self) -> None:
         title_bar = getattr(self, 'titleBar', None)
@@ -4729,7 +4714,7 @@ class MainWindow(FluentWindow):
         self._tray_icon = QSystemTrayIcon(QIcon(_tray) if _tray else self.windowIcon(), self)
         self._tray_icon.setToolTip(APP_NAME)
         menu = QMenu()
-        show_action = QAction(self.tr_or('tray.show', 'Show'), self)
+        show_action = QAction(tr('tray.show'), self)
         show_action.triggered.connect(self._restore_from_tray)
         menu.addAction(show_action)
         menu.addSeparator()
@@ -4743,7 +4728,7 @@ class MainWindow(FluentWindow):
         data_action.triggered.connect(self._on_open_data_folder)
         menu.addAction(data_action)
         menu.addSeparator()
-        exit_action = QAction(self.tr_or('tray.exit', 'Exit'), self)
+        exit_action = QAction(tr('tray.exit'), self)
         exit_action.triggered.connect(self._quit_from_tray)
         menu.addAction(exit_action)
         menu.aboutToShow.connect(self._refresh_tray_menu)
@@ -4767,7 +4752,7 @@ class MainWindow(FluentWindow):
         count = self._active_download_count()
         label = tr('nav.downloads')
         if count > 0:
-            label = self.tr_or('tray.downloads_active', 'Downloads ({count} active)').format(count=count)
+            label = tr('tray.downloads_active').format(count=count)
         action.setText(label)
 
     def _tray_open(self, attr: str) -> None:
@@ -4816,11 +4801,8 @@ class MainWindow(FluentWindow):
         try:
             box = MessageBoxBase(self)
             box_layout = QVBoxLayout()
-            box_layout.addWidget(StrongBodyLabel(self.tr_or('app.close_warning_title', 'Downloads in progress')))
-            content_lbl = BodyLabel(self.tr_or(
-                'app.close_warning_content',
-                'A file is still downloading. Closing the app now can interrupt it and leave it incomplete or corrupted.'
-            ))
+            box_layout.addWidget(StrongBodyLabel(tr('app.close_warning_title')))
+            content_lbl = BodyLabel(tr('app.close_warning_content'))
             content_lbl.setWordWrap(True)
             box_layout.addWidget(content_lbl)
             box.viewLayout.addLayout(box_layout)
@@ -4833,12 +4815,12 @@ class MainWindow(FluentWindow):
                 box.yesButton.clicked.disconnect()
             with suppress(TypeError):
                 box.cancelButton.clicked.disconnect()
-            box.yesButton.setText(self.tr_or('app.close_anyway', 'Close Anyway'))
+            box.yesButton.setText(tr('app.close_anyway'))
             box.yesButton.clicked.connect(lambda: _pick('close'))
-            box.cancelButton.setText(self.tr_or('app.close_cancel', 'Keep Downloading'))
+            box.cancelButton.setText(tr('app.close_cancel'))
             box.cancelButton.clicked.connect(lambda: _pick('cancel'))
             if self._tray_icon is not None:
-                tray_btn = PushButton(self.tr_or('app.close_to_tray_instead', 'Minimize to Tray'))
+                tray_btn = PushButton(tr('app.close_to_tray_instead'))
                 tray_btn.clicked.connect(lambda: _pick('tray'))
                 button_row = None
                 try:
@@ -5728,10 +5710,10 @@ class MainWindow(FluentWindow):
             'ytPage': tr('nav.youtube'),
             'tvPageNav': tr('nav.tv'),
         }
-        default = (tr('settings.start_page_default', 'Default (Home)') if settings.home_enabled
-                   else tr('settings.start_page_default_first', 'Default (first page)'))
+        default = (tr('settings.start_page_default') if settings.home_enabled
+                   else tr('settings.start_page_default_first'))
         choices = [('home', default),
-                   ('last', tr('settings.start_page_last', 'Where you last left'))]
+                   ('last', tr('settings.start_page_last'))]
         seen = {key for key, _label in choices}
         for page in self._ordered_pages():
             name = page.objectName()
@@ -6585,21 +6567,21 @@ class MainWindow(FluentWindow):
         try:
             box = MessageBoxBase(self)
             self._shortcuts_dialog_open = True
-            box.titleLabel = StrongBodyLabel(self.tr_or('app.shortcuts_title', 'Keyboard shortcuts'), box)
+            box.titleLabel = StrongBodyLabel(tr('app.shortcuts_title'), box)
             box.viewLayout.addWidget(box.titleLabel)
             mapping = shortcut_map()
             labels = {aid: label for aid, _key, label, _attr in SHORTCUT_DEFAULTS}
             rows = [(mapping[aid].replace('+', ' + '), labels[aid]) for aid in mapping]
             rows += [
-                ('Tab / Shift + Tab', self.tr_or('app.shortcuts_tab', 'Next / previous control')),
-                ('Arrow keys', self.tr_or('app.shortcuts_arrows', 'Move between cards, scroll at the edges')),
-                ('Enter / Space', self.tr_or('app.shortcuts_open', 'Open the focused card')),
-                ('PageUp / PageDown / Home / End', self.tr_or('app.shortcuts_scroll', 'Scroll the page')),
-                ('Up / Down', self.tr_or('app.shortcuts_nav_arrows', 'Move between pages (sidebar focused)')),
-                ('Alt + Left / Right', self.tr_or('app.shortcuts_cycle', 'Previous / next page')),
-                ('Esc', self.tr_or('app.shortcuts_back', 'Back to the previous page')),
-                ('F5', self.tr_or('app.shortcuts_refresh', 'Refresh current page')),
-                ('F1', self.tr_or('app.shortcuts_help', 'Show this dialog')),
+                ('Tab / Shift + Tab', tr('app.shortcuts_tab')),
+                (tr('app.shortcuts_key_arrows'), tr('app.shortcuts_arrows')),
+                ('Enter / Space', tr('app.shortcuts_open')),
+                ('PageUp / PageDown / Home / End', tr('app.shortcuts_scroll')),
+                ('Up / Down', tr('app.shortcuts_nav_arrows')),
+                ('Alt + Left / Right', tr('app.shortcuts_cycle')),
+                ('Esc', tr('app.shortcuts_back')),
+                ('F5', tr('app.shortcuts_refresh')),
+                ('F1', tr('app.shortcuts_help')),
             ]
             for keys, desc in rows:
                 row = QHBoxLayout()
@@ -6609,7 +6591,7 @@ class MainWindow(FluentWindow):
                 row.addWidget(key_lbl)
                 row.addWidget(desc_lbl, 1)
                 box.viewLayout.addLayout(row)
-            box.yesButton.setText(self.tr_or('app.close', 'Close'))
+            box.yesButton.setText(tr('app.close'))
             box.hideCancelButton()
             box.widget.setMinimumWidth(420)
             box.exec()
@@ -6644,6 +6626,36 @@ class MainWindow(FluentWindow):
         card = SyncPromptCard(self)
         card.sync_requested.connect(self.home_page.run_sync)
         card.show_anchored(self)
+
+    def _check_vyla_on_startup(self):
+        if not settings.tv_vyla_enabled:
+            return
+        from src.core import net, worker
+        root = os.path.join(paths.app_data_dir, 'vyla')
+        fn = net.install_vyla if settings.tv_vyla_auto_update else net.check_vyla
+        done = None if settings.tv_vyla_auto_update else self._on_vyla_checked
+        worker.submit(partial(fn, root), on_done=done, on_error=self._on_vyla_error)
+
+    def _on_vyla_checked(self, version):
+        if not version or settings.tv_vyla_auto_update:
+            return
+        box = MessageBox(
+            tr('vyla.update_title'),
+            tr('vyla.update_body') + f' {version}',
+            self)
+        box.yesButton.setText(tr('vyla.update_now'))
+        box.cancelButton.setText(tr('vyla.update_later'))
+        if not box.exec():
+            return
+        from src.core import net, worker
+        root = os.path.join(paths.app_data_dir, 'vyla')
+        worker.submit(partial(net.install_vyla, root), on_done=self._on_vyla_installed, on_error=self._on_vyla_error)
+
+    def _on_vyla_installed(self, version):
+        InfoBar.success(title=tr('vyla.updated'), content=str(version), position=InfoBarPosition.TOP_RIGHT, duration=3500, parent=self)
+
+    def _on_vyla_error(self, error):
+        logger.warning('Vyla SDK check or update failed: %s', error)
 
     def _check_update_on_startup(self):
         if not settings.auto_check_updates:
@@ -6813,7 +6825,7 @@ class _ThemePickerDialog(MessageBoxBase):
         self._list.setStyleSheet(
             'QListWidget{background:transparent;border:none;outline:none;}'
             'QListWidget::item{padding:9px 12px;border-radius:6px;}')
-        entries = [('dark', 'Dark'), ('light', 'Light')]
+        entries = [('dark', tr('settings.theme_dark')), ('light', tr('settings.theme_light'))]
         for pid in all_preset_ids():
             meta = preset_meta(pid)
             if meta is not None:
@@ -6826,7 +6838,7 @@ class _ThemePickerDialog(MessageBoxBase):
             if pid == current:
                 self._list.setCurrentItem(item)
         self.viewLayout.addWidget(self._list)
-        self.yesButton.setText(tr('common.ok') if tr('common.ok') != 'common.ok' else 'OK')
+        self.yesButton.setText(tr('common.ok'))
         self._list.currentItemChanged.connect(self._preview)
         self._list.itemDoubleClicked.connect(lambda _i: self.accept())
 
@@ -7159,7 +7171,7 @@ class GlobalHotkey(QObject):
         self.error = ''
         sequence = QKeySequence(str(sequence_text or '').strip())
         if sequence.count() != 1 or sequence.isEmpty():
-            self.error = tr('sailseek.hotkey_invalid', 'Invalid shortcut')
+            self.error = tr('sailseek.hotkey_invalid')
             return False
         combo = sequence[0]
         key = int(combo.key())
@@ -7176,12 +7188,12 @@ class GlobalHotkey(QObject):
             return self._register_x11(key, char, modifiers)
         if sys.platform == 'darwin':
             return self._register_mac(key, char, modifiers)
-        self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+        self.error = tr('sailseek.hotkey_unavailable')
         return False
 
     def _register_windows(self, key: int, char: str, modifiers) -> bool:
         if _user32 is None:
-            self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+            self.error = tr('sailseek.hotkey_unavailable')
             return False
         mods = 0
         if modifiers & Qt.KeyboardModifier.ControlModifier:
@@ -7194,7 +7206,7 @@ class GlobalHotkey(QObject):
             mods |= MOD_WIN
         vk = _vk_for_key(key, char)
         if vk is None:
-            self.error = tr('sailseek.hotkey_unsupported', 'That key cannot be used as a global shortcut')
+            self.error = tr('sailseek.hotkey_unsupported')
             return False
         try:
             ok = bool(_user32.RegisterHotKey(None, self.hotkey_id, mods | MOD_NOREPEAT, int(vk)))
@@ -7203,14 +7215,14 @@ class GlobalHotkey(QObject):
             ok = False
         if not ok:
             code = ctypes.get_last_error()
-            self.error = tr('sailseek.hotkey_conflict', 'Shortcut is already in use ({code})', code=code)
+            self.error = tr('sailseek.hotkey_conflict', code=code)
             return False
         self._filter = _HotkeyFilter(self)
         app = QApplication.instance()
         if app is None:
             _user32.UnregisterHotKey(None, self.hotkey_id)
             self._filter = None
-            self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+            self.error = tr('sailseek.hotkey_unavailable')
             return False
         app.installNativeEventFilter(self._filter)
         self._registered = True
@@ -7218,24 +7230,24 @@ class GlobalHotkey(QObject):
 
     def _register_x11(self, key: int, char: str, modifiers) -> bool:
         if _x11 is None:
-            self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+            self.error = tr('sailseek.hotkey_unavailable')
             return False
         if (os.environ.get('XDG_SESSION_TYPE', '').lower() == 'wayland'
                 or os.environ.get('QT_QPA_PLATFORM', '').lower().startswith('wayland')):
-            self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+            self.error = tr('sailseek.hotkey_unavailable')
             return False
         try:
             display = _x11.XOpenDisplay(None)
         except Exception:
             display = None
         if not display:
-            self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+            self.error = tr('sailseek.hotkey_unavailable')
             return False
         root = int(_x11.XDefaultRootWindow(display))
         code = _x11_keycode(display, key, char)
         if not code:
             _x11.XCloseDisplay(display)
-            self.error = tr('sailseek.hotkey_unsupported', 'That key cannot be used as a global shortcut')
+            self.error = tr('sailseek.hotkey_unsupported')
             return False
         mods = 0
         if modifiers & Qt.KeyboardModifier.ShiftModifier:
@@ -7268,7 +7280,7 @@ class GlobalHotkey(QObject):
                 _x11.XUngrabKey(display, code, value, root)
             _x11.XSync(display, 0)
             _x11.XCloseDisplay(display)
-            self.error = tr('sailseek.hotkey_conflict', 'Shortcut is already in use ({code})', code=1)
+            self.error = tr('sailseek.hotkey_conflict', code=1)
             return False
         self._x_display = display
         self._x_root = root
@@ -7295,11 +7307,11 @@ class GlobalHotkey(QObject):
 
     def _register_mac(self, key: int, char: str, modifiers) -> bool:
         if _carbon is None:
-            self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+            self.error = tr('sailseek.hotkey_unavailable')
             return False
         code = _mac_keycode(key, char)
         if code is None:
-            self.error = tr('sailseek.hotkey_unsupported', 'That key cannot be used as a global shortcut')
+            self.error = tr('sailseek.hotkey_unsupported')
             return False
         mods = 0
         if modifiers & Qt.KeyboardModifier.ShiftModifier:
@@ -7318,7 +7330,7 @@ class GlobalHotkey(QObject):
             logger.exception('RegisterEventHotKey failed')
             status = -1
         if status != 0:
-            self.error = tr('sailseek.hotkey_conflict', 'Shortcut is already in use ({code})', code=status)
+            self.error = tr('sailseek.hotkey_conflict', code=status)
             return False
         spec = _EventTypeSpec(0x6B657962, 5)
         handler_ref = ctypes.c_void_p()
@@ -7332,7 +7344,7 @@ class GlobalHotkey(QObject):
             status = -1
         if status != 0:
             _carbon.UnregisterEventHotKey(ref)
-            self.error = tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered')
+            self.error = tr('sailseek.hotkey_unavailable')
             return False
         self._mac_ref = ref
         self._mac_handler = callback
@@ -7464,10 +7476,10 @@ class LazySailSeek(QObject):
     def register_shortcut(self) -> None:
         self._teardown_shortcut()
         if not bool(getattr(settings, 'sailseek_enabled', True)):
-            self._set_status(tr('sailseek.status_disabled', 'SailSeek is disabled'))
+            self._set_status(tr('sailseek.status_disabled'))
             return
         if self._suspended:
-            self._set_status(tr('sailseek.status_suspended', 'Shortcut paused while assigning keys'))
+            self._set_status(tr('sailseek.status_suspended'))
             return
         try:
             from .settings_page import shortcut_map
@@ -7477,22 +7489,21 @@ class LazySailSeek(QObject):
         if _global_safe(key):
             registered = self._hotkey.register(key)
             error = '' if registered else (
-                self._hotkey.error or tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered'))
+                self._hotkey.error or tr('sailseek.hotkey_unavailable'))
         else:
             registered = False
-            error = tr('sailseek.hotkey_needs_modifier',
-                       'Add Shift, Alt, or Win so this shortcut works everywhere')
+            error = tr('sailseek.hotkey_needs_modifier')
         if registered:
-            self._set_status(tr('sailseek.status_global', 'Shortcut active: {shortcut}', shortcut=key))
+            self._set_status(tr('sailseek.status_global', shortcut=key))
             return
         try:
             shortcut = QShortcut(QKeySequence(key), self._mw)
             shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
             shortcut.activated.connect(self.toggle)
             self._fallback = shortcut
-            self._set_status(tr('sailseek.status_window', 'In-app only: {error}', error=error))
+            self._set_status(tr('sailseek.status_window', error=error))
         except Exception:
-            self._set_status(tr('sailseek.status_invalid', 'Shortcut unavailable: {error}', error=error))
+            self._set_status(tr('sailseek.status_invalid', error=error))
 
     def _ensure(self):
         if self._real is None:

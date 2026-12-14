@@ -2,6 +2,8 @@ import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 
+console.log = console.info = console.debug = console.warn = console.error;
+
 let sdk = null;
 let sdkPromise = null;
 const sdkPath = process.env.VYLA_SDK_PATH || '';

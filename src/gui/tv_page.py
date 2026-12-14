@@ -1,6 +1,7 @@
 from __future__ import annotations
 import asyncio
 import datetime as _dt
+from dataclasses import asdict
 import json
 import logging
 import os
@@ -218,7 +219,7 @@ def _genre_pill(text: str, parent=None, on_click=None) -> PillPushButton:
     pill.setCheckable(False)
     if on_click is not None:
         pill.setCursor(Qt.CursorShape.PointingHandCursor)
-        pill.setToolTip(tr('tv.genre.show', default='Show titles tagged "{genre}"', genre=text))
+        pill.setToolTip(tr('tv.genre.show', genre=text))
         pill.clicked.connect(lambda _checked=False, t=text: on_click(t))
     else:
         pill.setCursor(Qt.CursorShape.ArrowCursor)
@@ -441,24 +442,23 @@ class _AddSourceDialog(MessageBoxBase):
         self.widget.setMinimumWidth(480)
         self.viewLayout.setSpacing(10)
 
-        title = SubtitleLabel(tr("tv.channels.add_source", default="Add source"), self)
-        hint = CaptionLabel(tr("tv.channels.add_source_hint",
-                               default="Add an IPTV playlist from a link or from a file on this computer."), self)
+        title = SubtitleLabel(tr("tv.channels.add_source"), self)
+        hint = CaptionLabel(tr("tv.channels.add_source_hint"), self)
         apply_label_theme(hint, "muted")
         self.viewLayout.addWidget(title)
         self.viewLayout.addWidget(hint)
 
         self._mode = Pivot(self)
-        self._mode.addItem("url", tr("tv.channels.mode_link", default="Link"), onClick=lambda: self._set_mode(0))
-        self._mode.addItem("file", tr("tv.channels.mode_file", default="Local file"), onClick=lambda: self._set_mode(1))
+        self._mode.addItem("url", tr("tv.channels.mode_link"), onClick=lambda: self._set_mode(0))
+        self._mode.addItem("file", tr("tv.channels.mode_file"), onClick=lambda: self._set_mode(1))
         self._mode.setCurrentItem("url")
         apply_pivot_theme(self._mode)
         self.viewLayout.addWidget(self._mode)
 
-        self.viewLayout.addWidget(StrongBodyLabel(tr("tv.channels.source_name", default="Name"), self))
+        self.viewLayout.addWidget(StrongBodyLabel(tr("tv.channels.source_name"), self))
         self._name_edit = LineEdit(self)
         self._name_edit.setClearButtonEnabled(True)
-        self._name_edit.setPlaceholderText(tr("tv.channels.source_name_ph", default="My playlist (optional)"))
+        self._name_edit.setPlaceholderText(tr("tv.channels.source_name_ph"))
         self.viewLayout.addWidget(self._name_edit)
 
         self._pages = QStackedWidget(self)
@@ -466,7 +466,7 @@ class _AddSourceDialog(MessageBoxBase):
         ul = QVBoxLayout(url_page)
         ul.setContentsMargins(0, 0, 0, 0)
         ul.setSpacing(6)
-        ul.addWidget(StrongBodyLabel(tr("tv.channels.source_url", default="M3U URL or path"), url_page))
+        ul.addWidget(StrongBodyLabel(tr("tv.channels.source_url"), url_page))
         self._url_edit = LineEdit(url_page)
         self._url_edit.setClearButtonEnabled(True)
         self._url_edit.setPlaceholderText("https://example.com/playlist.m3u8")
@@ -474,13 +474,13 @@ class _AddSourceDialog(MessageBoxBase):
         fl = QVBoxLayout(file_page)
         fl.setContentsMargins(0, 0, 0, 0)
         fl.setSpacing(6)
-        fl.addWidget(StrongBodyLabel(tr("tv.channels.source_file", default="Playlist file"), file_page))
+        fl.addWidget(StrongBodyLabel(tr("tv.channels.source_file"), file_page))
         row = QHBoxLayout()
         row.setSpacing(8)
         self._file_edit = LineEdit(file_page)
         self._file_edit.setReadOnly(True)
-        self._file_edit.setPlaceholderText(tr("tv.channels.source_file_ph", default="No file selected"))
-        browse = PushButton(FluentIcon.FOLDER, tr("tv.channels.browse", default="Browse"), file_page)
+        self._file_edit.setPlaceholderText(tr("tv.channels.source_file_ph"))
+        browse = PushButton(FluentIcon.FOLDER, tr("tv.channels.browse"), file_page)
         browse.clicked.connect(self._on_browse)
         row.addWidget(self._file_edit, 1)
         row.addWidget(browse)
@@ -495,8 +495,8 @@ class _AddSourceDialog(MessageBoxBase):
         self._error.hide()
         self.viewLayout.addWidget(self._error)
 
-        self.yesButton.setText(tr("tv.channels.add", default="Add"))
-        self.cancelButton.setText(tr("tv.channels.cancel", default="Cancel"))
+        self.yesButton.setText(tr("tv.channels.add"))
+        self.cancelButton.setText(tr("tv.channels.cancel"))
         self.yesButton.setEnabled(False)
         self._url_edit.textChanged.connect(self._refresh)
         self._file_edit.textChanged.connect(self._refresh)
@@ -516,7 +516,7 @@ class _AddSourceDialog(MessageBoxBase):
 
     def _on_browse(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, tr("tv.channels.browse_file", default="Import local file..."), "", "M3U (*.m3u *.m3u8)")
+            self, tr("tv.channels.browse_file"), "", "M3U (*.m3u *.m3u8)")
         if path:
             self._file_edit.setText(path)
 
@@ -525,9 +525,9 @@ class _AddSourceDialog(MessageBoxBase):
         ok = os.path.isfile(loc) if self._pages.currentIndex() == 1 else (
             loc.lower().startswith(("http://", "https://")) or os.path.isfile(loc))
         if not ok:
-            self._error.setText(tr("tv.channels.source_invalid", default="Enter a valid http(s) link or an existing file.")
+            self._error.setText(tr("tv.channels.source_invalid")
                                 if self._pages.currentIndex() == 0
-                                else tr("tv.channels.source_file_missing", default="That file doesn't exist."))
+                                else tr("tv.channels.source_file_missing"))
             self._error.show()
         return ok
 
@@ -548,25 +548,25 @@ class _ManageSourcesDialog(MessageBoxBase):
         self.changed = False
         self.widget.setMinimumWidth(460)
         self.viewLayout.setSpacing(10)
-        self.viewLayout.addWidget(SubtitleLabel(tr("tv.channels.manage_sources", default="Manage sources"), self))
-        hint = CaptionLabel(tr("tv.channels.manage_hint", default="Untick a source to hide its channels."), self)
+        self.viewLayout.addWidget(SubtitleLabel(tr("tv.channels.manage_sources"), self))
+        hint = CaptionLabel(tr("tv.channels.manage_hint"), self)
         apply_label_theme(hint, "muted")
         self.viewLayout.addWidget(hint)
 
         self._list = ListWidget(self)
         self._list.setMinimumHeight(200)
         self.viewLayout.addWidget(self._list, 1)
-        self._empty = BodyLabel(tr("tv.channels.no_sources", default="No sources added yet."), self)
+        self._empty = BodyLabel(tr("tv.channels.no_sources"), self)
         self._empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         apply_label_theme(self._empty, "muted")
         self.viewLayout.addWidget(self._empty)
 
-        self._remove_btn = PushButton(FluentIcon.DELETE, tr("tv.channels.remove_source", default="Remove selected"), self)
+        self._remove_btn = PushButton(FluentIcon.DELETE, tr("tv.channels.remove_source"), self)
         self._remove_btn.clicked.connect(self._on_remove)
         self.viewLayout.addWidget(self._remove_btn, 0, Qt.AlignmentFlag.AlignLeft)
         self._list.currentRowChanged.connect(lambda r: self._remove_btn.setEnabled(r >= 0))
 
-        self.yesButton.setText(tr("tv.channels.close", default="Done"))
+        self.yesButton.setText(tr("tv.channels.close"))
         self.cancelButton.hide()
         self._reload()
 
@@ -617,7 +617,7 @@ def _theme_color(key: str, fallback: str) -> QColor:
 class _StreamRowDelegate(TableItemDelegate):
     _LEFT = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
     _RIGHT = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-    _ALIGN = (_LEFT, _LEFT, _LEFT, _RIGHT, _RIGHT, _LEFT)
+    _ALIGN = (_LEFT, _LEFT, _LEFT, _LEFT, _RIGHT, _RIGHT, _LEFT)
 
     def sizeHint(self, option, index) -> QSize:
         return QSize(option.rect.width(), 30)
@@ -656,12 +656,13 @@ def _show_picker(dialog) -> None:
 
 class _StreamPickerDialog(MessageBoxBase):
     _COLUMNS = (
-        ("tv.stream.col_name", "Name", 0),
-        ("tv.stream.col_type", "Type", 76),
-        ("tv.stream.col_quality", "Quality", 76),
-        ("tv.stream.col_size", "Size", 84),
-        ("tv.stream.col_peers", "Peers", 64),
-        ("tv.stream.col_source", "Source", 120),
+        ("tv.stream.col_name", 0),
+        ("tv.stream.col_type", 76),
+        ("tv.stream.col_quality", 76),
+        ("tv.stream.col_language", 78),
+        ("tv.stream.col_size", 84),
+        ("tv.stream.col_peers", 64),
+        ("tv.stream.col_source", 120),
     )
 
     def __init__(self, sources: list, title: str, parent=None, action: str = "play") -> None:
@@ -672,19 +673,17 @@ class _StreamPickerDialog(MessageBoxBase):
         lay = self.viewLayout
         lay.setSpacing(8)
 
-        self.titleLabel = StrongBodyLabel(tr("tv.download.pick_title", default="Choose a source to download")
+        self.titleLabel = StrongBodyLabel(tr("tv.download.pick_title")
                                           if action == "download"
-                                          else tr("tv.stream.pick_title", default="Choose a stream"), self)
+                                          else tr("tv.stream.pick_title"), self)
         lay.addWidget(self.titleLabel)
 
         for_label = BodyLabel(title, self)
         for_label.setWordWrap(True)
         lay.addWidget(for_label)
 
-        hint = CaptionLabel(tr("tv.download.pick_hint",
-                               default="You pick exactly which files to grab on the next step.") if action == "download"
-                            else tr("tv.stream.pick_hint",
-                                    default="Direct sources start instantly. For torrents, more seeders stream more smoothly."), self)
+        hint = CaptionLabel(tr("tv.download.pick_hint") if action == "download"
+                            else tr("tv.stream.pick_hint"), self)
         hint.setWordWrap(True)
         apply_label_theme(hint, "muted")
         lay.addWidget(hint)
@@ -710,18 +709,18 @@ class _StreamPickerDialog(MessageBoxBase):
         table.viewport().setAutoFillBackground(False)
         table.setItemDelegate(_StreamRowDelegate(table))
         table.setColumnCount(len(self._COLUMNS))
-        table.setHorizontalHeaderLabels([tr(key, default=default) for key, default, _w in self._COLUMNS])
+        table.setHorizontalHeaderLabels([tr(key) for key, _w in self._COLUMNS])
         header = table.horizontalHeader()
         header.setStretchLastSection(False)
         header.setHighlightSections(False)
         header.setMinimumSectionSize(48)
         header.setFixedHeight(26)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for column, (_key, _default, width) in enumerate(self._COLUMNS[1:], start=1):
+        for column, (_key, width) in enumerate(self._COLUMNS[1:], start=1):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
             table.setColumnWidth(column, width)
             table.horizontalHeaderItem(column).setTextAlignment(
-                (Qt.AlignmentFlag.AlignRight if column in (3, 4) else Qt.AlignmentFlag.AlignLeft)
+                (Qt.AlignmentFlag.AlignRight if column in (4, 5) else Qt.AlignmentFlag.AlignLeft)
                 | Qt.AlignmentFlag.AlignVCenter)
         table.horizontalHeaderItem(0).setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         line = "rgba(255,255,255,0.10)" if dark else "rgba(0,0,0,0.10)"
@@ -751,12 +750,12 @@ class _StreamPickerDialog(MessageBoxBase):
         lay.addWidget(box, 1)
 
         if action == "download":
-            self.yesButton.setText(tr("tv.download.pick", default="Download"))
+            self.yesButton.setText(tr("tv.download.pick"))
             self.yesButton.setIcon(FluentIcon.DOWNLOAD)
         else:
-            self.yesButton.setText(tr("tv.stream.play", default="Play"))
+            self.yesButton.setText(tr("tv.stream.play"))
             self.yesButton.setIcon(_play_icon(follow=True))
-        self.cancelButton.setText(tr("tv.stream.cancel", default="Cancel"))
+        self.cancelButton.setText(tr("tv.stream.cancel"))
         self.yesButton.setFixedHeight(32)
         self.cancelButton.setFixedHeight(32)
         self.buttonGroup.setMinimumHeight(56)
@@ -778,12 +777,16 @@ class _StreamPickerDialog(MessageBoxBase):
         source_item = QTableWidgetItem(source.indexer or _SOURCE_NAMES.get(source.source, source.source or "\u2014"))
         if source.detail:
             source_item.setToolTip(source.detail)
+        language = stream_backend.language_label(source.language)
+        language_item = QTableWidgetItem(language or "\u2014")
+        language_item.setToolTip(language)
         cells = (
             name,
             type_item,
             QTableWidgetItem(source.quality or "\u2014"),
+            language_item,
             QTableWidgetItem(stream_backend.human_size(source.size) if source.size else "\u2014"),
-            QTableWidgetItem("Direct" if getattr(source, "is_direct", False)
+            QTableWidgetItem(tr("download.kind_direct") if getattr(source, "is_direct", False)
                              else (str(source.seeders) if source.seeders else "\u2014")),
             source_item,
         )
@@ -947,7 +950,7 @@ class _TorrentFilesDialog(MessageBoxBase):
         lay = self.viewLayout
         lay.setSpacing(8)
 
-        self.titleLabel = StrongBodyLabel(tr("tv.download.files_title", default="Files to download"), self)
+        self.titleLabel = StrongBodyLabel(tr("tv.download.files_title"), self)
         lay.addWidget(self.titleLabel)
 
         for_label = BodyLabel(title, self)
@@ -962,7 +965,7 @@ class _TorrentFilesDialog(MessageBoxBase):
             lay.addWidget(warning)
 
         bar = QHBoxLayout()
-        self._all_chk = CheckBox(tr("tv.download.select_all", default="Select all"), self)
+        self._all_chk = CheckBox(tr("tv.download.select_all"), self)
         self._all_chk.setChecked(True)
         self._all_chk.stateChanged.connect(self._on_select_all)
         self._count_lbl = CaptionLabel("", self)
@@ -972,18 +975,18 @@ class _TorrentFilesDialog(MessageBoxBase):
         bar.addWidget(self._count_lbl)
         lay.addLayout(bar)
 
-        tree, box = _check_tree(self, [tr("tv.download.col_file", default="File"),
-                                       tr("tv.download.col_type", default="Type"),
-                                       tr("repacks.size", default="Size")], (80, 96))
+        tree, box = _check_tree(self, [tr("tv.download.col_file"),
+                                       tr("tv.download.col_type"),
+                                       tr("repacks.size")], (80, 96))
         self._tree = tree
         tree.headerItem().setTextAlignment(2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         tree.itemChanged.connect(self._on_item_changed)
         lay.addWidget(box, 1)
         self._build_tree(entries)
 
-        self.yesButton.setText(tr("tv.download.pick", default="Download"))
+        self.yesButton.setText(tr("tv.download.pick"))
         self.yesButton.setIcon(FluentIcon.DOWNLOAD)
-        self.cancelButton.setText(tr("tv.stream.cancel", default="Cancel"))
+        self.cancelButton.setText(tr("tv.stream.cancel"))
         self.yesButton.setFixedHeight(32)
         self.cancelButton.setFixedHeight(32)
         self.buttonGroup.setMinimumHeight(56)
@@ -1052,8 +1055,8 @@ class _TorrentFilesDialog(MessageBoxBase):
     def validate(self) -> bool:
         if self.selected_indices():
             return True
-        InfoBar.warning(title=tr("tv.download.empty_title", default="Nothing selected"),
-                        content=tr("tv.download.empty_body", default="Tick at least one file to download."),
+        InfoBar.warning(title=tr("tv.download.empty_title"),
+                        content=tr("tv.download.empty_body"),
                         duration=3000, parent=self)
         return False
 
@@ -1407,7 +1410,7 @@ class _NowPlaying(QWidget):
         col.addWidget(self._name)
         col.addWidget(self._meta)
         lay.addLayout(col, 1)
-        self._live = QLabel(tr("tv.channels.live", default="LIVE"), self)
+        self._live = QLabel(tr("tv.channels.live"), self)
         self._live.setStyleSheet("background:#e5484d;color:#fff;border-radius:4px;padding:2px 8px;"
                                  "font:700 10px 'Segoe UI';")
         lay.addWidget(self._live, 0, _AL.AlignVCenter)
@@ -1422,7 +1425,7 @@ class _NowPlaying(QWidget):
         self._tile.set_channel(self._tile._name, pix)
 
     def retext(self) -> None:
-        self._live.setText(tr("tv.channels.live", default="LIVE"))
+        self._live.setText(tr("tv.channels.live"))
 
 
 class _CountryModel(QAbstractListModel):
@@ -1551,9 +1554,8 @@ class _CountrySelectionDialog(MessageBoxBase):
         lay = self.viewLayout
         lay.setSpacing(10)
 
-        title = SubtitleLabel(tr("tv.channels.select_countries", default="Select countries"), self)
-        hint = CaptionLabel(tr("tv.channels.select_countries_hint",
-                               default="Channels are only loaded after you press OK."), self)
+        title = SubtitleLabel(tr("tv.channels.select_countries"), self)
+        hint = CaptionLabel(tr("tv.channels.select_countries_hint"), self)
         apply_label_theme(hint, "muted")
         lay.addWidget(title)
         lay.addWidget(hint)
@@ -1563,13 +1565,13 @@ class _CountrySelectionDialog(MessageBoxBase):
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(8)
         self._search = SearchLineEdit(self._controls)
-        self._search.setPlaceholderText(tr("tv.channels.search_countries", default="Search countries..."))
+        self._search.setPlaceholderText(tr("tv.channels.search_countries"))
         self._search.textChanged.connect(self._on_search)
         cl.addWidget(self._search)
         row = QHBoxLayout()
         row.setSpacing(6)
-        for text, val in ((tr("tv.channels.select_all", default="Select all"), True),
-                          (tr("tv.channels.select_none", default="Select none"), False)):
+        for text, val in ((tr("tv.channels.select_all"), True),
+                          (tr("tv.channels.select_none"), False)):
             b = PushButton(text, self._controls)
             b.setAutoDefault(False)
             b.clicked.connect(lambda _=False, v=val: self._set_visible(v))
@@ -1607,7 +1609,7 @@ class _CountrySelectionDialog(MessageBoxBase):
         self._err_lbl = BodyLabel("", err)
         self._err_lbl.setWordWrap(True)
         self._err_lbl.setAlignment(_AL.AlignCenter)
-        retry = PushButton(tr("tv.channels.retry", default="Try again"), err)
+        retry = PushButton(tr("tv.channels.retry"), err)
         retry.setAutoDefault(False)
         retry.clicked.connect(self.retry_requested.emit)
         el.addWidget(self._err_lbl)
@@ -1618,8 +1620,8 @@ class _CountrySelectionDialog(MessageBoxBase):
 
 
         self._ok = self.yesButton
-        self._ok.setText(tr("tv.channels.ok", default="OK"))
-        self.cancelButton.setText(tr("tv.channels.cancel", default="Cancel"))
+        self._ok.setText(tr("tv.channels.ok"))
+        self.cancelButton.setText(tr("tv.channels.cancel"))
         self._ok.setEnabled(False)
 
     def set_loading(self) -> None:
@@ -1663,7 +1665,7 @@ class _CountrySelectionDialog(MessageBoxBase):
 
     def _update_summary(self) -> None:
         n = self._model.on.count(True)
-        self._summary.setText(tr("tv.channels.n_selected", default="{n} selected").format(n=n))
+        self._summary.setText(tr("tv.channels.n_selected").format(n=n))
         self._ok.setEnabled(n > 0)
 
     def selected_codes(self) -> list[str]:
@@ -1753,18 +1755,18 @@ class _ChannelsTab(QWidget):
         self._search.setFixedHeight(36)
         self._search.setMinimumWidth(180)
         self._search.setMaximumWidth(400)
-        self._search.setPlaceholderText(tr("tv.channels.search_placeholder", default="Search channels..."))
+        self._search.setPlaceholderText(tr("tv.channels.search_placeholder"))
         self._search.textChanged.connect(lambda _t: self._filter_timer.start())
         self._search.searchSignal.connect(self._apply_filters_now)
         self._search.clearSignal.connect(self._apply_filters_now)
         bar.addWidget(self._search, 0)
         self._countries_btn = self._tool_btn(panel, 'tv.channels_filter', _icon("GLOBE", FluentIcon.FILTER),
-                                             tr("tv.channels.select_countries", default="Select countries"),
+                                             tr("tv.channels.select_countries"),
                                              self._prompt_countries)
         self._sources_btn = self._tool_btn(panel, 'tv.channels_manage', FluentIcon.SETTING,
-                                           tr("tv.channels.sources", default="Sources"), self._show_sources_menu)
+                                           tr("tv.channels.sources"), self._show_sources_menu)
         self._refresh_btn = self._tool_btn(panel, 'tv.channels_refresh', FluentIcon.SYNC,
-                                           tr("tv.channels.refresh", default="Refresh"),
+                                           tr("tv.channels.refresh"),
                                            lambda: self._load_channels(use_cache=False))
         cluster = ToolCluster(panel)
         for b in (self._countries_btn, self._sources_btn, self._refresh_btn):
@@ -1822,7 +1824,7 @@ class _ChannelsTab(QWidget):
         lay = QVBoxLayout(panel)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
-        self._stage = _PlayerStage(tr("tv.channels.pick_hint", default="Select a channel to start watching"), panel)
+        self._stage = _PlayerStage(tr("tv.channels.pick_hint"), panel)
         self._info = _NowPlaying(panel)
         self._info.hide()
         lay.addWidget(self._stage, 1)
@@ -1915,7 +1917,7 @@ class _ChannelsTab(QWidget):
                 task["id"] = None
                 countries, sel = res
                 if not countries:
-                    dlg.set_error(tr("tv.channels.no_countries", default="No countries available."))
+                    dlg.set_error(tr("tv.channels.no_countries"))
                     return
                 dlg.set_countries(countries, set(sel) if sel is not None else None)
 
@@ -1924,7 +1926,7 @@ class _ChannelsTab(QWidget):
                     return
                 task["id"] = None
                 logger.error("Failed to load country list: %s", msg)
-                dlg.set_error(tr("tv.channels.countries_error", default="Couldn't load the country list."))
+                dlg.set_error(tr("tv.channels.countries_error"))
 
             task["id"] = _worker_module.submit(_fetch_countries, on_done=_done, on_error=_err)
 
@@ -1975,7 +1977,7 @@ class _ChannelsTab(QWidget):
             self._state = "error"
             logger.error("Channel load error: %s", msg)
             if self._all:
-                InfoBar.error(title=tr("tv.channels.load_error", default="Failed to load channels"),
+                InfoBar.error(title=tr("tv.channels.load_error"),
                               content="", parent=self.window(), duration=3000, isClosable=True)
             self._sync_view()
 
@@ -2000,10 +2002,10 @@ class _ChannelsTab(QWidget):
 
     def _populate_filters(self) -> None:
         sources = channels_backend.sources.list_sources()
-        self._fill_combo(self._source_combo, [(_ALL, tr("tv.channels.all_sources", default="All sources"))]
+        self._fill_combo(self._source_combo, [(_ALL, tr("tv.channels.all_sources"))]
                          + [(s["id"], s["name"]) for s in sources])
         self._source_combo.setVisible(len(sources) > 1)
-        self._fill_combo(self._country_combo, [(_ALL, tr("tv.channels.all_countries", default="All countries"))]
+        self._fill_combo(self._country_combo, [(_ALL, tr("tv.channels.all_countries"))]
                          + [(c, c) for c in self._countries])
         self._country_combo.setVisible(len(self._countries) > 1)
         self._refresh_groups()
@@ -2018,7 +2020,7 @@ class _ChannelsTab(QWidget):
                 groups = sorted({c["group"] for c in self._all if c.get("group")
                                  and (sf is None or c["source_id"] == sf) and (cf is None or c.get("country") == cf)})
                 self._group_cache[(sf, cf)] = groups
-        self._fill_combo(self._group_combo, [(_ALL, tr("tv.channels.all_groups", default="All groups"))]
+        self._fill_combo(self._group_combo, [(_ALL, tr("tv.channels.all_groups"))]
                          + [(g, g) for g in groups])
         self._group_combo.setVisible(bool(groups))
 
@@ -2072,25 +2074,25 @@ class _ChannelsTab(QWidget):
             except Exception:
                 saved = False
             E.show_state(FluentIcon.GLOBE,
-                         tr("tv.channels.idle_title", default="Choose countries to start"),
-                         tr("tv.channels.idle_sub", default="Nothing is loaded until you confirm your countries."),
-                         btn1=(tr("tv.channels.select_countries", default="Select countries"), self._prompt_countries),
-                         btn2=(tr("tv.channels.use_saved", default="Use saved countries"),
+                         tr("tv.channels.idle_title"),
+                         tr("tv.channels.idle_sub"),
+                         btn1=(tr("tv.channels.select_countries"), self._prompt_countries),
+                         btn2=(tr("tv.channels.use_saved"),
                                lambda: self._load_channels(use_cache=True)) if saved else None)
         elif not self._all and st == "loading":
             E.show_state(spinner=True)
         elif not self._all and st == "error":
-            E.show_state(_icon("INFO", FluentIcon.SYNC), tr("tv.channels.load_error", default="Failed to load channels"),
-                         btn1=(tr("tv.channels.retry", default="Try again"), lambda: self._load_channels(use_cache=False)))
+            E.show_state(_icon("INFO", FluentIcon.SYNC), tr("tv.channels.load_error"),
+                         btn1=(tr("tv.channels.retry"), lambda: self._load_channels(use_cache=False)))
         elif n == 0:
-            E.show_state(_icon("SEARCH", FluentIcon.FILTER), tr("tv.channels.no_results", default="No channels found"),
-                         btn1=(tr("tv.channels.clear_filters", default="Clear filters"), self._clear_filters)
+            E.show_state(_icon("SEARCH", FluentIcon.FILTER), tr("tv.channels.no_results"),
+                         btn1=(tr("tv.channels.clear_filters"), self._clear_filters)
                          if self._filters_active() else None)
         else:
             page = self._view
         self._stack.setCurrentWidget(page)
         self._footer.setVisible(bool(self._all))
-        self._count_lbl.setText(tr("tv.channels.count", default="{count} channels").format(count=f"{n:,}"))
+        self._count_lbl.setText(tr("tv.channels.count").format(count=f"{n:,}"))
         self._busy.set_active(st == "loading")
         self._refresh_btn.setEnabled(st in ("ready", "error"))
         if page is self._view:
@@ -2165,9 +2167,9 @@ class _ChannelsTab(QWidget):
 
     def _show_sources_menu(self) -> None:
         m = RoundMenu(parent=self)
-        m.addAction(Action(FluentIcon.ADD, tr("tv.channels.add_source", default="Add source"),
+        m.addAction(Action(FluentIcon.ADD, tr("tv.channels.add_source"),
                            triggered=self._on_add_source))
-        m.addAction(Action(FluentIcon.EDIT, tr("tv.channels.manage_sources", default="Manage sources"),
+        m.addAction(Action(FluentIcon.EDIT, tr("tv.channels.manage_sources"),
                            triggered=self._on_manage_sources))
         b = self._sources_btn
         m.exec(b.mapToGlobal(QPoint(0, b.height())))
@@ -2184,7 +2186,7 @@ class _ChannelsTab(QWidget):
         if accepted:
             source = dialog.result_source()
             if source is not None:
-                InfoBar.success(title=tr("tv.channels.source_added", default="Source added"),
+                InfoBar.success(title=tr("tv.channels.source_added"),
                                 content=source["name"], parent=self.window(), duration=2000, isClosable=True)
                 if self._state != "idle":
                     self._load_channels(use_cache=False)
@@ -2203,11 +2205,11 @@ class _ChannelsTab(QWidget):
 
 
     def _apply_locale(self, *_a) -> None:
-        self._search.setPlaceholderText(tr("tv.channels.search_placeholder", default="Search channels..."))
-        self._countries_btn.setToolTip(tr("tv.channels.select_countries", default="Select countries"))
-        self._sources_btn.setToolTip(tr("tv.channels.sources", default="Sources"))
-        self._refresh_btn.setToolTip(tr("tv.channels.refresh", default="Refresh"))
-        self._stage.set_hint(tr("tv.channels.pick_hint", default="Select a channel to start watching"))
+        self._search.setPlaceholderText(tr("tv.channels.search_placeholder"))
+        self._countries_btn.setToolTip(tr("tv.channels.select_countries"))
+        self._sources_btn.setToolTip(tr("tv.channels.sources"))
+        self._refresh_btn.setToolTip(tr("tv.channels.refresh"))
+        self._stage.set_hint(tr("tv.channels.pick_hint"))
         self._info.retext()
         self._sync_view()
 
@@ -2284,7 +2286,7 @@ class _TmdbItem:
     def __init__(self, raw: dict):
         self.raw = raw
         self.id = raw.get("id")
-        title = raw.get("title") or raw.get("name") or "Untitled"
+        title = raw.get("title") or raw.get("name") or tr("common.untitled")
         year = (raw.get("release_date") or raw.get("first_air_date") or "")[:4]
         self.title = f"{title} ({year})" if year else title
         self.poster_url = tmdb.image_url(raw.get("poster_path"), "w185")
@@ -2569,7 +2571,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         outer.setContentsMargins(24, 0, 24, 0)
         outer.setSpacing(8)
 
-        back_btn = PushButton(themed_icon('tv.media_back', FluentIcon.LEFT_ARROW), tr("tv.movies.back", default="Back"), self)
+        back_btn = PushButton(themed_icon('tv.media_back', FluentIcon.LEFT_ARROW), tr("tv.movies.back"), self)
         back_btn.setFixedHeight(32)
         back_btn.clicked.connect(self._on_back)
         bind_back_keys(self, self._on_back)
@@ -2608,7 +2610,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         self._poster_lbl.clicked.connect(lambda: self._poster_lbl.view(self._pending_poster_url, self._title_lbl.text()))
         cover_col.addWidget(self._poster_lbl)
 
-        self._watch_btn = _SplitPlayButton(tr("tv.watch", default="Watch"), cover)
+        self._watch_btn = _SplitPlayButton(tr("tv.watch"), cover)
         self._watch_btn.clicked.connect(self._on_watch)
         self._watch_btn.menuRequested.connect(self._show_source_menu)
         self._watch_btn.setVisible(bool(getattr(settings, "tv_stream_enabled", True)))
@@ -2635,9 +2637,9 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         apply_label_theme(self._rating_lbl, "primary_text")
         self._date_lbl = BodyLabel("", content)
         self._runtime_lbl = BodyLabel("", content)
-        meta_grid.addWidget(_meta_field(tr("tv.movies.rating", default="Rating"), self._rating_lbl, content), 0, 0)
-        meta_grid.addWidget(_meta_field(tr("tv.movies.release_date", default="Release date"), self._date_lbl, content), 0, 1)
-        meta_grid.addWidget(_meta_field(tr("tv.movies.runtime", default="Runtime"), self._runtime_lbl, content), 0, 2)
+        meta_grid.addWidget(_meta_field(tr("tv.movies.rating"), self._rating_lbl, content), 0, 0)
+        meta_grid.addWidget(_meta_field(tr("tv.movies.release_date"), self._date_lbl, content), 0, 1)
+        meta_grid.addWidget(_meta_field(tr("tv.movies.runtime"), self._runtime_lbl, content), 0, 2)
         info_col.addLayout(meta_grid)
 
         watch_row = QHBoxLayout()
@@ -2650,7 +2652,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         self._imdb_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self._imdb_url)))
         self._imdb_btn.hide()
         watch_row.addWidget(self._imdb_btn)
-        self._trailer_btn = PushButton(FluentIcon.VIDEO, tr("tv.movies.trailer", default="Trailer"), content)
+        self._trailer_btn = PushButton(FluentIcon.VIDEO, tr("tv.movies.trailer"), content)
         self._trailer_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self._trailer_url)))
         self._trailer_btn.hide()
         watch_row.addWidget(self._trailer_btn)
@@ -2669,14 +2671,14 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         self._tags_layout.addStretch(1)
         info_col.addWidget(self._tags_container)
 
-        overview_header = StrongBodyLabel(tr("tv.movies.overview", default="Overview"), content)
+        overview_header = StrongBodyLabel(tr("tv.movies.overview"), content)
         apply_label_theme(overview_header, "primary_text")
         info_col.addWidget(overview_header)
         self._overview_lbl = BodyLabel("", content)
         self._overview_lbl.setWordWrap(True)
         info_col.addWidget(self._overview_lbl)
 
-        cast_header = StrongBodyLabel(tr("tv.movies.cast", default="Cast"), content)
+        cast_header = StrongBodyLabel(tr("tv.movies.cast"), content)
         apply_label_theme(cast_header, "primary_text")
         info_col.addWidget(cast_header)
         self._cast_lbl = BodyLabel("", content)
@@ -2701,7 +2703,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         ep_layout.setContentsMargins(0, 0, 0, 0)
         ep_layout.setSpacing(6)
         season_row = QHBoxLayout()
-        _ep_header = StrongBodyLabel(tr("tv.series.episodes", default="Episodes"), self._episodes_section)
+        _ep_header = StrongBodyLabel(tr("tv.series.episodes"), self._episodes_section)
         apply_label_theme(_ep_header, "primary_text")
         season_row.addWidget(_ep_header)
         self._season_combo = ComboBox(self._episodes_section)
@@ -2726,7 +2728,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
 
         self._collection_row = _MediaRow("", "movie", self._open_related, content)
         content_layout.addWidget(self._collection_row)
-        self._recs_row = _MediaRow(tr("tv.movies.more_like_this", default="More like this"), "movie", self._open_related, content)
+        self._recs_row = _MediaRow(tr("tv.movies.more_like_this"), "movie", self._open_related, content)
         content_layout.addWidget(self._recs_row)
 
         content_layout.addStretch(1)
@@ -2839,9 +2841,9 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         writers = list(dict.fromkeys(c["name"] for c in crew if c.get("job") in ("Screenplay", "Writer", "Story") and c.get("name")))[:2]
         parts = []
         if directors:
-            parts.append(tr("tv.movies.directed_by", default="Directed by {names}", names=", ".join(directors)))
+            parts.append(tr("tv.movies.directed_by", names=", ".join(directors)))
         if writers:
-            parts.append(tr("tv.movies.written_by", default="Written by {names}", names=", ".join(writers)))
+            parts.append(tr("tv.movies.written_by", names=", ".join(writers)))
         self._crew_lbl.setText("  \u00b7  ".join(parts))
         self._crew_lbl.setVisible(bool(parts))
         recs = [r for r in (data.get("recommendations") or {}).get("results") or [] if r.get("poster_path")]
@@ -2857,7 +2859,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         parts = [p for p in (data or {}).get("parts") or [] if p.get("poster_path") and p.get("id") != own_id]
         parts = _MediaTab._filter_released(parts)
         parts.sort(key=lambda p: p.get("release_date") or "")
-        self._collection_row.set_title(data.get("name") or name or tr("tv.movies.collection", default="Collection"))
+        self._collection_row.set_title(data.get("name") or name or tr("tv.movies.collection"))
         self._collection_row.set_items(parts)
 
     def _on_back(self) -> None:
@@ -2951,10 +2953,9 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
 
     def _update_watch_label(self) -> None:
         if self._media_type == "tv":
-            self._watch_btn.setText(tr("tv.watch_episode", default="Watch S{season}E{episode}",
-                                       season=self._current_season, episode=self._current_episode))
+            self._watch_btn.setText(tr("tv.watch_episode", season=self._current_season, episode=self._current_episode))
         else:
-            self._watch_btn.setText(tr("tv.watch", default="Watch"))
+            self._watch_btn.setText(tr("tv.watch"))
 
     def _watch_later_entry(self) -> dict:
         raw = self._raw or {}
@@ -2975,8 +2976,8 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             return
         self._wl_btn.show()
         saved = watch_later_store().has(self._media_type, self._media_id)
-        self._wl_btn.set_state(saved, tr("tv.watchlater_saved", default="In watch later") if saved
-                               else tr("tv.watchlater_add", default="Watch later"))
+        self._wl_btn.set_state(saved, tr("tv.watchlater_saved") if saved
+                               else tr("tv.watchlater_add"))
 
     def _on_toggle_watch_later(self) -> None:
         if self._media_id is None:
@@ -2998,7 +2999,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         return wrapped
 
     def _on_error(self, _msg: str) -> None:
-        self._overview_lbl.setText(tr("tv.movies.load_error", default="Failed to load details"))
+        self._overview_lbl.setText(tr("tv.movies.load_error"))
 
     def _clear_tags(self) -> None:
         for tag in self._genre_tags:
@@ -3011,7 +3012,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         runtime = data.get("runtime") or (data.get("episode_run_time") or [0])[0]
         self._rating_lbl.setText(f"★ {rating:.1f}")
         self._date_lbl.setText(release)
-        self._runtime_lbl.setText(f"{runtime} min" if runtime else "—")
+        self._runtime_lbl.setText(f"{runtime}{tr('settings.suffix_min')}" if runtime else "—")
         self._overview_lbl.setText(data.get("overview") or "")
         if self._media_type == "movie":
             self._imdb_id = data.get("imdb_id") or ""
@@ -3031,7 +3032,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             self._season_combo.clear()
             for s in data.get("seasons") or []:
                 if s.get("season_number", 0) > 0:
-                    self._season_combo.addItem(s.get("name") or f"Season {s['season_number']}", userData=s["season_number"])
+                    self._season_combo.addItem(s.get("name") or tr("tv.download.season_label", season=s["season_number"]), userData=s["season_number"])
             idx = self._season_combo.findData(self._current_season)
             if idx >= 0:
                 self._season_combo.setCurrentIndex(idx)
@@ -3060,7 +3061,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
 
     def _on_credits(self, data: dict) -> None:
         cast = [c["name"] for c in (data.get("cast") or [])[:10]]
-        self._cast_lbl.setText(", ".join(cast) if cast else tr("tv.movies.no_cast", default="No cast information available"))
+        self._cast_lbl.setText(", ".join(cast) if cast else tr("tv.movies.no_cast"))
 
     def _on_thumb_ready(self, url: str, pixmap) -> None:
         if pixmap.isNull() or url != self._pending_poster_url:
@@ -3173,15 +3174,15 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         number = int(episode.get("episode_number") or 1)
         saved = watch_later_store().has(self._media_type, self._media_id, season, number)
         menu = RoundMenu(parent=self)
-        menu.addAction(Action(_play_icon(), tr("tv.stream.play", default="Play"),
+        menu.addAction(Action(_play_icon(), tr("tv.stream.play"),
                               triggered=lambda: self._on_episode_clicked(episode)))
         menu.addAction(Action(themed_icon('tv.watchlater', FluentIcon.HEART),
-                              tr("tv.watchlater_episode_remove", default="Remove episode from watch later") if saved
-                              else tr("tv.watchlater_episode_add", default="Add episode to watch later"),
+                              tr("tv.watchlater_episode_remove") if saved
+                              else tr("tv.watchlater_episode_add"),
                               triggered=lambda: self._toggle_episode_watch_later(episode)))
         menu.addSeparator()
         menu.addAction(Action(FluentIcon.DOWNLOAD,
-                              tr("tv.download.episode", default="Download this episode..."),
+                              tr("tv.download.episode"),
                               triggered=lambda: self._on_download(episode=episode)))
         menu.exec(pos)
 
@@ -3212,13 +3213,13 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         if self._media_id is None or self._download_task_id is not None:
             return
         if self._manager() is None:
-            InfoBar.error(title=tr("tv.download.failed_title", default="Download failed"),
-                          content=tr("tv.download.no_manager", default="The download manager is not available."),
+            InfoBar.error(title=tr("tv.download.failed_title"),
+                          content=tr("tv.download.no_manager"),
                           duration=5000, parent=self)
             return
         if not (self._imdb_id or title):
-            InfoBar.warning(title=tr("tv.stream.no_imdb_title", default="Cannot search streams"),
-                            content=tr("tv.stream.no_imdb_body", default="This title has no name to look up."),
+            InfoBar.warning(title=tr("tv.stream.no_imdb_title"),
+                            content=tr("tv.stream.no_imdb_body"),
                             duration=4000, parent=self)
             return
         tv = self._media_type == "tv"
@@ -3228,9 +3229,10 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
 
         def _done(sources: list) -> None:
             self._download_idle()
+            sources = [s for s in sources if not getattr(s, "is_direct", False)]
             if not sources:
-                InfoBar.warning(title=tr("tv.stream.none_title", default="No streams found"),
-                                content=tr("tv.stream.none_body", default="No playable sources were found for this title."),
+                InfoBar.warning(title=tr("tv.download.torrent_only_title"),
+                                content=tr("tv.download.torrent_only_body"),
                                 duration=5000, parent=self)
                 return
             def _pick() -> None:
@@ -3259,7 +3261,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
 
     def _download_error(self, message: str) -> None:
         self._download_idle()
-        InfoBar.error(title=tr("tv.download.failed_title", default="Download failed"),
+        InfoBar.error(title=tr("tv.download.failed_title"),
                       content=str(message), duration=6000, parent=self)
 
     def _download_source(self, source, label: str, season: Optional[int], number: Optional[int]) -> None:
@@ -3272,8 +3274,8 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             self._download_idle()
             entries = _torrent_file_entries(files or [])
             if not entries:
-                InfoBar.warning(title=tr("tv.download.no_files_title", default="Nothing to download"),
-                                content=tr("tv.download.no_files_body", default="This torrent has no matching video file."),
+                InfoBar.warning(title=tr("tv.download.no_files_title"),
+                                content=tr("tv.download.no_files_body"),
                                 duration=5000, parent=self)
                 return
             if season is None:
@@ -3286,8 +3288,8 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
                 matched = [e for e in entries if e["season"] in (None, season) and e["episode"] == number]
                 matched = matched or (entries if len(entries) == 1 else [])
                 if not matched:
-                    InfoBar.warning(title=tr("tv.download.no_files_title", default="Nothing to download"),
-                                    content=tr("tv.download.no_episode_body", default="This torrent doesn't contain that episode."),
+                    InfoBar.warning(title=tr("tv.download.no_files_title"),
+                                    content=tr("tv.download.no_episode_body"),
                                     duration=5000, parent=self)
                     return
                 ids = [max(matched, key=lambda e: e["size"])["index"] + 1]
@@ -3301,7 +3303,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
                 logger.exception("Could not queue the download")
                 self._download_error(f"{type(exc).__name__}: {exc}")
                 return
-            InfoBar.success(title=tr("tv.download.queued_title", default="Download queued"),
+            InfoBar.success(title=tr("tv.download.queued_title"),
                             content=label, duration=3000, parent=self)
 
         self._set_streaming(True)
@@ -3317,24 +3319,21 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         parent = self.window()
         box = MessageBoxBase(parent)
         box.titleLabel = SubtitleLabel(
-            tr("tv.download.ffmpeg_title", default="ffmpeg is required"), box)
+            tr("tv.download.ffmpeg_title"), box)
         box.viewLayout.addWidget(box.titleLabel)
-        content = CaptionLabel(tr(
-            "tv.download.ffmpeg_body",
-            default="This DASH stream needs ffmpeg to download. Download it now? "
-                    "The download is about 70 MB."), box)
+        content = CaptionLabel(tr("tv.download.ffmpeg_body"), box)
         content.setWordWrap(True)
         box.viewLayout.addWidget(content)
-        box.yesButton.setText(tr("tv.download.ffmpeg_install", default="Download ffmpeg"))
-        box.cancelButton.setText(tr("common.cancel", default="Cancel"))
+        box.yesButton.setText(tr("tv.download.ffmpeg_install"))
+        box.cancelButton.setText(tr("common.cancel"))
         if not box.exec():
             return False
 
         from PySide6.QtWidgets import QProgressDialog
         dialog = QProgressDialog(
-            tr("tv.download.ffmpeg_progress", default="Downloading ffmpeg..."),
-            tr("common.cancel", default="Cancel"), 0, 100, parent)
-        dialog.setWindowTitle(tr("tv.download.ffmpeg_title", default="ffmpeg is required"))
+            tr("tv.download.ffmpeg_progress"),
+            tr("common.cancel"), 0, 100, parent)
+        dialog.setWindowTitle(tr("tv.download.ffmpeg_title"))
         dialog.setWindowModality(Qt.WindowModality.WindowModal)
         dialog.setMinimumDuration(0)
         dialog.setAutoClose(False)
@@ -3355,9 +3354,8 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             if state["cancelled"]:
                 return
             InfoBar.success(
-                title=tr("tv.download.ffmpeg_ready", default="ffmpeg installed"),
-                content=tr("tv.download.ffmpeg_ready_body",
-                           default="The DASH download is starting."),
+                title=tr("tv.download.ffmpeg_ready"),
+                content=tr("tv.download.ffmpeg_ready_body"),
                 duration=2500, parent=parent)
             self._start_direct_download(source)
 
@@ -3366,7 +3364,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             if state["cancelled"]:
                 return
             InfoBar.error(
-                title=tr("tv.download.ffmpeg_failed", default="Could not install ffmpeg"),
+                title=tr("tv.download.ffmpeg_failed"),
                 content=str(message), duration=6000, parent=parent)
 
         progress = _worker_module.wrap_callback(dialog, _progress)
@@ -3404,7 +3402,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         try:
             os.makedirs(dest_dir, exist_ok=True)
         except OSError as exc:
-            InfoBar.error(title=tr("tv.download.failed_title", default="Download failed"),
+            InfoBar.error(title=tr("tv.download.failed_title"),
                           content=str(exc), duration=5000, parent=self)
             return
         extension = ".ts" if ".m3u8" in source.url.lower() else ".mp4"
@@ -3427,8 +3425,8 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         )
         manager.register_external_cancel(item_id, lambda tid=task_id: _worker_module.cancel(tid))
         InfoBar.success(
-            title=tr("tv.download.queued_title", default="Download queued"),
-            content=tr("tv.download.queued_direct", default="The direct stream was added to Downloads."),
+            title=tr("tv.download.queued_title"),
+            content=tr("tv.download.queued_direct"),
             duration=2500, parent=self.window())
 
     def _episode_target(self) -> Optional[tuple[int, int]]:
@@ -3451,11 +3449,11 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         if self._media_id is None or not getattr(settings, "tv_stream_enabled", True):
             return
         menu = RoundMenu(parent=self)
-        pick = Action(FluentIcon.MENU, tr("tv.stream.pick_title", default="Choose a stream"), menu)
+        pick = Action(FluentIcon.MENU, tr("tv.stream.pick_title"), menu)
         pick.triggered.connect(lambda _=False: self._open_stream_picker(force_picker=True))
         menu.addAction(pick)
         menu.addSeparator()
-        download = Action(FluentIcon.DOWNLOAD, tr("tv.download.choose", default="Download..."), menu)
+        download = Action(FluentIcon.DOWNLOAD, tr("tv.download.choose"), menu)
         download.triggered.connect(lambda _=False: self._on_download())
         menu.addAction(download)
         menu.closedSignal.connect(menu.deleteLater)
@@ -3476,11 +3474,20 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             return
         if not self._imdb_id and not self._title_lbl.text():
             self._picker_forced = False
-            InfoBar.warning(title=tr("tv.stream.no_imdb_title", default="Cannot search streams"),
-                            content=tr("tv.stream.no_imdb_body", default="This title has no name to look up."),
+            InfoBar.warning(title=tr("tv.stream.no_imdb_title"),
+                            content=tr("tv.stream.no_imdb_body"),
                             duration=4000, parent=self)
             return
         target = self._episode_target()
+        if not force_picker and not refresh and getattr(self, "_resume_explicit", False):
+            self._stream_episode = target
+            cached = self._cached_source()
+            if cached is not None:
+                self._auto_pick = False
+                self._cached_try = cached
+                self._stream_sources, self._streams_full = [cached], False
+                self._play_source(cached)
+                return
         if (self._stream_sources and target == self._stream_episode and not refresh
                 and (self._streams_full or not force_picker)):
             forced, self._picker_forced = force_picker or self._picker_forced, False
@@ -3501,9 +3508,8 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             forced, self._picker_forced = self._picker_forced, False
             if not self._stream_sources:
                 self._auto_pick = False
-                InfoBar.warning(title=tr("tv.stream.none_title", default="No streams found"),
-                                content=tr("tv.stream.none_body",
-                                           default="No playable sources were found for this title."),
+                InfoBar.warning(title=tr("tv.stream.none_title"),
+                                content=tr("tv.stream.none_body"),
                                 duration=5000, parent=self)
                 return
             self._pick_from_sources(forced)
@@ -3514,7 +3520,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             self._auto_pick = False
             self._picker_forced = False
             self._set_streaming(False)
-            InfoBar.error(title=tr("tv.stream.search_failed", default="Source search failed"),
+            InfoBar.error(title=tr("tv.stream.search_failed"),
                           content=str(message), duration=6000, parent=self)
 
         self._source_task_id = _worker_module.submit_coro(
@@ -3537,8 +3543,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             return
         title = self._title_lbl.text()
         if self._stream_episode:
-            title = tr("tv.stream.pick_for", default="{title} (S{season}E{episode})",
-                       title=title, season=self._stream_episode[0], episode=self._stream_episode[1])
+            title = tr("tv.stream.pick_for", title=title, season=self._stream_episode[0], episode=self._stream_episode[1])
         old = getattr(self, "_picker", None)
         if old is not None and _qt_is_valid(old) and old.isVisible():
             return
@@ -3563,6 +3568,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         if not auto:
             self._tried_sources.clear()
         self._tried_sources.add(id(source))
+        self._played = (self._resume_key(), source)
         from src.core.cache import trim_stream_cache
         _worker_module.submit(trim_stream_cache, priority=_worker_module.Priority.LOW)
         self._active_source = None
@@ -3620,7 +3626,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
                     source.magnet, episode=episode, cancel=lambda: gen != self._play_gen)
                 link = next((item for item in resolution.links if item.url), None)
                 if link is None:
-                    raise DebridError("The debrid provider returned no playable link.")
+                    raise DebridError(tr("tv.debrid.no_link"))
                 return link.url, link.path
             finally:
                 service.close()
@@ -3641,9 +3647,8 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             logger.warning("Debrid stream failed: %s", message)
             if getattr(settings, "debrid_fallback", True):
                 InfoBar.warning(
-                    title=tr("tv.stream.debrid_fallback_title", default="Debrid unavailable"),
-                    content=tr("tv.stream.debrid_fallback_body",
-                               default="Falling back to peer-to-peer streaming..."),
+                    title=tr("tv.stream.debrid_fallback_title"),
+                    content=tr("tv.stream.debrid_fallback_body"),
                     duration=3500, parent=self)
                 self._play_torrent_source(source)
                 return
@@ -3656,7 +3661,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             from src.core.tv.torrent_stream import get_streamer
         except Exception as exc:
             logger.exception("Could not load the streaming engine")
-            InfoBar.error(title=tr("tv.stream.failed_title", default="Stream failed"),
+            InfoBar.error(title=tr("tv.stream.failed_title"),
                           content=str(exc), duration=6000, parent=self)
             return
         self._active_source = source
@@ -3695,23 +3700,31 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         self._debrid_playback = False
         if engine is not None:
             _stop_engine_async(engine, session)
+        cached, self._cached_try = getattr(self, "_cached_try", None), None
+        if cached is not None and self._played[1] is cached:
+            QSettings("PiraChest", "TVResume").remove(f"src:{self._resume_key()}")
+            self._stream_sources = []
+            self._auto_pick = self._resume_explicit = True
+            self._open_stream_picker()
+            return
         nxt = next((src for src in self._stream_sources if id(src) not in self._tried_sources), None)
         if nxt is not None and len(self._tried_sources) < 4 and getattr(settings, "tv_stream_fallback", True):
-            InfoBar.warning(title=tr("tv.stream.retry_title", default="Source didn't respond"),
-                            content=tr("tv.stream.retry_body", default="Trying the next source..."),
+            InfoBar.warning(title=tr("tv.stream.retry_title"),
+                            content=tr("tv.stream.retry_body"),
                             duration=3000, parent=self)
             self._play_source(nxt, auto=True)
             return
         self._player_widget.hide()
-        InfoBar.error(title=tr("tv.stream.failed_title", default="Stream failed"),
-                      content=message or tr("tv.stream.stopped", default="The stream stopped."),
+        InfoBar.error(title=tr("tv.stream.failed_title"),
+                      content=message or tr("tv.stream.stopped"),
                       duration=8000, parent=self)
 
     def _on_player_error(self, message: str) -> None:
         source = self._active_source
         if source is None or not (getattr(source, "is_direct", False) or self._debrid_playback):
             return
-        if not getattr(settings, "tv_stream_fallback", True):
+        cached = getattr(self, "_cached_try", None)
+        if source is not cached and not getattr(settings, "tv_stream_fallback", True):
             return
         self._active_source = None
         self._player_widget.stop()
@@ -3741,18 +3754,25 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             progress = float(status.get("progress") or 0)
             peers = int(status.get("peers") or 0)
             if self._connect_ticks > 2 * int(getattr(settings, "tv_stream_connect_timeout", 60)) and progress <= 0 and peers == 0:
-                self._stream_failed(tr("tv.stream.no_peers", default="No peers found for this source."))
+                self._stream_failed(tr("tv.stream.no_peers"))
                 return
-            label = (tr("tv.stream.buffering", default="Buffering...") if state == "buffering"
-                     else tr("tv.stream.connecting", default="Connecting to peers..."))
+            label = (tr("tv.stream.buffering") if state == "buffering"
+                     else tr("tv.stream.connecting"))
             rate = stream_backend.human_size(int(status.get("rate") or 0))
             self._stream_status.setText(
-                f"{label} · {int(round(progress * 100))}% · {rate}/s · {peers} {tr('tv.stream.peers', default='peers')}")
+                f"{label} · {int(round(progress * 100))}% · {rate}/s · {peers} {tr('tv.stream.peers')}")
 
 
     def _resume_key(self) -> str:
         ep = self._stream_episode or (0, 0)
         return f"{self._media_type}:{self._media_id}:{ep[0]}:{ep[1]}"
+
+    def _cached_source(self):
+        raw = QSettings("PiraChest", "TVResume").value(f"src:{self._resume_key()}", "")
+        try:
+            return stream_backend.StreamSource(**json.loads(raw)) if raw else None
+        except (TypeError, ValueError):
+            return None
 
     def _save_resume(self) -> None:
         if self._media_id is None or not self._player_widget.has_media():
@@ -3761,6 +3781,11 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         pos = self._player_widget.position_ms()
         dur = self._player_widget._player.duration()
         key = self._resume_key()
+        if pos <= 0:
+            return
+        played = getattr(self, "_played", None)
+        if played and played[0] == key:
+            qs.setValue(f"src:{key}", json.dumps(asdict(played[1])))
         self._record_continue(key, pos, dur)
         if not getattr(settings, "tv_stream_resume", True):
             return
@@ -3813,8 +3838,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             return
         title = self._title_lbl.text()
         if self._stream_episode:
-            title = tr("tv.stream.pick_for", default="{title} (S{season}E{episode})",
-                       title=title, season=self._stream_episode[0], episode=self._stream_episode[1])
+            title = tr("tv.stream.pick_for", title=title, season=self._stream_episode[0], episode=self._stream_episode[1])
         start = 0
         explicit = getattr(self, "_resume_explicit", False)
         self._resume_explicit = False
@@ -3978,7 +4002,7 @@ _SERIES_CATEGORIES = (
 
 class _MediaTab(MediaPageBase):
     _wrap = staticmethod(_TmdbItem)
-    _SEARCH_PH = ("tv.movies.search_placeholder", "Search movies, shows...")
+    _SEARCH_PH = "tv.movies.search_placeholder"
 
     def _create_details(self) -> QWidget:
         return _MediaDetailsView(self)
@@ -4023,7 +4047,7 @@ class _MediaTab(MediaPageBase):
         browse_layout.setSpacing(12)
 
         self._search_box = SearchLineEdit(self._browse_page)
-        self._search_box.setPlaceholderText(tr(self._SEARCH_PH[0], default=self._SEARCH_PH[1]))
+        self._search_box.setPlaceholderText(tr(self._SEARCH_PH))
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
         self._search_timer.setInterval(400)
@@ -4060,10 +4084,10 @@ class _MediaTab(MediaPageBase):
         self._refresh_btn = TransparentToolButton(FluentIcon.SYNC, self._browse_page)
         apply_tool_button_theme(self._refresh_btn)
         self._refresh_btn.setFixedSize(32, 32)
-        self._refresh_btn.setToolTip(tr("tv.refresh", default="Refresh"))
+        self._refresh_btn.setToolTip(tr("tv.refresh"))
         self._refresh_btn.clicked.connect(self.refresh)
         cluster.addWidget(self._refresh_btn)
-        self._dice_btn = _DiceButton(tr("tv.random", default="Surprise me"), self._browse_page)
+        self._dice_btn = _DiceButton(tr("tv.random"), self._browse_page)
         self._dice_btn.clicked.connect(self._surprise_me)
         cluster.addWidget(self._dice_btn)
         search_row.addWidget(cluster)
@@ -4086,13 +4110,13 @@ class _MediaTab(MediaPageBase):
         apply_tool_button_theme(self._genre_add)
         self._genre_add.setFixedSize(24, 24)
         self._genre_add.setIconSize(QSize(12, 12))
-        self._genre_add.setToolTip(tr('tv.genre.add', default='Add or remove genres'))
+        self._genre_add.setToolTip(tr('tv.genre.add'))
         self._genre_add.clicked.connect(lambda _c=False: self._open_genre_menu())
         self._genre_clear = TransparentToolButton(FluentIcon.CLOSE, self._genre_bar)
         apply_tool_button_theme(self._genre_clear)
         self._genre_clear.setFixedSize(24, 24)
         self._genre_clear.setIconSize(QSize(12, 12))
-        self._genre_clear.setToolTip(tr('tv.genre.back', default='Back to browsing'))
+        self._genre_clear.setToolTip(tr('tv.genre.back'))
         self._genre_clear.clicked.connect(lambda _c=False: self._clear_genres())
         bar_row.addWidget(self._genre_hint)
         bar_row.addLayout(self._genre_pill_row)
@@ -4129,7 +4153,7 @@ class _MediaTab(MediaPageBase):
 
         self._category_rows: dict[str, _MediaRow] = {}
         for key, title_key in categories:
-            row = _MediaRow(tr(title_key, default=key.replace("_", " ").title()), media_type, self._open_details, rows_inner, self._wrap)
+            row = _MediaRow(tr(title_key), media_type, self._open_details, rows_inner, self._wrap)
             row.context_requested.connect(self._on_card_menu)
             self._category_rows[key] = row
             self._rows_layout.addWidget(row)
@@ -4147,8 +4171,8 @@ class _MediaTab(MediaPageBase):
         self._search_grid.near_bottom.connect(self._on_genre_near_bottom)
         self._search_grid.hide()
         self._view_btn = ViewModeButton(self._search_grid, parent=self._browse_page,
-                                        list_tip=tr("tv.list_view", default="List view"),
-                                        grid_tip=tr("tv.grid_view", default="Grid view"))
+                                        list_tip=tr("tv.list_view"),
+                                        grid_tip=tr("tv.grid_view"))
         apply_tool_button_theme(self._view_btn)
         self._view_btn.hide()
         search_row.addWidget(self._view_btn)
@@ -4258,7 +4282,7 @@ class _MediaTab(MediaPageBase):
             self._search_task_id = None
             self._ring.set_active(False)
             self._status_lbl.show()
-            self._status_lbl.setText(tr("tv.movies.load_error", default="Failed to load"))
+            self._status_lbl.setText(tr("tv.movies.load_error"))
             logger.error("%s search error: %s", self._media_type, msg)
 
         self._search_task_id = self._start_search(self._query, _on_done, _on_error)
@@ -4325,7 +4349,7 @@ class _MediaTab(MediaPageBase):
         if self._stack.currentWidget() is not self._browse_page:
             self._show_grid()
         if not tags:
-            self._set_genre_status(tr('tv.genre.hint', default='Type genres after "tag:", e.g.  tag:action, mystery  then press Enter.'))
+            self._set_genre_status(tr('tv.genre.hint'))
             return
         self._genre_seq += 1
         seq = self._genre_seq
@@ -4333,7 +4357,7 @@ class _MediaTab(MediaPageBase):
         want_inc, self._want_exc = split_tags(tags)
         tags = want_inc + self._want_exc
         self._clear_genre_suggestions()
-        self._set_genre_status(tr('tv.genre.looking_up', default='Looking up genres\u2026'))
+        self._set_genre_status(tr('tv.genre.looking_up'))
         try:
             self._start_resolve_genres(
                 list(tags),
@@ -4347,7 +4371,7 @@ class _MediaTab(MediaPageBase):
         if seq != self._genre_seq or not _qt_is_valid(self):
             return
         logger.error("%s genre lookup failed: %s", self._media_type, message)
-        self._set_genre_status(tr('tv.genre.lookup_failed', default='Genre lookup failed. Try again in a moment.'))
+        self._set_genre_status(tr('tv.genre.lookup_failed'))
 
     def _on_genres_resolved(self, seq: int, result) -> None:
         if seq != self._genre_seq or not _qt_is_valid(self):
@@ -4360,7 +4384,7 @@ class _MediaTab(MediaPageBase):
             self._genre_pool = pool
         if not found:
             names = ', '.join(f'"{m}"' for m in missing) or 'that'
-            self._set_genre_status(tr('tv.genre.unknown', default='No genre named {names}. Check the spelling (e.g. tag:action, mystery).', names=names))
+            self._set_genre_status(tr('tv.genre.unknown', names=names))
             self._show_genre_suggestions(missing, pool)
             return
         self._set_genre_status('')
@@ -4413,7 +4437,7 @@ class _MediaTab(MediaPageBase):
             close = _suggest_genres(name, pool)
             if not close:
                 continue
-            hint = CaptionLabel(tr('tv.genre.did_you_mean', default='Did you mean, instead of "{name}":', name=name),
+            hint = CaptionLabel(tr('tv.genre.did_you_mean', name=name),
                                 self._suggest_bar)
             apply_label_theme(hint, 'muted')
             self._suggest_row.addWidget(hint)
@@ -4479,12 +4503,11 @@ class _MediaTab(MediaPageBase):
                 pill.adjustSize()
                 self._genre_pill_row.addWidget(pill)
             self._genre_hint.setText(
-                (tr('tv.genre.showing_all', default='Showing titles with all of these genres') if len(self._genre_names) > 1
-                 else tr('tv.genre.showing', default='Showing titles tagged')) if self._genre_names
-                else tr('tv.genre.hiding', default='Hiding titles tagged'))
+                (tr('tv.genre.showing_all') if len(self._genre_names) > 1
+                 else tr('tv.genre.showing')) if self._genre_names
+                else tr('tv.genre.hiding'))
             if self._genre_missing:
-                self._genre_note.setText(tr('tv.genre.ignored', default='Ignored unknown: {names}',
-                                            names=', '.join(self._genre_missing)))
+                self._genre_note.setText(tr('tv.genre.ignored', names=', '.join(self._genre_missing)))
                 self._genre_note.setVisible(True)
         self._genre_bar.setVisible(on)
 
@@ -4566,7 +4589,7 @@ class _MediaTab(MediaPageBase):
         elif added > 0:
             self._genre_stale = 0
         if self._search_grid.count_entries() == 0 and not self._genre_has_more:
-            self._set_genre_status(tr('tv.genre.empty', default='No titles found for these genres.'))
+            self._set_genre_status(tr('tv.genre.empty'))
         else:
             self._set_genre_status('')
         QTimer.singleShot(150, self._on_genre_near_bottom)
@@ -4577,7 +4600,7 @@ class _MediaTab(MediaPageBase):
         self._genre_task_id = None
         self._genre_loading = False
         logger.error("%s genre page load failed: %s", self._media_type, message)
-        self._set_genre_status(tr("tv.movies.load_error", default="Failed to load"))
+        self._set_genre_status(tr("tv.movies.load_error"))
 
     def _on_genre_near_bottom(self) -> None:
         if not (self._genre_names or self._genre_excl) or not _qt_is_valid(self) or not _qt_is_valid(self._search_grid):
@@ -4612,8 +4635,8 @@ class _MediaTab(MediaPageBase):
             self._dice_btn.set_busy(False)
             if not item:
                 InfoBar.warning(
-                    title=tr("tv.random_failed_title", default="Couldn't pick a title"),
-                    content=tr("tv.random_failed", default="Nothing came back this time. Try again in a moment."),
+                    title=tr("tv.random_failed_title"),
+                    content=tr("tv.random_failed"),
                     parent=self.window(), duration=2500, isClosable=True,
                 )
                 return
@@ -4659,7 +4682,7 @@ class _MediaTab(MediaPageBase):
 
     def _sync_watchlater_badge(self) -> None:
         n = watch_later_store().count()
-        label = tr('tv.watchlater', default='Watch later')
+        label = tr('tv.watchlater')
         self._watchlater_btn.setToolTip(f'{label} ({n})' if n else label)
         if n > 0:
             text = '99+' if n > 99 else str(n)
@@ -4688,17 +4711,17 @@ class _MediaTab(MediaPageBase):
         if not isinstance(raw, dict):
             return
         menu = RoundMenu(parent=self)
-        menu.addAction(Action(FluentIcon.VIEW, tr('tv.watchlater_open', default='Open'),
+        menu.addAction(Action(FluentIcon.VIEW, tr('tv.watchlater_open'),
                               triggered=lambda: self._open_details(raw, self._media_type)))
         if getattr(settings, 'tv_stream_enabled', True) and self._media_type == 'movie':
-            menu.addAction(Action(_play_icon(), tr('tv.stream.play', default='Play'),
+            menu.addAction(Action(_play_icon(), tr('tv.stream.play'),
                                   triggered=lambda: self._open_and_watch(raw)))
-        menu.addAction(Action(FluentIcon.DOWNLOAD, tr('tv.download.action', default='Download...'),
+        menu.addAction(Action(FluentIcon.DOWNLOAD, tr('tv.download.action'),
                               triggered=lambda: self._open_and_download(raw)))
         saved = watch_later_store().has(self._media_type, raw.get('id'))
         menu.addAction(Action(themed_icon('tv.watchlater', FluentIcon.HEART),
-                              tr('tv.watchlater_remove', default='Remove from watch later') if saved
-                              else tr('tv.watchlater_add', default='Watch later'),
+                              tr('tv.watchlater_remove') if saved
+                              else tr('tv.watchlater_add'),
                               triggered=lambda: self._toggle_card_watch_later(raw)))
         menu.exec(pos)
 
@@ -4733,10 +4756,10 @@ class _MediaTab(MediaPageBase):
         }
 
     def _apply_locale(self, *_args) -> None:
-        self._search_box.setPlaceholderText(tr(self._SEARCH_PH[0], default=self._SEARCH_PH[1]))
+        self._search_box.setPlaceholderText(tr(self._SEARCH_PH))
         self._sync_watchlater_badge()
-        self._dice_btn.setToolTip(tr("tv.random", default="Surprise me"))
-        self._genre_clear.setToolTip(tr('tv.genre.back', default='Back to browsing'))
+        self._dice_btn.setToolTip(tr("tv.random"))
+        self._genre_clear.setToolTip(tr('tv.genre.back'))
         self._sync_genre_bar()
         self._watchlater_view.apply_locale()
 
@@ -4792,7 +4815,7 @@ class _AnimeCard:
     def __init__(self, item):
         self.raw = item
         self.id = item.id
-        self.title = getattr(item, 'title', None) or "Untitled"
+        self.title = getattr(item, 'title', None) or tr("common.untitled")
         self.poster_url = getattr(item, 'artwork_url', None)
         self.subtitle = " \u00b7 ".join(str(v) for v in (getattr(item, 'format', None), getattr(item, 'year', None)) if v)
 
@@ -4911,18 +4934,16 @@ def _not_aired_label(pending: dict) -> str:
     when = pending.get("airingAt")
     if when:
         text = locale.toString(QDateTime.fromSecsSinceEpoch(int(when)), QLocale.FormatType.ShortFormat)
-        return tr("anime.not_aired_since", default="Not aired yet - the first episode arrives {date}.",
-                  date=text)
+        return tr("anime.not_aired_since", date=text)
     start = pending.get("startDate") or {}
     if start.get("year") and start.get("month") and start.get("day"):
         text = locale.toString(QDate(start["year"], start["month"], start["day"]),
                                QLocale.FormatType.ShortFormat)
-        return tr("anime.not_aired_since", default="Not aired yet - the first episode arrives {date}.",
-                  date=text)
+        return tr("anime.not_aired_since", date=text)
     year = start.get("year") or pending.get("year")
     if year:
-        return tr("anime.not_aired_year", default="Not aired yet - expected in {year}.", year=year)
-    return tr("anime.not_aired", default="This anime hasn't aired yet.")
+        return tr("anime.not_aired_year", year=year)
+    return tr("anime.not_aired")
 
 async def _load_stream(provider: str, anilist_id: Any, audio: str, episode_number: Any) -> dict:
     path = f"/watch/{provider}/{anilist_id}/{audio}/{provider}-{episode_number}"
@@ -4937,12 +4958,16 @@ def _is_movie(fmt: Any) -> bool:
     return str(fmt or '').strip().upper() == 'MOVIE'
 
 
-def _episode_number_label(n: Any) -> str:
+def _episode_number(n: Any) -> str:
     try:
         f = float(n)
-        return f"Episode {int(f)}" if f.is_integer() else f"Episode {f}"
+        return str(int(f)) if f.is_integer() else str(f)
     except (TypeError, ValueError):
-        return f"Episode {n}"
+        return str(n)
+
+
+def _episode_number_label(n: Any) -> str:
+    return tr("anime.episode_n", number=_episode_number(n))
 
 def _episode_key_number(value: Any) -> Any:
     try:
@@ -5006,11 +5031,11 @@ class _AnimeEpisodeCard(_LeftClickCard):
         self._thumb.setScaledContents(True)
         self._thumb.setStyleSheet(f"background: {palette()['poster_fallback_bg']}; border-radius: 6px;")
         lay.addWidget(self._thumb)
-        num = _episode_number_label(ep.get("number")).replace("Episode ", "")
+        num = _episode_number(ep.get("number"))
         title = (ep.get("title") or "").strip()
         if re.fullmatch(r"(?i)(?:episode|ep\.?)\s*#?\s*\d+(?:\.\d+)?", title):
             title = ""
-        lbl = CaptionLabel(f"{num}. {title}" if title else f"Episode {num}", self)
+        lbl = CaptionLabel(f"{num}. {title}" if title else tr("anime.episode_n", number=num), self)
         lbl.setWordWrap(True)
         lbl.setMaximumHeight(32)
         apply_label_theme(lbl, "muted")
@@ -5030,6 +5055,11 @@ class _AnimeEpisodeCard(_LeftClickCard):
 
 def _sanitize_filename(name: str) -> str:
     return _SANITIZE_FILENAME_RE.sub("_", str(name)).strip() or "unknown"
+
+def _require_web_url(url: str) -> None:
+    if not str(url).lower().startswith(("http://", "https://")):
+        raise RuntimeError(tr("tv.hls.bad_url"))
+
 
 def _resolve_ffmpeg() -> Optional[str]:
     found = shutil.which("ffmpeg")
@@ -5072,10 +5102,10 @@ def _download_hls_pure(url: str, referer: Optional[str], headers: dict, dest_pat
             r.raise_for_status()
             for chunk in r.iter_bytes(1 << 16):
                 if is_cancelled and is_cancelled():
-                    raise RuntimeError("Cancelled")
+                    raise RuntimeError(tr("common.cancelled"))
                 buf.extend(chunk)
                 if len(buf) > limit:
-                    raise RuntimeError("HLS resource is too large")
+                    raise RuntimeError(tr("tv.hls.resource_large"))
         return bytes(buf)
 
     def _text(u: str) -> str:
@@ -5170,7 +5200,7 @@ def _download_hls_pure(url: str, referer: Optional[str], headers: dict, dest_pat
 
     map_url, map_key, map_iv, seg_urls = _parse_media(url, master)
     if not seg_urls:
-        raise RuntimeError("No segments found in HLS playlist")
+        raise RuntimeError(tr("tv.hls.no_segments"))
 
     key_cache: dict[str, bytes] = {}
     cipher_cls = None
@@ -5193,7 +5223,7 @@ def _download_hls_pure(url: str, referer: Optional[str], headers: dict, dest_pat
                     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
                     cipher_cls = "cryptography"
                 except ImportError:
-                    raise RuntimeError("Encrypted stream requires the pycryptodome or cryptography package") from None
+                    raise RuntimeError(tr("tv.hls.needs_crypto")) from None
         if cipher_cls == "pycryptodome":
             out = AES.new(_key(key_u), AES.MODE_CBC, iv).decrypt(data)
         else:
@@ -5218,7 +5248,7 @@ def _download_hls_pure(url: str, referer: Optional[str], headers: dict, dest_pat
             if key_url:
                 data = _small(seg_url, _SEGMENT_MAX)
                 if is_cancelled and is_cancelled():
-                    raise RuntimeError("Cancelled")
+                    raise RuntimeError(tr("common.cancelled"))
                 data = _decrypt(data, key_url, key_iv if key_iv else idx.to_bytes(16, "big"))
                 with open(part, "wb") as fh:
                     fh.write(data)
@@ -5229,10 +5259,10 @@ def _download_hls_pure(url: str, referer: Optional[str], headers: dict, dest_pat
                 with open(part, "wb") as fh:
                     for chunk in resp.iter_bytes(1 << 18):
                         if is_cancelled and is_cancelled():
-                            raise RuntimeError("Cancelled")
+                            raise RuntimeError(tr("common.cancelled"))
                         written += len(chunk)
                         if written > _SEGMENT_MAX:
-                            raise RuntimeError("HLS segment is too large")
+                            raise RuntimeError(tr("tv.hls.segment_large"))
                         fh.write(chunk)
             return part, written
 
@@ -5257,7 +5287,7 @@ def _download_hls_pure(url: str, referer: Optional[str], headers: dict, dest_pat
                     next_submit = 0
                     for idx in range(total):
                         if is_cancelled and is_cancelled():
-                            raise RuntimeError("Cancelled")
+                            raise RuntimeError(tr("common.cancelled"))
                         while next_submit < total and next_submit < idx + _WORKERS:
                             futures[next_submit] = pool.submit(_fetch, next_submit, segs[next_submit])
                             next_submit += 1
@@ -5340,16 +5370,21 @@ def _download_ffmpeg_stream(url: str, referer: Optional[str], headers: dict, des
 
     ffmpeg = _resolve_ffmpeg()
     if not ffmpeg:
-        raise RuntimeError(
-            "This stream needs ffmpeg to download. Install ffmpeg from the YouTube page "
-            "or add it to PATH.")
+        raise RuntimeError(tr("tv.hls.needs_ffmpeg"))
     cmd = [ffmpeg, "-y", "-loglevel", "error", "-progress", "pipe:1"]
     header_lines = [f"{key}: {value}" for key, value in (headers or {}).items()]
     if referer and not any(line.lower().startswith("referer:") for line in header_lines):
         header_lines.append(f"Referer: {referer}")
     if header_lines:
         cmd += ["-headers", "\r\n".join(header_lines) + "\r\n"]
-    cmd += ["-i", url, "-c", "copy", dest_path]
+    _require_web_url(url)
+    from src.core.net import proxy_url, source_ip
+    proxy = proxy_url()
+    if source_ip() or (proxy and not proxy.startswith("http://")):
+        raise RuntimeError(tr("tv.hls.ffmpeg_proxy"))
+    if proxy:
+        cmd += ["-http_proxy", proxy]
+    cmd += ["-protocol_whitelist", "http,https,tcp,tls,crypto,httpproxy", "-i", url, "-c", "copy", dest_path]
     kwargs = {"env": _clean_env()}
     if os.name == "nt":
         startupinfo = subprocess.STARTUPINFO()
@@ -5364,7 +5399,7 @@ def _download_ffmpeg_stream(url: str, referer: Optional[str], headers: dict, des
         for line in proc.stdout or []:
             if is_cancelled and is_cancelled():
                 proc.terminate()
-                raise RuntimeError("Cancelled")
+                raise RuntimeError(tr("common.cancelled"))
             line = line.strip()
             if not line.startswith("total_size="):
                 continue
@@ -5385,7 +5420,7 @@ def _download_ffmpeg_stream(url: str, referer: Optional[str], headers: dict, des
         if proc.poll() is None:
             proc.terminate()
     if proc.returncode != 0:
-        raise RuntimeError("ffmpeg failed to download the stream")
+        raise RuntimeError(tr("tv.hls.ffmpeg_failed"))
 
 
 def _do_download_direct_source(download_manager, item_id, source, dest_path: str, is_cancelled=None) -> str:
@@ -5411,7 +5446,7 @@ def _do_download_direct_source(download_manager, item_id, source, dest_path: str
         with open(dest_path, "wb") as fh:
             for chunk in response.iter_bytes(1024 * 256):
                 if is_cancelled and is_cancelled():
-                    raise RuntimeError("Cancelled")
+                    raise RuntimeError(tr("common.cancelled"))
                 fh.write(chunk)
                 downloaded += len(chunk)
                 download_manager.update_external(
@@ -5511,7 +5546,7 @@ def _do_download_anime_episode(download_manager, item_id, anilist_id, provider, 
 
     active = _pick_stream(streams, quality)
     if active is None:
-        raise RuntimeError("No downloadable stream found for this episode")
+        raise RuntimeError(tr("tv.hls.no_stream"))
 
     os.makedirs(dest_dir, exist_ok=True)
     number = episode.get("number")
@@ -5528,7 +5563,9 @@ def _do_download_anime_episode(download_manager, item_id, anilist_id, provider, 
     duration = episode.get("duration") or 0
 
     if active["type"] == "hls":
-        ffmpeg_exe = _resolve_ffmpeg()
+        _require_web_url(url)
+        from src.core.net import proxy_url, source_ip
+        ffmpeg_exe = None if proxy_url() or source_ip() else _resolve_ffmpeg()
         if ffmpeg_exe:
             dest_path = os.path.join(dest_dir, f"{base_name}.mp4")
             cmd = [ffmpeg_exe, "-y", "-loglevel", "error", "-progress", "pipe:1"]
@@ -5537,7 +5574,7 @@ def _do_download_anime_episode(download_manager, item_id, anilist_id, provider, 
                 header_lines.append(f"Referer: {referer}")
             if header_lines:
                 cmd += ["-headers", "\r\n".join(header_lines) + "\r\n"]
-            cmd += ["-i", url, "-c", "copy", dest_path]
+            cmd += ["-protocol_whitelist", "http,https,tcp,tls,crypto", "-i", url, "-c", "copy", dest_path]
             popen_kwargs = {"env": _clean_env()}
             if os.name == "nt":
                 startupinfo = subprocess.STARTUPINFO()
@@ -5552,7 +5589,7 @@ def _do_download_anime_episode(download_manager, item_id, anilist_id, provider, 
                 for line in proc.stdout:
                     if is_cancelled and is_cancelled():
                         proc.terminate()
-                        raise RuntimeError("Cancelled")
+                        raise RuntimeError(tr("common.cancelled"))
                     line = line.strip()
                     if line.startswith("total_size="):
                         try:
@@ -5578,7 +5615,7 @@ def _do_download_anime_episode(download_manager, item_id, anilist_id, provider, 
                 if proc.poll() is None:
                     proc.terminate()
             if proc.returncode != 0:
-                raise RuntimeError("ffmpeg failed to download the stream")
+                raise RuntimeError(tr("tv.hls.ffmpeg_failed"))
         else:
             dest_path = os.path.join(dest_dir, f"{base_name}.ts")
             _download_hls_pure(url, referer, headers, dest_path, item_id, download_manager, is_cancelled)
@@ -5588,6 +5625,7 @@ def _do_download_anime_episode(download_manager, item_id, anilist_id, provider, 
         if referer:
             req_headers["Referer"] = referer
         req_headers.update(headers)
+        _require_web_url(url)
         req = urllib.request.Request(url, headers=req_headers)
         with urllib.request.urlopen(req, timeout=30) as resp, open(dest_path, "wb") as fh:
             total = int(resp.headers.get("Content-Length") or 0)
@@ -5595,7 +5633,7 @@ def _do_download_anime_episode(download_manager, item_id, anilist_id, provider, 
             last_emit = 0.0
             while True:
                 if is_cancelled and is_cancelled():
-                    raise RuntimeError("Cancelled")
+                    raise RuntimeError(tr("common.cancelled"))
                 chunk = resp.read(1 << 16)
                 if not chunk:
                     break
@@ -5630,7 +5668,7 @@ class AnimeDownloadDialog(MessageBoxBase):
         self._preset_episode = _episode_key_number(preset_episode)
         lay = self.viewLayout
         lay.setSpacing(8)
-        lay.addWidget(SubtitleLabel(tr("anime.download_dialog_title", default="Download Episodes"), self))
+        lay.addWidget(SubtitleLabel(tr("anime.download_dialog_title"), self))
 
         names = sorted(
             name for name, pdata in episodes_by_provider.items()
@@ -5645,26 +5683,25 @@ class AnimeDownloadDialog(MessageBoxBase):
             return box
 
         self._provider_combo = combo([(n, n) for n in names], names.index(default_provider) if default_provider in names else 0)
-        self._audio_combo = combo([(tr("anime.sub", default="Sub"), "sub"), (tr("anime.dub", default="Dub"), "dub")],
+        self._audio_combo = combo([(tr("anime.sub"), "sub"), (tr("anime.dub"), "dub")],
                                   1 if default_audio == "dub" else 0)
         self._quality_combo = combo([
-            (tr("anime.quality_best", default="Best available"), "best"), ("1080p", "1080"), ("720p", "720"),
-            ("480p", "480"), ("360p", "360"), (tr("anime.quality_worst", default="Worst available"), "worst")])
+            (tr("anime.quality_best"), "best"), ("1080p", "1080"), ("720p", "720"),
+            ("480p", "480"), ("360p", "360"), (tr("anime.quality_worst"), "worst")])
         self._subtitle_combo = combo([
-            (tr("anime.subtitles_none", default="No subtitles"), "none"),
-            (tr("anime.subtitles_auto", default="Auto (default track)"), "auto"),
-            (tr("anime.subtitles_all", default="All languages"), "all"),
-            ("English", "english"), ("Spanish", "spanish"), ("French", "french"), ("German", "german"),
-            ("Portuguese", "portuguese"), ("Arabic", "arabic"), ("Japanese", "japanese")])
+            (tr("anime.subtitles_none"), "none"),
+            (tr("anime.subtitles_auto"), "auto"),
+            (tr("anime.subtitles_all"), "all"),
+            *[(tr("anime.sub_lang_" + n), n) for n in ("english", "spanish", "french", "german", "portuguese", "arabic", "japanese")]])
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(8)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
-        fields = ((tr("anime.provider", default="Provider"), self._provider_combo),
-                  (tr("anime.audio", default="Audio"), self._audio_combo),
-                  (tr("anime.quality", default="Quality"), self._quality_combo),
-                  (tr("anime.subtitles", default="Subtitles"), self._subtitle_combo))
+        fields = ((tr("anime.provider"), self._provider_combo),
+                  (tr("anime.audio"), self._audio_combo),
+                  (tr("anime.quality"), self._quality_combo),
+                  (tr("anime.subtitles"), self._subtitle_combo))
         self._fields = {}
         for i, (label, widget) in enumerate(fields):
             self._fields[widget] = _meta_field(label, widget, self)
@@ -5672,7 +5709,7 @@ class AnimeDownloadDialog(MessageBoxBase):
         lay.addLayout(grid)
 
         bar = QHBoxLayout()
-        self._all_chk = CheckBox(tr("anime.select_all", default="Select All"), self)
+        self._all_chk = CheckBox(tr("anime.select_all"), self)
         self._all_chk.stateChanged.connect(self._on_select_all)
         self._count_lbl = CaptionLabel("", self)
         apply_label_theme(self._count_lbl, "muted")
@@ -5691,9 +5728,9 @@ class AnimeDownloadDialog(MessageBoxBase):
         self._error_lbl.hide()
         lay.addWidget(self._error_lbl)
 
-        self.yesButton.setText(tr("anime.download", default="Download"))
+        self.yesButton.setText(tr("anime.download"))
         self.yesButton.setIcon(FluentIcon.DOWNLOAD)
-        self.cancelButton.setText(tr("anime.cancel", default="Cancel"))
+        self.cancelButton.setText(tr("anime.cancel"))
         self.widget.setMinimumWidth(520)
 
         self._provider_combo.currentIndexChanged.connect(self._on_provider_changed)
@@ -5732,7 +5769,7 @@ class AnimeDownloadDialog(MessageBoxBase):
     def validate(self) -> bool:
         if any(item.checkState(0) == Qt.CheckState.Checked for _ep, item in self._items):
             return True
-        self._error_lbl.setText(tr("anime.select_episode_error", default="Select an episode to download"))
+        self._error_lbl.setText(tr("anime.select_episode_error"))
         self._error_lbl.show()
         return False
 
@@ -5870,7 +5907,7 @@ class AnimeDetailView(_DetailsChrome, QWidget):
         controls_row = QHBoxLayout()
         controls_row.setSpacing(10)
 
-        self._episodes_title = StrongBodyLabel(tr("anime.episodes", default="Episodes"))
+        self._episodes_title = StrongBodyLabel(tr("anime.episodes"))
         controls_row.addWidget(self._episodes_title)
         controls_row.addStretch(1)
 
@@ -5886,8 +5923,8 @@ class AnimeDetailView(_DetailsChrome, QWidget):
         controls_row.addWidget(self._provider_combo)
 
         self._audio_combo = ComboBox()
-        self._audio_combo.addItem(tr("anime.sub", default="Sub"), userData="sub")
-        self._audio_combo.addItem(tr("anime.dub", default="Dub"), userData="dub")
+        self._audio_combo.addItem(tr("anime.sub"), userData="sub")
+        self._audio_combo.addItem(tr("anime.dub"), userData="dub")
         self._audio_combo.setMinimumWidth(80)
         self._audio_combo.currentIndexChanged.connect(self._on_audio_changed)
         controls_row.addWidget(self._audio_combo)
@@ -5897,7 +5934,7 @@ class AnimeDetailView(_DetailsChrome, QWidget):
         self._wl_btn.hide()
         controls_row.addWidget(self._wl_btn)
 
-        self._download_btn = PushButton(themed_icon('tv.anime_download', FluentIcon.DOWNLOAD), tr("anime.download", default="Download"))
+        self._download_btn = PushButton(themed_icon('tv.anime_download', FluentIcon.DOWNLOAD), tr("anime.download"))
         self._download_btn.clicked.connect(self._on_download_clicked)
         controls_row.addWidget(self._download_btn)
 
@@ -6057,7 +6094,7 @@ class AnimeDetailView(_DetailsChrome, QWidget):
         self._season_combo.blockSignals(True)
         self._season_combo.clear()
         for n, season in enumerate(self._seasons, 1):
-            label = tr("anime.season_n", default="Season {n}").format(n=n)
+            label = tr("anime.season_n").format(n=n)
             if season.get("seasonYear"):
                 label += f" \u00b7 {season['seasonYear']}"
             self._season_combo.addItem(label, userData=season["id"])
@@ -6120,7 +6157,7 @@ class AnimeDetailView(_DetailsChrome, QWidget):
 
         self._synopsis_lbl.setText(
             anime_backend.clean_description(media.get("description"))
-            or tr("anime.no_synopsis", default="No synopsis available."))
+            or tr("anime.no_synopsis"))
 
         self._poster.clear()
         self._cover_url = media.get("coverImage") or ""
@@ -6151,8 +6188,8 @@ class AnimeDetailView(_DetailsChrome, QWidget):
             return
         self._wl_btn.show()
         saved = watch_later_store().has("anime", media_id)
-        self._wl_btn.set_state(saved, tr("tv.watchlater_saved", default="In watch later") if saved
-                               else tr("tv.watchlater_add", default="Watch later"))
+        self._wl_btn.set_state(saved, tr("tv.watchlater_saved") if saved
+                               else tr("tv.watchlater_add"))
 
     def _on_toggle_watch_later(self) -> None:
         media_id = (self._media or {}).get("id")
@@ -6171,7 +6208,7 @@ class AnimeDetailView(_DetailsChrome, QWidget):
 
     def set_episodes_error(self, msg: str) -> None:
         self._status_spinner.hide()
-        self._status_lbl.setText(tr("anime.episodes_error", default="Failed to load episodes."))
+        self._status_lbl.setText(tr("anime.episodes_error"))
         logger.error("Episode load error: %s", msg)
 
     def set_episodes(self, episodes_by_provider: dict, provider_names: Optional[list] = None) -> None:
@@ -6208,7 +6245,7 @@ class AnimeDetailView(_DetailsChrome, QWidget):
             self._current_provider = provider_names[0]
         else:
             self._current_provider = None
-            self._status_lbl.setText(tr("anime.no_providers", default="No providers returned episodes for this title."))
+            self._status_lbl.setText(tr("anime.no_providers"))
 
         self._current_audio = "sub"
         self._update_audio_options()
@@ -6248,9 +6285,9 @@ class AnimeDetailView(_DetailsChrome, QWidget):
         self._audio_combo.blockSignals(True)
         self._audio_combo.clear()
         if has_sub:
-            self._audio_combo.addItem(tr("anime.sub", default="Sub"), userData="sub")
+            self._audio_combo.addItem(tr("anime.sub"), userData="sub")
         if has_dub:
-            self._audio_combo.addItem(tr("anime.dub", default="Dub"), userData="dub")
+            self._audio_combo.addItem(tr("anime.dub"), userData="dub")
         self._audio_combo.setVisible(has_sub and has_dub)
 
         if self._current_audio == "dub" and has_dub:
@@ -6291,7 +6328,7 @@ class AnimeDetailView(_DetailsChrome, QWidget):
         if provider != self._current_provider:
             return
         self._status_spinner.hide()
-        self._status_lbl.setText(tr("anime.episodes_error", default="Failed to load episodes."))
+        self._status_lbl.setText(tr("anime.episodes_error"))
         logger.error("Episode load error (%s): %s", provider, msg)
 
     def _on_audio_changed(self, _index: int) -> None:
@@ -6369,14 +6406,14 @@ class AnimeDetailView(_DetailsChrome, QWidget):
         number = _episode_key_number(episode.get("number"))
         saved = number is not None and watch_later_store().has("anime", media_id, None, number)
         menu = RoundMenu(parent=self)
-        menu.addAction(Action(_play_icon(), tr("tv.stream.play", default="Play"),
+        menu.addAction(Action(_play_icon(), tr("tv.stream.play"),
                               triggered=lambda: self._watch_episode(episode)))
         menu.addAction(Action(themed_icon('tv.watchlater', FluentIcon.HEART),
-                              tr("tv.watchlater_episode_remove", default="Remove episode from watch later") if saved
-                              else tr("tv.watchlater_episode_add", default="Add episode to watch later"),
+                              tr("tv.watchlater_episode_remove") if saved
+                              else tr("tv.watchlater_episode_add"),
                               triggered=lambda: self._toggle_episode_watch_later(episode)))
         menu.addSeparator()
-        menu.addAction(Action(FluentIcon.DOWNLOAD, tr("tv.download.episode", default="Download this episode..."),
+        menu.addAction(Action(FluentIcon.DOWNLOAD, tr("tv.download.episode"),
                               triggered=lambda: self._on_download_clicked(preset_episode=episode.get("number"))))
         menu.exec(pos)
 
@@ -6415,7 +6452,7 @@ class AnimeDetailView(_DetailsChrome, QWidget):
         eps = data.get("episodes")
         eps = eps.get(self._current_audio, []) if isinstance(eps, dict) else []
         if not eps:
-            self._status_lbl.setText(tr("anime.no_episodes_audio", default="No {audio} episodes from this provider.").format(audio=self._current_audio))
+            self._status_lbl.setText(tr("anime.no_episodes_audio").format(audio=self._current_audio))
             return
         self._status_lbl.setText("")
         if self._movie:
@@ -6484,8 +6521,8 @@ class AnimeDetailView(_DetailsChrome, QWidget):
             active = next((s for s in streams if s.get("isActive")), None) or (streams[0] if streams else None)
         if not active:
             InfoBar.error(
-                title=tr("anime.playback_error", default="Playback error"),
-                content=tr("anime.no_stream_found", default="No playable stream was returned."),
+                title=tr("anime.playback_error"),
+                content=tr("anime.no_stream_found"),
                 parent=self.window(), duration=3000, isClosable=True,
             )
             return
@@ -6496,14 +6533,12 @@ class AnimeDetailView(_DetailsChrome, QWidget):
 
         if active.get("type") == "embed":
             InfoBar.warning(
-                title=tr("anime.embed_only", default="Embed-only source"),
-                content=tr(
-                    "anime.embed_only_msg",
-                    default="This provider only returned an embed page, which can't be played in-app. Opening in browser instead.",
-                ),
+                title=tr("anime.embed_only"),
+                content=tr("anime.embed_only_msg"),
                 parent=self.window(), duration=4000, isClosable=True,
             )
-            QDesktopServices.openUrl(QUrl(url))
+            if str(url).lower().startswith(("http://", "https://")):
+                QDesktopServices.openUrl(QUrl(url))
             return
 
         title = data.get("title") or ""
@@ -6512,7 +6547,7 @@ class AnimeDetailView(_DetailsChrome, QWidget):
         if not subtitles and active.get("subtitle"):
             sub_val = active["subtitle"]
             if isinstance(sub_val, str):
-                subtitles = [{"url": sub_val, "label": tr("anime.english", default="English"), "default": True}]
+                subtitles = [{"url": sub_val, "label": tr("anime.english"), "default": True}]
             elif isinstance(sub_val, dict) and sub_val.get("url"):
                 subtitles = [sub_val]
         subtitles = [s for s in (subtitles or []) if isinstance(s, dict) and s.get("url")]
@@ -6572,7 +6607,7 @@ class AnimeDetailView(_DetailsChrome, QWidget):
         pool = (self._play_pool or ([], "", []))[0]
         nxt = next((s for s in pool if s.get("url") and s["url"] not in self._tried_urls), None)
         if nxt is None:
-            self._on_stream_error(msg or tr("anime.playback_error", default="Playback error"))
+            self._on_stream_error(msg or tr("anime.playback_error"))
             return
         self._start_play(nxt, self._player_widget.position_ms())
 
@@ -6604,7 +6639,7 @@ class AnimeDetailView(_DetailsChrome, QWidget):
     def _on_stream_error(self, msg: str) -> None:
         self._status_lbl.setText(msg)
         InfoBar.error(
-            title=tr("anime.playback_error", default="Playback error"),
+            title=tr("anime.playback_error"),
             content=msg,
             parent=self.window(), duration=3000, isClosable=True,
         )
@@ -6616,7 +6651,7 @@ for _name in ("banner_for", "banner_offset", "_set_banner"):
 class AnimePage(_MediaTab):
     anime_selected = Signal(object)
     _wrap = staticmethod(_AnimeCard)
-    _SEARCH_PH = ("anime.search_placeholder", "Search anime...")
+    _SEARCH_PH = "anime.search_placeholder"
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__('anime', _ANIME_CATEGORIES, parent)
@@ -6672,8 +6707,8 @@ class AnimePage(_MediaTab):
     def _on_download_requested(self, media: dict, provider: str, audio: str, episodes: list, quality: str, subtitle_lang: str) -> None:
         manager = _resolve_manager(self)
         if manager is None:
-            InfoBar.error(title=tr("anime.download_failed_title", default="Download failed"),
-                          content=tr("tv.download.no_manager", default="The download manager is not available."),
+            InfoBar.error(title=tr("anime.download_failed_title"),
+                          content=tr("tv.download.no_manager"),
                           parent=self.window(), duration=4000, isClosable=True)
             return
         anilist_id = media.get("id")
@@ -6702,7 +6737,7 @@ class AnimePage(_MediaTab):
             manager.register_external_cancel(item_id, lambda tid=task_id: _worker_module.cancel(tid))
 
         InfoBar.success(
-            title=tr("anime.download_queued_title", default="Download queued"),
+            title=tr("anime.download_queued_title"),
             content=tr("anime.download_queued_content", count=len(episodes)),
             parent=self.window(), duration=2500, isClosable=True,
         )
@@ -6733,14 +6768,14 @@ class AnimePage(_MediaTab):
         if card is None or media_id is None:
             return
         menu = RoundMenu(parent=self)
-        menu.addAction(Action(FluentIcon.VIEW, tr('tv.watchlater_open', default='Open'),
+        menu.addAction(Action(FluentIcon.VIEW, tr('tv.watchlater_open'),
                               triggered=lambda: self._open_details(card, 'anime')))
-        menu.addAction(Action(FluentIcon.DOWNLOAD, tr('tv.download.action', default='Download...'),
+        menu.addAction(Action(FluentIcon.DOWNLOAD, tr('tv.download.action'),
                               triggered=lambda: self._open_anime_and_download(card)))
         saved = watch_later_store().has('anime', media_id)
         menu.addAction(Action(themed_icon('tv.watchlater', FluentIcon.HEART),
-                              tr('tv.watchlater_remove', default='Remove from watch later') if saved
-                              else tr('tv.watchlater_add', default='Watch later'),
+                              tr('tv.watchlater_remove') if saved
+                              else tr('tv.watchlater_add'),
                               triggered=lambda: self._toggle_anime_card_watch_later(card)))
         menu.exec(pos)
 
@@ -6801,7 +6836,7 @@ class AnimePage(_MediaTab):
         def _err(msg: str) -> None:
             self._detail_task_id = None
             InfoBar.error(
-                title=tr("anime.error", default="Error"),
+                title=tr("anime.error"),
                 content=msg,
                 parent=self.window(), duration=3000, isClosable=True,
             )
@@ -6928,9 +6963,9 @@ class _WatchLaterItem:
         self.title = f"{title} ({year})" if year else title
         self.poster_url = entry.get('poster_url')
         kind = entry.get('media_type')
-        parts = [tr('tv.watchlater_movie', default='Movie') if kind == 'movie' else
-                 tr('tv.watchlater_series', default='Series') if kind == 'tv' else
-                 tr('tv.anime', default='Anime')]
+        parts = [tr('tv.watchlater_movie') if kind == 'movie' else
+                 tr('tv.watchlater_series') if kind == 'tv' else
+                 tr('tv.anime')]
         if episode is not None:
             if entry.get('episode_title'):
                 parts.append(str(entry['episode_title']))
@@ -6955,18 +6990,18 @@ class _WatchLaterView(QWidget):
         header = QHBoxLayout()
         header.setContentsMargins(24, 0, 24, 0)
         self._back_btn = PushButton(themed_icon('tv.media_back', FluentIcon.LEFT_ARROW),
-                                    tr('tv.movies.back', default='Back'), self)
+                                    tr('tv.movies.back'), self)
         self._back_btn.setFixedHeight(32)
         self._back_btn.clicked.connect(self.back_requested.emit)
         bind_back_keys(self, self.back_requested.emit)
         header.addWidget(self._back_btn)
-        self._title_lbl = TitleLabel(tr('tv.watchlater', default='Watch later'), self)
+        self._title_lbl = TitleLabel(tr('tv.watchlater'), self)
         header.addWidget(self._title_lbl)
         self._count_lbl = CaptionLabel('', self)
         apply_label_theme(self._count_lbl, 'muted')
         header.addWidget(self._count_lbl, 0, Qt.AlignmentFlag.AlignBottom)
         header.addStretch(1)
-        self._dice_btn = _DiceButton(tr('tv.random', default='Surprise me'), self)
+        self._dice_btn = _DiceButton(tr('tv.random'), self)
         self._dice_btn.clicked.connect(self._surprise_me)
         header.addWidget(self._dice_btn)
         self._last_random: Optional[str] = None
@@ -6980,8 +7015,7 @@ class _WatchLaterView(QWidget):
         self._grid.context_requested.connect(self._show_menu)
         outer.addWidget(self._grid, 1)
 
-        self._empty_lbl = BodyLabel(tr('tv.watchlater_empty',
-                                       default='Nothing saved yet. Use the watch later button on a movie, show, or anime.'), self)
+        self._empty_lbl = BodyLabel(tr('tv.watchlater_empty'), self)
         self._empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._empty_lbl.setWordWrap(True)
         apply_label_theme(self._empty_lbl, 'muted')
@@ -7013,8 +7047,8 @@ class _WatchLaterView(QWidget):
         entries = [e for e in store.all() if e.get('raw')]
         if not entries:
             InfoBar.info(
-                title=tr('tv.watchlater_random_empty_title', default='Nothing to pick from'),
-                content=tr('tv.watchlater_random_empty', default='Save something to Watch later first.'),
+                title=tr('tv.watchlater_random_empty_title'),
+                content=tr('tv.watchlater_random_empty'),
                 parent=self.window(), duration=2500, isClosable=True,
             )
             return
@@ -7028,9 +7062,9 @@ class _WatchLaterView(QWidget):
         if not isinstance(entry, dict):
             return
         menu = RoundMenu(parent=self)
-        menu.addAction(Action(FluentIcon.VIEW, tr('tv.watchlater_open', default='Open'),
+        menu.addAction(Action(FluentIcon.VIEW, tr('tv.watchlater_open'),
                               triggered=lambda: self.open_requested.emit(entry)))
-        menu.addAction(Action(FluentIcon.DELETE, tr('tv.watchlater_remove', default='Remove from watch later'),
+        menu.addAction(Action(FluentIcon.DELETE, tr('tv.watchlater_remove'),
                               triggered=lambda: self._remove(entry)))
         menu.exec(pos)
 
@@ -7040,11 +7074,10 @@ class _WatchLaterView(QWidget):
         self.refresh()
 
     def apply_locale(self) -> None:
-        self._back_btn.setText(tr('tv.movies.back', default='Back'))
-        self._dice_btn.setToolTip(tr('tv.random', default='Surprise me'))
-        self._title_lbl.setText(tr('tv.watchlater', default='Watch later'))
-        self._empty_lbl.setText(tr('tv.watchlater_empty',
-                                   default='Nothing saved yet. Use the watch later button on a movie, show, or anime.'))
+        self._back_btn.setText(tr('tv.movies.back'))
+        self._dice_btn.setToolTip(tr('tv.random'))
+        self._title_lbl.setText(tr('tv.watchlater'))
+        self._empty_lbl.setText(tr('tv.watchlater_empty'))
         self.refresh()
 
     def shutdown(self) -> None:

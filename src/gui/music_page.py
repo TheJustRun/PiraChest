@@ -50,6 +50,9 @@ _SVG.update({'m_align_left': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
 _SVG.update({'m_pitch': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#fff" d="M7 18h2V6H7v12zm4 4h2V2h-2v20zm-8-8h2v-4H3v4zm12 4h2V6h-2v12zm4-8v4h2v-4h-2z"/></svg>', 'm_xfade': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2"><circle cx="9" cy="12" r="6"/><circle cx="15" cy="12" r="6"/></g></svg>'})
 
 _SVG['m_cloud'] = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#fff" d="M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z"/></svg>'
+_SVG['m_mini'] = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#fff" d="M19 11h-8v6h8v-6zm2-7H3v16h18V4zm-2 14H5V6h14v12z"/></svg>'
+_SVG['m_pin'] = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#fff" d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg>'
+_SVG['m_close'] = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#fff" d="M18.3 5.71L12 12l6.3 6.29-1.41 1.42L10.59 13.4 4.29 19.7 2.88 18.29 9.17 12 2.88 5.71 4.29 4.3l6.3 6.29 6.3-6.29z"/></svg>'
 
 _SVG.update({'m_fullscreen': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#fff" d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>', 'm_fullscreen_exit': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#fff" d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/></svg>'})
 _ALIGN_ICON = {'left': 'm_align_left', 'center': 'm_align_center', 'right': 'm_align_right'}
@@ -1812,6 +1815,7 @@ class PlayBar(QWidget):
     open_playing = Signal(int)
     add_requested = Signal()
     artist_requested = Signal(str)
+    mini_requested = Signal()
 
     def __init__(self, player: MusicPreviewPlayer, parent=None):
         super().__init__(parent)
@@ -1823,6 +1827,7 @@ class PlayBar(QWidget):
         lay.setContentsMargins(0, 0, 24, 0)
         lay.setSpacing(0)
         left = ClickWidget(self)
+        left.setToolTip(tr('music.now_playing', 'Now playing'))
         left.clicked.connect(lambda: self.open_playing.emit(0))
         ll = QHBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
@@ -1856,6 +1861,10 @@ class PlayBar(QWidget):
             b.setCheckable(True)
         self.b_shuffle.setChecked(player.shuffle)
         self._sync_repeat(player.repeat)
+        self.b_shuffle.setToolTip(tr('music.shuffle', 'Shuffle'))
+        self.b_prev.setToolTip(tr('music.previous', 'Previous'))
+        self.b_play.setToolTip(tr('music.play', 'Play'))
+        self.b_next.setToolTip(tr('music.next', 'Next'))
         for b in (self.b_shuffle, self.b_prev, self.b_play, self.b_next, self.b_repeat):
             row.addWidget(b)
         row.addStretch(1)
@@ -1869,6 +1878,7 @@ class PlayBar(QWidget):
         self.t_cur.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.seek = HollowSlider(self)
         self.seek.setRange(0, 0)
+        self.seek.setToolTip(tr('music.seek', 'Seek'))
         prog.addWidget(self.t_cur)
         prog.addWidget(self.seek, 1)
         prog.addWidget(self.t_tot)
@@ -1878,18 +1888,25 @@ class PlayBar(QWidget):
         right.setSpacing(4)
         right.addStretch(1)
         self.b_add = IconButton('m_pladd', 42, 24)
+        self.b_add.setToolTip(tr('music.add_to_playlist', 'Add to playlist'))
         self.b_queue = IconButton('m_queue', 42, 24)
+        self.b_queue.setToolTip(tr('music.queue', 'Queue'))
+        self.b_mini = IconButton('m_mini', 42, 24)
+        self.b_mini.setToolTip(tr('music.mini_player', 'Mini player'))
         self.b_vol = IconButton('m_volup', 42, 24)
+        self.b_vol.setToolTip(tr('music.mute', 'Mute'))
         self.vol = HollowSlider(self)
         self.vol.setRange(0, 100)
+        self.vol.setToolTip(tr('music.volume', 'Volume'))
         self.vol.setValue(int(player.volume * 100))
         self.vol.setFixedWidth(110)
         self.b_speed = IconButton('m_speed', 42, 24)
+        self.b_speed.setToolTip(tr('music.speed', 'Speed'))
         self._speed_pop = SpeedPopup(player, self)
-        for w in (self.b_add, self.b_speed, self.b_queue, self.b_vol, self.vol):
+        for w in (self.b_add, self.b_speed, self.b_queue, self.b_mini, self.b_vol, self.vol):
             right.addWidget(w)
         lay.addLayout(right, 3)
-        self._btns = [self.b_shuffle, self.b_prev, self.b_next, self.b_repeat, self.b_add, self.b_queue, self.b_vol, self.b_speed]
+        self._btns = [self.b_shuffle, self.b_prev, self.b_next, self.b_repeat, self.b_add, self.b_queue, self.b_mini, self.b_vol, self.b_speed]
         self.b_speed.clicked.connect(lambda: self._speed_pop.open_at(self.b_speed))
         self.b_play.clicked.connect(player.toggle_play_pause)
         self.b_prev.clicked.connect(player.previous)
@@ -1899,16 +1916,18 @@ class PlayBar(QWidget):
         player.repeat_changed.connect(self._sync_repeat)
         self.b_add.clicked.connect(self.add_requested)
         self.b_queue.clicked.connect(lambda: self.open_playing.emit(1))
+        self.b_mini.clicked.connect(self.mini_requested)
         self.b_vol.clicked.connect(self._mute)
         self.vol.valueChanged.connect(self._volume)
         self.seek.sliderMoved.connect(lambda v: self.t_cur.setText(_format_ms(v)))
         self.seek.seeked.connect(player.seek)
-        player.state_changed.connect(lambda s: self.b_play.setIconName('m_pause' if s == 'playing' else 'm_play'))
+        player.state_changed.connect(self._state)
         player.position_changed.connect(self._pos)
         player.duration_changed.connect(self._dur)
         player.meta_changed.connect(self._on_meta)
         self._apply_accent(self._color)
         self.set_song(None)
+        self._state('playing' if player.is_playing else '')
 
     def _on_meta(self, meta) -> None:
         try:
@@ -1963,6 +1982,11 @@ class PlayBar(QWidget):
         p.fillRect(self.rect(), g)
         p.fillRect(self.rect(), _grain_brush())
 
+    def _state(self, s) -> None:
+        playing = s == 'playing'
+        self.b_play.setIconName('m_pause' if playing else 'm_play')
+        self.b_play.setToolTip(tr('music.pause' if playing else 'music.play', 'Pause' if playing else 'Play'))
+
     def _pos(self, ms: int) -> None:
         if not self.seek.isSliderDown():
             self.seek.setValue(ms)
@@ -2003,6 +2027,303 @@ class PlayBar(QWidget):
 
     def _vol_icon(self, v: int, muted: bool) -> None:
         self.b_vol.setIconName('m_volx' if muted else 'm_vol0' if v == 0 else 'm_voldown' if v < 50 else 'm_volup')
+        self.b_vol.setToolTip(tr('music.unmute' if muted else 'music.mute', 'Unmute' if muted else 'Mute'))
+
+
+class _MiniCover(_BarCover):
+    activated = Signal()
+
+    def __init__(self, size: int, radius: int, parent=None):
+        super().__init__(size, parent)
+        self._r, self._p = radius, QPoint()
+        self.setCursor(Qt.PointingHandCursor)
+
+    def mousePressEvent(self, e):
+        self._p = e.globalPosition().toPoint()
+        super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        super().mouseReleaseEvent(e)
+        if e.button() == Qt.LeftButton and (e.globalPosition().toPoint() - self._p).manhattanLength() < 5:
+            self.activated.emit()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        r, path, tail = QRectF(self.rect()), QPainterPath(), QPainterPath()
+        path.addRoundedRect(r, self._r, self._r)
+        tail.addRect(r.center().x(), 0, r.width() / 2, r.height())
+        p.setClipPath(path.united(tail))
+        p.drawPixmap(self.rect(), self.pm if not self.pm.isNull() else _ph(self.width()))
+        if self._t >= 0.01:
+            p.setOpacity(self._t)
+            p.fillRect(self.rect(), QColor(0, 0, 0, 110))
+            p.drawPixmap((self.width() - 26) // 2, (self.height() - 26) // 2, icon_pm('m_fullscreen', '#FFFFFF', 26))
+
+
+class _VolPop(QWidget):
+    def __init__(self, parent):
+        super().__init__(parent, Qt.Popup | Qt.FramelessWindowHint)
+        self.color = QColor('#1e2a3a')
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setFixedSize(150, 34)
+        self.slider = HollowSlider(self)
+        self.slider.setRange(0, 100)
+        self.slider.setFixedHeight(18)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 0, 14, 0)
+        lay.addWidget(self.slider)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(self.color)
+        p.drawRoundedRect(QRectF(self.rect()), 10, 10)
+
+
+class MiniPlayer(QWidget):
+    restore = Signal()
+    volume = Signal(int)
+    _M, _R = 8, 14
+
+    def __init__(self, player: MusicPreviewPlayer):
+        super().__init__(None, Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self._drag, self._color, self._placed = None, QColor('#1e2a3a'), False
+        self._player, self._on, self._bg, self._pop = player, False, None, None
+        self._ani = QVariantAnimation(self, duration=250, valueChanged=self._tint)
+        self.setWindowTitle('PiraChest')
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setFixedSize(388, 136)
+        m = self._M
+        root = QHBoxLayout(self)
+        root.setContentsMargins(m, m, m, m)
+        root.setSpacing(0)
+        self.cover = _MiniCover(120, self._R, self)
+        self.title = ElidedLabel(14, QFont.DemiBold, parent=self)
+        self.artist = ElidedLabel(12, color=QColor(255, 255, 255, 225), parent=self)
+        self.b_pin = IconButton('m_pin', 20, 12, parent=self)
+        self.b_pin.setCheckable(True)
+        self.b_pin.setChecked(True)
+        self.b_pin.setToolTip(tr('music.mini_on_top', 'Always on top'))
+        self.b_close = IconButton('m_close', 20, 12, parent=self)
+        self.b_close.setToolTip(tr('music.mini_close', 'Close mini player'))
+        self.b_vol = IconButton('m_volup', 20, 13, parent=self)
+        self.b_vol.setToolTip(tr('music.volume', 'Volume'))
+        self.b_shuffle = IconButton('m_shuffle', 26, 15, parent=self)
+        self.b_shuffle.setCheckable(True)
+        self.b_shuffle.setToolTip(tr('music.shuffle', 'Shuffle'))
+        self.b_repeat = IconButton('m_repeat', 26, 15, parent=self)
+        self.b_repeat.setCheckable(True)
+        self.b_prev = IconButton('m_prev', 28, 16, parent=self)
+        self.b_prev.setToolTip(tr('music.previous', 'Previous'))
+        self.b_play = IconButton('m_play', 32, 16, parent=self)
+        self.b_play.setToolTip(tr('music.play', 'Play'))
+        self.b_next = IconButton('m_next', 28, 16, parent=self)
+        self.b_next.setToolTip(tr('music.next', 'Next'))
+        self.t_cur, self.t_tot = CaptionLabel('0:00', self), CaptionLabel('0:00', self)
+        for t in (self.t_cur, self.t_tot):
+            t.setStyleSheet('color:rgba(255,255,255,240);background:transparent;font-size:12px;')
+            t.setFixedWidth(32)
+        self.t_cur.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.t_tot.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.seek = HollowSlider(self)
+        self.seek.setRange(0, 0)
+        self.seek.setFixedHeight(16)
+        self.seek.setToolTip(tr('music.seek', 'Seek'))
+        self.cover.setToolTip(tr('music.mini_restore', 'Restore player'))
+        head, ctl, prog, col = QHBoxLayout(), QHBoxLayout(), QHBoxLayout(), QVBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(0)
+        for w, s in ((self.title, 1), (self.b_vol, 0), (self.b_pin, 0), (self.b_close, 0)):
+            head.addWidget(w, s)
+        ctl.setSpacing(10)
+        ctl.addStretch(1)
+        for w in (self.b_shuffle, self.b_prev, self.b_play, self.b_next, self.b_repeat):
+            ctl.addWidget(w)
+        ctl.addStretch(1)
+        prog.setSpacing(10)
+        prog.addWidget(self.t_cur)
+        prog.addWidget(self.seek, 1)
+        prog.addWidget(self.t_tot)
+        col.setContentsMargins(18, 11, 12, 9)
+        col.setSpacing(0)
+        col.addLayout(head)
+        col.addWidget(self.artist)
+        col.addStretch(1)
+        col.addLayout(ctl)
+        col.addSpacing(2)
+        col.addLayout(prog)
+        root.addWidget(self.cover)
+        root.addLayout(col, 1)
+        self.b_prev.clicked.connect(player.previous)
+        self.b_next.clicked.connect(player.next)
+        self.b_play.clicked.connect(player.toggle_play_pause)
+        self.b_pin.toggled.connect(self._on_top)
+        self.b_close.clicked.connect(self.hide)
+        self.b_vol.clicked.connect(self._vol_open)
+        self.b_shuffle.toggled.connect(player.set_shuffle)
+        self.b_repeat.clicked.connect(player.cycle_repeat)
+        self.cover.activated.connect(self.restore)
+        self.seek.sliderMoved.connect(lambda v: self.t_cur.setText(_format_ms(v)))
+        self.seek.seeked.connect(player.seek)
+        self.set_color(self._color)
+
+    def set_song(self, song) -> None:
+        self.cover.set_song(song)
+        self.title.setText(song.song_name or tr('download.unknown') if song else '')
+        self.title.setExplicit(bool(song) and ytmusic.is_explicit(song))
+        self.artist.setText(song.singers or tr('music.unknown_artist') if song else '')
+
+    def _pos(self, ms: int) -> None:
+        if not self.seek.isSliderDown():
+            self.seek.setValue(ms)
+            t = _format_ms(ms)
+            if t != self.t_cur.text():
+                self.t_cur.setText(t)
+
+    def _dur(self, ms: int) -> None:
+        self.seek.setRange(0, max(0, ms))
+        self.t_tot.setText(_format_ms(ms))
+
+    def _sync_repeat(self, mode: int) -> None:
+        b = self.b_repeat
+        b.blockSignals(True)
+        b.setChecked(mode > 0)
+        b.blockSignals(False)
+        b.setIconName('m_repeat_one' if mode == 2 else 'm_repeat')
+        b.setToolTip(tr(('music.repeat_off', 'music.repeat_all', 'music.repeat_one')[mode]))
+
+    def _vol_icon(self, v: int, muted: bool = False) -> None:
+        self.b_vol.setIconName('m_volx' if muted else 'm_vol0' if v == 0 else 'm_voldown' if v < 50 else 'm_volup')
+
+    def _vol_set(self, v: int) -> None:
+        self._vol_icon(v)
+        self.volume.emit(v)
+
+    def _vol_open(self) -> None:
+        if self._pop is None:
+            self._pop = _VolPop(self)
+            self._pop.slider.valueChanged.connect(self._vol_set)
+        pop, sl = self._pop, self._pop.slider
+        sl.blockSignals(True)
+        sl.setValue(int(self._player.volume * 100))
+        sl.blockSignals(False)
+        pop.color = _mix(self._color, QColor('white'), 0.12)
+        x = self.b_close.mapToGlobal(QPoint(self.b_close.width(), 0)).x() - pop.width()
+        pop.move(x, self.b_vol.mapToGlobal(QPoint(0, self.b_vol.height() + 4)).y())
+        pop.show()
+
+    def _state(self, s) -> None:
+        playing = s == 'playing'
+        self.b_play.setIconName('m_pause' if playing else 'm_play')
+        self.b_play.setToolTip(tr('music.pause' if playing else 'music.play', 'Pause' if playing else 'Play'))
+
+    def _live(self, on: bool) -> None:
+        if on == self._on:
+            return
+        self._on, p = on, self._player
+        for sig, fn in ((p.song_changed, self.set_song), (p.state_changed, self._state), (p.position_changed, self._pos), (p.duration_changed, self._dur), (p.repeat_changed, self._sync_repeat)):
+            (sig.connect if on else sig.disconnect)(fn)
+
+    def hideEvent(self, e):
+        self._live(False)
+        super().hideEvent(e)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        p = self._player
+        self._live(True)
+        self.set_song(p.current_song)
+        self._state('playing' if p.is_playing else '')
+        self._dur(p.duration or 0)
+        self._pos(p.position or 0)
+        self.b_shuffle.blockSignals(True)
+        self.b_shuffle.setChecked(bool(p.shuffle))
+        self.b_shuffle.blockSignals(False)
+        self._sync_repeat(p.repeat)
+        self._vol_icon(int(p.volume * 100), p.is_muted)
+
+    def _tint(self, c) -> None:
+        self._color, self._bg = QColor(c), None
+        self.update()
+
+    def set_color(self, c) -> None:
+        dark = _ink(QColor(c))
+        self.b_play.set_colors(dark, QColor('white'))
+        self.b_close.tint = _mix(dark, QColor('white'), 0.7)
+        self._ani.stop()
+        if not self.isVisible() or _reduced_motion():
+            return self._tint(dark)
+        self._ani.setStartValue(self._color)
+        self._ani.setEndValue(dark)
+        self._ani.start()
+
+    def _on_top(self, on: bool) -> None:
+        visible, geo = self.isVisible(), self.geometry()
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, bool(on))
+        if visible:
+            self.show()
+            self.setGeometry(geo)
+            self.raise_()
+
+    def open(self) -> None:
+        screen = QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
+        if not self._placed:
+            if screen is not None:
+                g = screen.availableGeometry()
+                self.move(g.right() - self.width() - 16, g.bottom() - self.height() - 16)
+            self._placed = True
+        elif screen is not None:
+            g = screen.availableGeometry()
+            if not g.contains(QRect(self.pos(), self.size())):
+                x = min(max(self.x(), g.left()), g.right() - self.width())
+                y = min(max(self.y(), g.top()), g.bottom() - self.height())
+                self.move(x, y)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._drag = e.globalPosition().toPoint() - self.pos()
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self._drag is not None and e.buttons() & Qt.LeftButton:
+            self.move(e.globalPosition().toPoint() - self._drag)
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        self._drag = None
+        super().mouseReleaseEvent(e)
+
+    def paintEvent(self, _):
+        if self._bg is None:
+            d = self.devicePixelRatioF()
+            self._bg = QPixmap(self.size() * d)
+            self._bg.setDevicePixelRatio(d)
+            self._bg.fill(Qt.transparent)
+            p = QPainter(self._bg)
+            p.setRenderHint(QPainter.Antialiasing)
+            m, r = self._M, self._R
+            card = QRectF(self.rect()).adjusted(m, m, -m, -m)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 8))
+            for i in range(m):
+                p.drawRoundedRect(card.adjusted(-i, 2 - i, i, 2 + i), r + i, r + i)
+            g = QLinearGradient(0, card.top(), 0, card.bottom())
+            g.setColorAt(0, _mix(self._color, QColor('white'), 0.08))
+            g.setColorAt(1, self._color.darker(112))
+            p.setBrush(g)
+            p.drawRoundedRect(card, r, r)
+            clip = QPainterPath()
+            clip.addRoundedRect(card, r, r)
+            p.setClipPath(clip)
+            p.fillRect(card, _grain_brush())
+            p.end()
+        QPainter(self).drawPixmap(0, 0, self._bg)
+
 
 _ALIGN = {'center': Qt.AlignCenter, 'left': Qt.AlignLeft | Qt.AlignVCenter, 'right': Qt.AlignRight | Qt.AlignVCenter}
 
@@ -3350,6 +3671,14 @@ class FullLyrics(QWidget):
         self.b_align = _ToolButton(_ALIGN_ICON.get(view.lyrics.align, 'm_align_center'), 36, 20)
         self.b_size, self.b_font = (_ToolButton('m_fontsize', 36, 20), _ToolButton('m_font', 36, 20))
         self.b_exit = _ToolButton('m_fullscreen_exit', 36, 20)
+        self.b_prev.setToolTip(tr('music.previous', 'Previous'))
+        self.b_play.setToolTip(tr('music.play', 'Play'))
+        self.b_next.setToolTip(tr('music.next', 'Next'))
+        self.seek.setToolTip(tr('music.seek', 'Seek'))
+        self.b_align.setToolTip(tr('music.text_alignment', 'Text alignment'))
+        self.b_size.setToolTip(tr('music.font_size', 'Font size'))
+        self.b_font.setToolTip(tr('music.font_family', 'Font'))
+        self.b_exit.setToolTip(tr('music.close', 'Close'))
         row, tools = QHBoxLayout(), QHBoxLayout()
         row.setSpacing(18)
         tools.setSpacing(6)
@@ -3386,7 +3715,7 @@ class FullLyrics(QWidget):
         self.b_size.clicked.connect(lambda: self._toggle(self._size_pop, self.b_size))
         self.b_font.clicked.connect(lambda: self._toggle(self._font_pop, self.b_font))
         self.b_exit.clicked.connect(self.close)
-        player.state_changed.connect(lambda s: self.isVisible() and self.b_play.setIconName('m_pause' if s == 'playing' else 'm_play'))
+        player.state_changed.connect(self._state)
         player.song_changed.connect(self._song)
         player.position_changed.connect(self._pos)
         player.duration_changed.connect(self._dur)
@@ -3394,6 +3723,13 @@ class FullLyrics(QWidget):
     def _align(self) -> None:
         self._view._cycle_align()
         self.b_align.setIconName(_ALIGN_ICON[self._view.lyrics.align])
+
+    def _state(self, s) -> None:
+        if not self.isVisible():
+            return
+        playing = s == 'playing'
+        self.b_play.setIconName('m_pause' if playing else 'm_play')
+        self.b_play.setToolTip(tr('music.pause' if playing else 'music.play', 'Pause' if playing else 'Play'))
 
     def _toggle(self, pop: QWidget, anchor: QWidget) -> None:
         (self._font_pop if pop is self._size_pop else self._size_pop).hide()
@@ -3449,7 +3785,7 @@ class FullLyrics(QWidget):
         self._song(self._p.current_song)
         self._dur(self._bar.seek.maximum())
         self._pos(self._bar.seek.value())
-        self.b_play.setIconName('m_pause' if self._p.is_playing else 'm_play')
+        self._state('playing' if self._p.is_playing else '')
 
     def _sync_bg(self) -> None:
         if self.isVisible():
@@ -5205,6 +5541,7 @@ class MusicPage(QWidget):
         root.addWidget(self._main, 1)
         self.bar = PlayBar(self._player, self)
         root.addWidget(self.bar)
+        self.mini, self._mini_col = None, None
         lib = QWidget()
         ll = QVBoxLayout(lib)
         ll.setContentsMargins(24, 12, 24, 0)
@@ -5399,6 +5736,7 @@ class MusicPage(QWidget):
         b_del.clicked.connect(lambda: self._delete_playlist(self._cur_pl))
         self._store.playlists_changed.connect(self._refresh_playlists)
         self.bar.open_playing.connect(self._open_playing)
+        self.bar.mini_requested.connect(self._toggle_mini)
         _NAV.update(artist=self._open_artist_by_name, album=self._open_album_by_name)
         self.bar.artist_requested.connect(self._open_artist_by_name)
         self._discover.artist.connect(self._open_artist_by_name)
@@ -5516,8 +5854,31 @@ class MusicPage(QWidget):
     def _check_idle(self) -> None:
         if self._player.current_song is None and (not self._player.is_playing):
             self.bar.hide()
+            if self.mini is not None:
+                self.mini.hide()
             self._main.set_open(False, animate=False)
             self._on_song_changed(None)
+
+    def _restore_main(self) -> None:
+        self.mini.hide()
+        w = self.window()
+        if w.isMinimized():
+            w.setWindowState(w.windowState() & ~Qt.WindowMinimized)
+        w.show()
+        w.raise_()
+        w.activateWindow()
+
+    def _toggle_mini(self) -> None:
+        if self.mini is not None and self.mini.isVisible():
+            self.mini.hide()
+            return
+        if self.mini is None:
+            self.mini = MiniPlayer(self._player)
+            self.mini.restore.connect(self._restore_main)
+            self.mini.volume.connect(self.bar.vol.setValue)
+            if self._mini_col is not None:
+                self.mini.set_color(self._mini_col)
+        self.mini.open()
 
     def _open_playing(self, tab: int=0) -> None:
         cur = self.view.stack.currentIndex()
@@ -5650,7 +6011,7 @@ class MusicPage(QWidget):
         self._b_local_folder.setVisible(local)
         self._b_filter.setVisible(not local)
         self._b_home.setVisible(self._home_on and not local)
-        self._b_refresh.setToolTip(tr('music.rescan') if local else 'Refresh')
+        self._b_refresh.setToolTip(tr('music.rescan') if local else tr('repacks.refresh_tooltip', 'Refresh'))
         self._sls_view.toolbar.setVisible(tab == sls_tab and sls.soulseek.state == 'online')
 
     def _build_local(self) -> QWidget:
@@ -6251,7 +6612,11 @@ class MusicPage(QWidget):
 
     def _show_colors(self, colors: list) -> None:
         ms = 0 if _reduced_motion() else max(250, int((self._fade_until - time.monotonic()) * 1000))
-        self.bar.set_color(colors[0][0] if colors[0][0].hsvSaturationF() >= 0.2 else _vivid(colors), ms)
+        c = colors[0][0] if colors[0][0].hsvSaturationF() >= 0.2 else _vivid(colors)
+        self.bar.set_color(c, ms)
+        self._mini_col = c
+        if self.mini is not None:
+            self.mini.set_color(c)
         self.view.set_colors(colors, ms)
 
     def _on_lrc(self, key: str, text: str) -> None:

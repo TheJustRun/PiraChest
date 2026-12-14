@@ -35,6 +35,11 @@ from src.core.worker import DL, IO, Priority, submit
 
 logger = logging.getLogger(__name__)
 
+def _tr(key: str, **kw) -> str:
+    from src.core.translations import tr
+    return tr(key, **kw)
+
+
 
 def get_libtorrent():
     import importlib
@@ -226,7 +231,7 @@ def _load_torrent_info(path: str):
                 return ti
         except Exception as exc:
             last = exc
-    raise RuntimeError(f"Could not load torrent {os.path.basename(path)}: {last}")
+    raise RuntimeError(_tr("err.torrent_load", name=os.path.basename(path), error=last))
 
 
 MIN_SPLIT = 1024 * 1024
@@ -324,10 +329,16 @@ class NetPrefs:
 
     def leak_guard(self) -> str:
         if self.bind.strip() and not self.bind_ip():
-            return "Bind address must be an IP address of your VPN adapter"
+            return _tr("net.leak_bind")
         if not self.bind_alive():
-            return "Bound interface is down - all traffic is blocked"
-        return "Force-proxy is enabled but no proxy is configured" if self.force_proxy and not self.has_proxy else ""
+            return _tr("net.leak_iface_down")
+        if not self.force_proxy:
+            return ""
+        if not self.has_proxy:
+            return _tr("net.leak_no_proxy")
+        if self.proxy_type != "socks5" or not self.proxy_peers:
+            return _tr("net.leak_proxy_type")
+        return ""
 
 
 NET = NetPrefs()
@@ -410,15 +421,15 @@ def _file_flags(fs, i: int) -> int:
 def _validate_ti(ti, save_path: str, sel: Optional[list[int]] = None) -> None:
     fs, seen = ti.files(), set()
     if fs.num_files() > 100_000 or ti.total_size() > 1 << 50:
-        raise RuntimeError("Torrent is unreasonably large")
+        raise RuntimeError(_tr("err.torrent_too_large"))
     for i in range(fs.num_files()):
         if _bad_torrent_path(fs.file_path(i)):
-            raise RuntimeError("Torrent contains an unsafe file path")
+            raise RuntimeError(_tr("err.torrent_unsafe_path"))
     for i in (sel if sel is not None else range(fs.num_files())):
         d = os.path.dirname(os.path.join(save_path, fs.file_path(i)))
         if d not in seen:
             if not _contained(save_path, d):
-                raise RuntimeError("Refusing to write through a link or outside the download folder")
+                raise RuntimeError(_tr("err.unsafe_write"))
             seen.add(d)
 
 
@@ -508,8 +519,7 @@ def ensure_space(path: str, need: int, pending: int = 0) -> None:
         return
     keep = _reserve()
     if free - pending - keep < need:
-        raise DiskSpaceError(f"Not enough disk space: {human_bytes(need)} needed, {human_bytes(max(free - pending, 0))} free"
-                             + (f" ({human_bytes(keep)} kept in reserve)" if keep else ""))
+        raise DiskSpaceError(_tr("err.disk_space_reserve" if keep else "err.disk_space", needed=human_bytes(need), free=human_bytes(max(free - pending, 0)), reserve=human_bytes(keep)))
 
 
 def _private(host: str) -> bool:
@@ -529,17 +539,17 @@ def _redirect_guard(r, *_args, **_kwargs):
     if r.is_redirect:
         here, target = urlsplit(r.url), urlsplit(urljoin(r.url, r.headers.get("Location", "")))
         if target.scheme not in ("http", "https") or not target.hostname:
-            raise HttpError("Blocked a redirect to an unsupported address")
+            raise HttpError(_tr("err.redirect_unsupported"))
         if here.scheme == "https" and target.scheme == "http":
-            raise HttpError("Blocked a redirect from HTTPS to HTTP")
+            raise HttpError(_tr("err.redirect_downgrade"))
         if _private(target.hostname) and not _private(here.hostname or ""):
-            raise HttpError("Blocked a redirect to a local network address")
+            raise HttpError(_tr("err.redirect_local"))
     return r
 
 
 def _check_url(url: str) -> None:
     if not url.lower().startswith(("http://", "https://")) or not _host(url):
-        raise HttpError("Only valid http:// and https:// links are supported")
+        raise HttpError(_tr("err.http_only"))
 
 
 def _unique(path: str) -> str:
@@ -572,7 +582,7 @@ def parse_checksum(spec: str) -> str:
 def _verify_hash(path: str, spec: str, cancel: threading.Event) -> None:
     algo, _, digest = (parse_checksum(spec) or ":").partition(":")
     if not algo:
-        raise HttpError("Unsupported checksum format")
+        raise HttpError(_tr("err.checksum_unsupported"))
     h = hashlib.new(algo)
     with open(path, "rb") as fh:
         while chunk := fh.read(1 << 20):
@@ -582,7 +592,7 @@ def _verify_hash(path: str, spec: str, cancel: threading.Event) -> None:
     if h.hexdigest() != digest:
         with suppress(OSError):
             os.remove(path)
-        raise HttpError("Checksum mismatch; the corrupt file was deleted")
+        raise HttpError(_tr("err.checksum_mismatch"))
 
 
 class RateLimiter:
@@ -658,12 +668,10 @@ def new_session(connections: int, headers: Optional[dict] = None) -> Any:
     session.mount("http://", adapter)
     session.mount("https://", adapter)
     session.headers.update({"Accept-Encoding": "identity", "User-Agent": "Mozilla/5.0" if NET.anonymous else _UA, **(headers or {})})
-    if NET.anonymous:
-        session.trust_env = False
+    session.trust_env = False
     if NET.has_proxy:
         if NET.proxy_type == "socks5" and importlib.util.find_spec("socks") is None:
-            raise HttpError("SOCKS proxy for direct downloads needs 'pip install requests[socks]'")
-        session.trust_env = False
+            raise HttpError(_tr("err.socks_missing"))
         session.proxies = {"http": NET.proxy_url(), "https": NET.proxy_url()}
     return session
 
@@ -680,7 +688,7 @@ def public_ip(timeout: float = 8.0) -> str:
     try:
         return str(ipaddress.ip_address(raw))
     except ValueError:
-        raise HttpError("The IP check service returned an unexpected reply")
+        raise HttpError(_tr("err.ip_check"))
 
 
 def _probe_once(session: Any, url: str, timeout: float) -> Probe:
@@ -699,7 +707,7 @@ def _probe_once(session: Any, url: str, timeout: float) -> Probe:
         name = name or unquote(os.path.basename(urlsplit(r.url).path))
         if (r.headers.get("Content-Type", "").lower().startswith("text/html") and "attachment" not in r.headers.get("Content-Disposition", "").lower()
                 and not name.lower().endswith((".htm", ".html"))):
-            raise HttpError("The link returned a web page instead of a file")
+            raise HttpError(_tr("err.html_page"))
         return Probe(r.url, size, ranged, to_safe_name(name), r.headers.get("Last-Modified", ""), r.headers.get("ETag", ""))
 
 
@@ -794,14 +802,14 @@ class SegmentedDownload:
         got = os.path.getsize(self._part)
         if info.size and got != info.size:
             self._remove_record()
-            raise HttpError(f"Incomplete download: received {got} of {info.size} bytes")
+            raise HttpError(_tr("err.incomplete", got=got, total=info.size))
         for attempt in range(5):
             try:
                 os.replace(self._part, self.path)
                 break
             except OSError as exc:
                 if attempt == 4:
-                    raise HttpError(f"Could not finalize the file: {exc}") from exc
+                    raise HttpError(_tr("err.finalize", error=exc)) from exc
                 time.sleep(0.5)
         self._remove_record()
         if info.last_modified:
@@ -911,7 +919,7 @@ class SegmentedDownload:
         try:
             f.write(chunk)
         except OSError as exc:
-            raise HttpError(f"Disk error: {exc}") from exc
+            raise HttpError(_tr("err.disk", error=exc)) from exc
 
     def _fetch(self, seg: _Segment, f) -> None:
         import requests
@@ -938,7 +946,7 @@ class SegmentedDownload:
                         f.truncate(0)
                         seg.pos = 0
                     elif not self._range_ok(r, seg.pos):
-                        raise HttpError("The server returned the wrong byte range or the file changed")
+                        raise HttpError(_tr("err.bad_range"))
                     f.seek(seg.pos)
                     for chunk in r.iter_content(READ_CHUNK):
                         if self._cancel.is_set():
@@ -1061,7 +1069,7 @@ class _HttpJob(QRunnable):
             if not self._path:
                 self._path = _unique(os.path.join(self._dir, to_safe_name(self._file_name) if self._file_name else info.name))
                 if not _contained(self._dir, self._path):
-                    raise HttpError("Refusing to write through a link or outside the download folder")
+                    raise HttpError(_tr("err.unsafe_write"))
             self._signals.started.emit(self.item_id, os.path.basename(self._path), self._path)
             self.download = SegmentedDownload(
                 info.url, self._path, connections=self._connections, limiter=self._limiter, info=info,
@@ -1115,6 +1123,8 @@ class _DebridJob(QRunnable):
         for name in os.listdir(source):
             src = os.path.join(source, name)
             dst = os.path.join(target, name)
+            if os.path.islink(src) or os.path.islink(dst):
+                continue
             if os.path.isdir(src):
                 if os.path.exists(dst) and not os.path.isdir(dst):
                     os.remove(dst)
@@ -1128,11 +1138,13 @@ class _DebridJob(QRunnable):
     @staticmethod
     def _commit_archive(source: str, target: str) -> None:
         entries = [os.path.join(source, name) for name in os.listdir(source)]
-        if len(entries) == 1 and os.path.isdir(entries[0]):
+        if len(entries) == 1 and os.path.isdir(entries[0]) and not os.path.islink(entries[0]):
             entries = [os.path.join(entries[0], name) for name in os.listdir(entries[0])]
         os.makedirs(target, exist_ok=True)
         for entry in entries:
             destination = os.path.join(target, os.path.basename(entry))
+            if os.path.islink(entry) or os.path.islink(destination):
+                continue
             if os.path.isdir(entry):
                 if os.path.exists(destination) and not os.path.isdir(destination):
                     os.remove(destination)
@@ -1194,10 +1206,10 @@ class _DebridJob(QRunnable):
                     raise Cancelled()
                 except ArchiveError as exc:
                     raise RuntimeError(
-                        f"Could not extract {name or 'the debrid archive'}: {exc}"
+                        _tr("err.debrid_extract", name=name or _tr("err.debrid_archive_name"), error=exc)
                     ) from exc
                 if not extracted:
-                    raise RuntimeError(f"The debrid archive {name or ''} contained no files".strip())
+                    raise RuntimeError(_tr("err.debrid_empty_named", name=name) if name else _tr("err.debrid_empty"))
                 self._commit_archive(extract_dir, folder)
                 try:
                     os.remove(path)
@@ -1375,7 +1387,7 @@ class DownloadManager(QObject):
 
     def _make(self, port: int, primary: bool):
         if lt is None:
-            raise RuntimeError("python-libtorrent is not installed. Install it with 'pip install libtorrent'.")
+            raise RuntimeError(_tr("err.libtorrent_missing"))
         if msg := NET.leak_guard():
             raise RuntimeError(msg)
         params = lt.session_params()
@@ -1510,8 +1522,8 @@ class DownloadManager(QObject):
             "user_agent": "" if quiet else _UA, "anonymous_mode": NET.anonymous,
             "listen_interfaces": listen,
             "outgoing_interfaces": host,
-            "enable_dht": NET.dht and not quiet, "enable_lsd": NET.lsd and not quiet,
-            "enable_upnp": NET.upnp and not quiet, "enable_natpmp": NET.upnp and not quiet,
+            "enable_dht": NET.dht and not quiet, "enable_lsd": NET.lsd and not quiet and not NET.has_proxy,
+            "enable_upnp": NET.upnp and not quiet and not NET.has_proxy, "enable_natpmp": NET.upnp and not quiet and not NET.has_proxy,
             "out_enc_policy": enc, "in_enc_policy": enc, "allowed_enc_level": int(lt.enc_level.both),
             "prefer_rc4": forced,
             "proxy_type": int(lt.proxy_type_t.none), "force_proxy": False,
@@ -1663,8 +1675,8 @@ class DownloadManager(QObject):
     def add_http(self, url: str, title: str = "", file_name: str = "", source: str = "Direct", category: str = "direct", checksum: str = "") -> str:
         url = url.strip()
         digest = parse_checksum(checksum)
-        bad = ("" if url.lower().startswith(("http://", "https://")) and _host(url) else "Only valid http:// and https:// links are supported") \
-            or ("Invalid checksum format" if checksum.strip() and not digest else "")
+        bad = ("" if url.lower().startswith(("http://", "https://")) and _host(url) else _tr("err.http_only")) \
+            or (_tr("err.checksum_invalid") if checksum.strip() and not digest else "")
         if not bad and (dup := self._dup(url=url)):
             return dup
         tail = "" if bad else unquote(os.path.basename(urlsplit(url).path))
@@ -1698,7 +1710,7 @@ class DownloadManager(QObject):
             if folder not in free:
                 free[folder] = free_space_bytes(folder)
             if free[folder] is not None and free[folder] < floor:
-                self._fail(item.id, f"Stopped to protect your disk: only {human_bytes(free[folder])} free")
+                self._fail(item.id, _tr("err.disk_protect", free=human_bytes(free[folder])))
 
     def add_external(self, *, game_name: str, console: str = "", source: str = "", category: str = "music", item_id: Optional[str] = None, total_bytes: int = 0) -> str:
         return self._new(id=item_id, game_name=game_name or "Unknown", console=console or "", source=source or category.title(),
@@ -2094,7 +2106,7 @@ class DownloadManager(QObject):
             handle = ses.add_torrent(atp)
             self._owner[handle] = ses
             if self._ids.get(handle, iid) != iid:
-                raise RuntimeError("This torrent is already in the download queue")
+                raise RuntimeError(_tr("err.already_queued"))
         except Exception as exc:
             logger.exception("Failed to start torrent %s", iid)
             return self._fail(iid, str(exc))
@@ -2150,11 +2162,11 @@ class DownloadManager(QObject):
         ids = item.file_ids or ([item.file_id] if item.category == "minerva" else range(1, n + 1))
         sel = sorted({i - 1 for i in ids})
         if not sel or sel[0] < 0 or sel[-1] >= n:
-            raise RuntimeError(f"file index out of range ({n} files)")
+            raise RuntimeError(_tr("err.file_index", count=n))
         fs = ti.files()
         sel = [i for i in sel if not _file_flags(fs, i) & _F_LOCKED]
         if not sel:
-            raise RuntimeError("Torrent has no downloadable files")
+            raise RuntimeError(_tr("err.torrent_no_files"))
         return sel
 
     @staticmethod
@@ -2631,7 +2643,7 @@ class DownloadManager(QObject):
                     if cancel and cancel():
                         raise InterruptedError("cancelled")
                     if time.monotonic() > end:
-                        raise TimeoutError(f"Timed out waiting for torrent metadata after {timeout:.0f}s ({handle.status().num_peers} peers, {self._stats['dht_nodes']} DHT nodes)")
+                        raise TimeoutError(_tr("err.metadata_timeout", seconds=f"{timeout:.0f}", peers=handle.status().num_peers, nodes=self._stats["dht_nodes"]))
                     time.sleep(0.05)
                 ti = handle.torrent_file()
                 logger.info("Metadata for %s fetched in %.1fs (%d peers)", _tag(source), time.monotonic() - start, handle.status().num_peers)
@@ -2703,7 +2715,7 @@ class DownloadManager(QObject):
                 if progress_cb:
                     progress_cb(done, size)
                 if time.monotonic() > end:
-                    raise TimeoutError(f"timed out pre-fetching setup.exe ({timeout_secs:.0f}s)")
+                    raise TimeoutError(_tr("err.setup_timeout", seconds=f"{timeout_secs:.0f}"))
                 time.sleep(0.25)
             if progress_cb:
                 progress_cb(size, size)
@@ -2770,7 +2782,7 @@ class DownloadManager(QObject):
                 return None
             found = None
             for base, _dirs, names in os.walk(extract_dir):
-                match = next((name for name in names if name.lower() == "setup.exe"), None)
+                match = next((name for name in names if name.lower() == "setup.exe" and not os.path.islink(os.path.join(base, name))), None)
                 if match:
                     found = os.path.join(base, match)
                     break
@@ -2837,7 +2849,7 @@ class DownloadManager(QObject):
                     for chunk in r.iter_content(65536):
                         body += chunk
                         if len(body) > _MAX_TORRENT:
-                            raise RuntimeError("Torrent file is too large")
+                            raise RuntimeError(_tr("err.torrent_file_large"))
                 if body[:1] != b"d":
                     return None
                 with open(cached + ".tmp", "wb") as fh:
@@ -2862,8 +2874,8 @@ class DownloadManager(QObject):
                     if close and cdn(close[0]):
                         return cached
             except requests.RequestException as exc:
-                raise RuntimeError(f"Failed to fetch torrent {name}: {exc}") from exc
-        raise RuntimeError(f"Could not locate '{name}' as a torrent.")
+                raise RuntimeError(_tr("err.torrent_fetch", name=name, error=exc)) from exc
+        raise RuntimeError(_tr("err.torrent_locate", name=name))
 
 
     def _save_state(self) -> None:
@@ -2970,7 +2982,7 @@ class DownloadManager(QObject):
             if item.state in (DLState.completed, DLState.seeding):
                 self._notified.add(item.id)
             if item.backend == "external" and item.state in _RUNNING:
-                item.state, item.error = DLState.error, "Interrupted by app restart"
+                item.state, item.error = DLState.error, _tr("err.interrupted")
             elif item.state in (*_RUNNING, DLState.seeding):
                 item.state = DLState.queued if item.state != DLState.seeding or item.seed_after else DLState.completed
             self._items[item.id] = item

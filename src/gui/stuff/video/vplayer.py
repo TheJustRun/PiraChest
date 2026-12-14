@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import logging
 import re
+import sys
 import threading
 import time
 from bisect import bisect_right
@@ -13,13 +14,13 @@ from typing import Optional
 from urllib.parse import urljoin
 
 import httpx
-from PySide6.QtCore import QEvent, QPoint, QRect, QSettings, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QLocale, QEvent, QPoint, QRect, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QActionGroup, QColor, QIcon, QIconEngine, QPainter, QPainterPath, QPen, QPixmap,
 )
 from src.core.playback import MpvPlayer
 from PySide6.QtWidgets import (
-    QHBoxLayout, QLabel, QMenu, QSizePolicy, QSlider, QToolButton, QToolTip, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QMenu, QSizePolicy, QSlider, QToolButton, QVBoxLayout, QWidget,
 )
 from qfluentwidgets import FluentIcon, InfoBar
 from shiboken6 import isValid as _qt_is_valid
@@ -215,6 +216,17 @@ def _parse_subtitle_cues(text: str) -> list[tuple[int, int, str]]:
     return cues
 
 
+def _merge_segment_cues(parts: list, longest: int) -> list[tuple[int, int, str]]:
+    relative = all(c[0] <= longest for _o, cues in parts for c in cues)
+    return sorted({(a + o * relative, b + o * relative, t) for o, cues in parts for a, b, t in cues})
+
+
+def _polish_menu(menu: QMenu) -> None:
+    menu.setWindowFlags(menu.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
+    menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    menu.setStyleSheet(_menu_qss())
+
+
 class AnimePlayerWidget(QWidget):
     close_requested = Signal()
     alt_stream_requested = Signal(dict)
@@ -253,7 +265,7 @@ class AnimePlayerWidget(QWidget):
         self._pre_mute_volume = self._load_volume()
         self._is_fullscreen = False
         self._hfw = True
-        self._fs_win = self._fs_bar_win = None
+        self._fs_win = None
         self._pip_active = False
         self._pip_win = None
         self._pip_layout = None
@@ -284,13 +296,17 @@ class AnimePlayerWidget(QWidget):
         self._quality_cur = 0
         self._sub_entries: list[tuple[str, int, str]] = [("off", -1, "")]
         self._sub_cur = 0
+        self._audio_entries: list[tuple[str, str, str]] = []
+        self._audio_cur = 0
         self._last_pos_sec = -1
         self._reconnect_pending = False
         self._variant_opts: list = []
         self._alt_opts: list = []
         self._quality_label = ""
         self._sub_gen = 0
-        self._sub_pref: Optional[str] = ""
+        qs = QSettings("PiraChest", "Subs")
+        self._sub_pref = qs.value("pref", "")
+        self._sub_nth = int(qs.value("nth", 0) or 0)
         self._stream_gen = 0
         self._vod_retries = 0
         self._failed_sent = False
@@ -322,6 +338,7 @@ class AnimePlayerWidget(QWidget):
         self._player.error.connect(self._on_error)
         self._player.status_changed.connect(self._on_media_status_changed)
         self._player.tracks_changed.connect(self._refresh_subtitle_tracks)
+        self._player.tracks_changed.connect(self._refresh_audio_tracks)
 
         self._status_lbl = QLabel("", self)
         self._status_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -400,6 +417,7 @@ class AnimePlayerWidget(QWidget):
         self._skip_done: set = set()
         self._speed_btn = tb(None, tr("anime.playback_speed", default="Playback speed"), text="1x")
         self._quality_btn = tb(None, tr("anime.quality", default="Quality"), text="Auto")
+        self._audio_btn = tb(None, tr("anime.audio_track", default="Audio track"), text="AUD")
         self._sub_btn = tb(None, tr("anime.subtitles", default="Subtitles"), text="CC")
         self._pip_btn = tb(_wicon("PICTURE_IN_PICTURE", FluentIcon.VIEW),
                            tr("anime.pip_enter", default="Picture in picture"), self.toggle_pip)
@@ -408,20 +426,21 @@ class AnimePlayerWidget(QWidget):
         self._close_btn = tb(_wicon("CLOSE", FluentIcon.CLOSE), tr("anime.close_player", default="Close player"),
                              lambda: self.close_requested.emit())
         self._close_btn.hide()
-        for b in (self._speed_btn, self._quality_btn, self._sub_btn):
+        for b in (self._speed_btn, self._quality_btn, self._audio_btn, self._sub_btn):
             b.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
             m = QMenu(b)
-            m.setStyleSheet(_menu_qss())
+            _polish_menu(m)
             b.setMenu(m)
         self._fill_menu(self._speed_btn, [(f"{s:g}x", s) for s in _SPEEDS], _SPEEDS.index(1.0), self._set_speed)
 
         for w in (self._skip_back_btn, self._play_btn, self._skip_fwd_btn, self._mute_btn, self._volume_slider):
             row.addWidget(w)
         row.addStretch(1)
-        for w in (self._next_btn, self._speed_btn, self._quality_btn, self._sub_btn, self._pip_btn,
-                  self._fullscreen_btn, self._close_btn):
+        for w in (self._next_btn, self._speed_btn, self._quality_btn, self._audio_btn, self._sub_btn,
+                  self._pip_btn, self._fullscreen_btn, self._close_btn):
             row.addWidget(w)
         self._quality_btn.hide()
+        self._audio_btn.hide()
         self._sub_btn.hide()
 
         outer = QVBoxLayout(self)
@@ -440,6 +459,15 @@ class AnimePlayerWidget(QWidget):
         self._loader = _LoadingOverlay(self)
         self._subs = _SubOverlay(self)
         self._delay_popup = _SubDelayPopup(self)
+        self._osd_lbl = QLabel(self._video_widget)
+        self._osd_lbl.setStyleSheet("background:rgba(20,20,24,220);color:#fff;border-radius:6px;padding:8px 14px;font:600 14px 'Segoe UI';")
+        self._osd_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._osd_lbl.hide()
+        self._osd_timer = QTimer(self)
+        self._osd_timer.setSingleShot(True)
+        self._osd_timer.setInterval(900)
+        self._osd_timer.timeout.connect(self._osd_lbl.hide)
+        bar.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation)
         self._cue_timer = QTimer(self)
         self._cue_timer.setInterval(40)
         self._cue_timer.timeout.connect(self._tick_cues)
@@ -459,8 +487,13 @@ class AnimePlayerWidget(QWidget):
             return 80
 
     def _osd(self, text: str) -> None:
-        v = self._video_widget
-        QToolTip.showText(v.mapToGlobal(QPoint(v.width() // 2 - 40, v.height() // 2)), text, v, QRect(), 900)
+        v, lbl = self._video_widget, self._osd_lbl
+        lbl.setText(text)
+        lbl.adjustSize()
+        lbl.move((v.width() - lbl.width()) // 2, (v.height() - lbl.height()) // 2)
+        lbl.show()
+        lbl.raise_()
+        self._osd_timer.start()
 
     def set_has_next(self, has: bool) -> None:
         self._has_next = bool(has)
@@ -579,7 +612,7 @@ class AnimePlayerWidget(QWidget):
         self._theme_key = (bar_qss, menu_qss)
         self._bar.setStyleSheet(bar_qss)
         self._bar.update()
-        for b in (self._speed_btn, self._quality_btn, self._sub_btn):
+        for b in (self._speed_btn, self._quality_btn, self._audio_btn, self._sub_btn):
             b.menu().setStyleSheet(menu_qss)
 
     def play_stream(self, url: str, referer: Optional[str] = None, headers: Optional[dict] = None,
@@ -625,6 +658,9 @@ class AnimePlayerWidget(QWidget):
         self._quality_label = quality_label
         self._reset_quality()
         self._populate_subtitle_options()
+        self._audio_entries = []
+        self._audio_btn.hide()
+        self._player.set_audio_track('auto')
 
         final_url = url
         relay = None
@@ -891,7 +927,7 @@ class AnimePlayerWidget(QWidget):
         self._release_windows()
 
     def _release_windows(self) -> None:
-        for attr in ("_pip_win", "_fs_bar_win", "_fs_win"):
+        for attr in ("_pip_win", "_fs_win"):
             win = getattr(self, attr, None)
             setattr(self, attr, None)
             if win is None or not _qt_is_valid(win):
@@ -910,7 +946,7 @@ class AnimePlayerWidget(QWidget):
         self.shutdown()
         self._video_widget.detach()
         self._player.close()
-        for widget in (self._bubble, self._loader, self._subs, self._delay_popup):
+        for widget in (self._bubble, self._loader, self._subs, self._delay_popup, self._osd_lbl):
             if widget is not None:
                 widget.hide()
                 widget.setParent(None)
@@ -936,7 +972,7 @@ class AnimePlayerWidget(QWidget):
 
     def _hide_overlays(self) -> None:
         self._bubble.set_state(None, None)
-        for overlay in (self._loader, self._delay_popup):
+        for overlay in (self._loader, self._delay_popup, self._osd_lbl):
             overlay.hide()
 
     def _stop_relay(self) -> None:
@@ -1080,6 +1116,7 @@ class AnimePlayerWidget(QWidget):
             self._stall_timer.stop()
         if status == 'loaded':
             self._refresh_subtitle_tracks()
+            self._refresh_audio_tracks()
             if self._pending_seek is not None:
                 pos, was_playing = self._pending_seek
                 self._pending_seek = None
@@ -1305,6 +1342,7 @@ class AnimePlayerWidget(QWidget):
         if not self._cues:
             self._osd(tr("anime.sub_delay_na", default="No external subtitles to shift"))
             return
+        self._delay_popup.setParent(self._sub_btn.window(), Qt.WindowType.Popup)
         self._delay_popup.popup(self._sub_delay_ms, self._sub_btn.mapToGlobal(QPoint(0, 0)))
 
     def _update_subtitle(self, ms: int) -> None:
@@ -1337,19 +1375,18 @@ class AnimePlayerWidget(QWidget):
             try:
                 text = _get(url)
                 if text.lstrip().startswith("#EXTM3U"):
-                    segs, off, dur = [], 0, 0.0
+                    segs, off, dur, longest = [], 0, 0.0, 0
                     for ln in text.splitlines():
                         ln = ln.strip()
                         if ln.startswith("#EXTINF:"):
                             dur = float(ln[8:].split(",")[0] or 0)
+                            longest = max(longest, int(dur * 1000))
                         elif ln and not ln.startswith("#"):
                             segs.append((urljoin(url, ln), off))
                             off += int(dur * 1000)
                     with ThreadPoolExecutor(6) as ex:
                         parts = list(ex.map(lambda so: (so[1], _get(so[0])), segs[:600]))
-                    for off, body in parts:
-                        cues.extend((a + off, b + off, t) for a, b, t in _parse_subtitle_cues(body))
-                    cues.sort(key=lambda c: c[0])
+                    cues = _merge_segment_cues([(o, _parse_subtitle_cues(body)) for o, body in parts], longest)
                 else:
                     cues = _parse_subtitle_cues(text)
             except Exception as exc:
@@ -1379,17 +1416,30 @@ class AnimePlayerWidget(QWidget):
         menu.clear()
         grp = QActionGroup(menu)
         off = tr("anime.subtitles_off", default="Subtitles: Off")
-        for i, (k, _x, lbl) in enumerate(self._sub_entries):
-            act = menu.addAction(off if k == "off" else lbl)
+        def add(target, i, text):
+            act = target.addAction(text)
             act.setCheckable(True)
             act.setChecked(i == self._sub_cur)
             grp.addAction(act)
             act.triggered.connect(partial(self._on_subtitle_picked, i))
+
+        add(menu, 0, off)
+        groups: dict[str, list[int]] = {}
+        for i, (_k, _x, lbl) in enumerate(self._sub_entries[1:], 1):
+            groups.setdefault(self._lang_name(lbl), []).append(i)
+        for name, ids in sorted(groups.items(), key=lambda g: (g[0] != "English", g[0])):
+            if len(ids) == 1:
+                add(menu, ids[0], name)
+                continue
+            many = menu.addMenu(f"\u25cf {name}" if self._sub_cur in ids else name)
+            _polish_menu(many)
+            for n, i in enumerate(ids, 1):
+                add(many, i, f"{name} {n}")
         menu.addSeparator()
         delay = menu.addAction(tr("anime.sub_delay_menu", default="Delay\u2026"))
         delay.triggered.connect(self._show_delay_popup)
         style = menu.addMenu(tr("anime.sub_style", default="Style"))
-        style.setStyleSheet(_menu_qss())
+        _polish_menu(style)
         for title, attr, opts in (
                 (tr("anime.sub_size", default="Size"), "_scale", (("S", 0.8), ("M", 1.0), ("L", 1.4), ("XL", 1.8))),
                 (tr("anime.sub_color_menu", default="Color"), "_color", (("White", 0), ("Yellow", 1), ("Green", 2), ("Cyan", 3))),
@@ -1397,7 +1447,7 @@ class AnimePlayerWidget(QWidget):
                 (tr("anime.sub_outline", default="Outline"), "_outline", (("None", 0), ("Thin", 1), ("Normal", 2), ("Thick", 3))),
                 (tr("anime.sub_bg_menu", default="Background"), "_bg", (("None", 0), ("Dark", 1), ("Blue", 2)))):
             sub = style.addMenu(title)
-            sub.setStyleSheet(_menu_qss())
+            _polish_menu(sub)
             group = QActionGroup(sub)
             for label, val in opts:
                 act = sub.addAction(label)
@@ -1408,6 +1458,17 @@ class AnimePlayerWidget(QWidget):
         style.addSeparator()
         style.addAction(tr("anime.sub_reset_style", default="Reset position")).triggered.connect(
             lambda: self._subs.restyle(reset=True))
+
+    @staticmethod
+    def _lang_name(label: str) -> str:
+        code = label.strip().lower()
+        if code == "spl":
+            return "Spanish (Latin America)"
+        if len(code) in (2, 3):
+            lang = QLocale.codeToLanguage(code)
+            if lang != QLocale.Language.AnyLanguage:
+                return QLocale.languageToString(lang)
+        return label.strip()
 
     def _set_sub_style(self, attr: str, val, _checked: bool = False) -> None:
         setattr(self._subs, attr, val)
@@ -1430,7 +1491,9 @@ class AnimePlayerWidget(QWidget):
             order = [i for i in range(len(subs))]
             cand = None
             if self._sub_pref:
-                cand = next((i for i in order if self._sub_pref in self._sub_entries[i + 1][2].lower()), None)
+                same = [i for i in order if self._sub_entries[i + 1][2].lower() == self._sub_pref]
+                cand = same[min(self._sub_nth, len(same) - 1)] if same else next(
+                    (i for i in order if self._sub_pref in self._sub_entries[i + 1][2].lower()), None)
             if cand is None:
                 cand = next((i for i in order if subs[i].get("default")), None)
             if cand is None:
@@ -1452,15 +1515,51 @@ class AnimePlayerWidget(QWidget):
             tracks = []
         for i, meta in enumerate(tracks):
             track_id = meta.get('id') or str(i)
-            self._sub_entries.append(("embedded", track_id, self._describe_subtitle_track(meta, i)))
+            self._sub_entries.append(("embedded", track_id, self._describe_track(meta, i)))
         self._sub_cur = min(self._sub_cur, len(self._sub_entries) - 1)
         self._rebuild_sub_menu()
         kind, idx, _l = self._sub_entries[self._sub_cur]
         self._intended_embedded_track = idx if kind == "embedded" else -1
         self._set_active_sub(self._intended_embedded_track)
 
+    def _refresh_audio_tracks(self) -> None:
+        try:
+            tracks = self._player.audio_tracks()
+        except Exception:
+            tracks = []
+        self._audio_entries = [(str(meta.get('id') or i), self._describe_track(meta, i), self._audio_tag(meta, i))
+                               for i, meta in enumerate(tracks)]
+        if len(self._audio_entries) < 2:
+            self._audio_btn.hide()
+            return
+        selected = next((i for i, meta in enumerate(tracks) if meta.get('selected') == 'yes'), 0)
+        self._audio_cur = min(selected, len(self._audio_entries) - 1)
+        self._audio_btn.setText(self._audio_entries[self._audio_cur][2])
+        self._fill_menu(self._audio_btn, [(label, i) for i, (_i, label, _t) in enumerate(self._audio_entries)],
+                        self._audio_cur, self._on_audio_picked)
+        self._audio_btn.show()
+
     @staticmethod
-    def _describe_subtitle_track(meta: dict, index: int) -> str:
+    def _audio_tag(meta: dict, index: int) -> str:
+        lang = str(meta.get('lang') or '').strip().split('-')[0]
+        return lang.upper() if lang else "AUD"
+
+    def _on_audio_picked(self, idx: int) -> None:
+        if not (0 <= idx < len(self._audio_entries)):
+            return
+        self._audio_cur = idx
+        track_id, label, tag = self._audio_entries[idx]
+        try:
+            self._player.set_audio_track(int(track_id))
+        except Exception:
+            pass
+        self._audio_btn.setText(tag)
+        self._fill_menu(self._audio_btn, [(lbl, i) for i, (_i, lbl, _t) in enumerate(self._audio_entries)],
+                        self._audio_cur, self._on_audio_picked)
+        self._osd(label)
+
+    @staticmethod
+    def _describe_track(meta: dict, index: int) -> str:
         title = str(meta.get('title') or '').strip()
         lang = str(meta.get('lang') or '').strip()
         if title:
@@ -1478,6 +1577,10 @@ class AnimePlayerWidget(QWidget):
             return
         kind, _i, label = self._sub_entries[idx]
         self._sub_pref = "" if kind == "off" else label.lower()
+        self._sub_nth = sum(e[2].lower() == self._sub_pref for e in self._sub_entries[:idx])
+        qs = QSettings("PiraChest", "Subs")
+        qs.setValue("pref", self._sub_pref)
+        qs.setValue("nth", self._sub_nth)
         self._apply_subtitle(idx)
 
     def _apply_subtitle(self, idx: int) -> None:
@@ -1583,14 +1686,7 @@ class AnimePlayerWidget(QWidget):
         lay = QVBoxLayout(w)
         lay.setContentsMargins(0, 0, 0, 0)
         w.installEventFilter(self)
-        bw = QWidget(w)
-        bw.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        bw.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        bw.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation)
-        bw.hide()
-        bl = QVBoxLayout(bw)
-        bl.setContentsMargins(0, 0, 0, 0)
-        self._fs_win, self._fs_bar_win = w, bw
+        self._fs_win = w
 
     def enter_fullscreen(self) -> None:
         if self._is_fullscreen:
@@ -1605,15 +1701,19 @@ class AnimePlayerWidget(QWidget):
         self._fs_win.layout().addWidget(self._video_widget)
         self._video_widget.show()
         screen = self.screen()
-        if screen is not None:
-            self._fs_win.setGeometry(screen.geometry())
-        self._fs_win.showFullScreen()
+        if sys.platform == "win32" and screen is not None:
+            self._fs_win.setGeometry(screen.geometry().adjusted(0, 0, 0, 1))
+            self._fs_win.show()
+            self._fs_win.raise_()
+        else:
+            if screen is not None:
+                self._fs_win.setGeometry(screen.geometry())
+            self._fs_win.showFullScreen()
         self._nudge_frame()
         self._outer.removeWidget(self._bar)
-        self._bar.setParent(self._fs_bar_win)
+        self._bar.setParent(self._video_widget)
         self._bar.floating = True
-        self._bar.setFixedSize(self._fs_bar_w(), self._BAR_H)
-        self._fs_bar_win.layout().addWidget(self._bar)
+        self._place_fs_bar()
         self._bar.show()
         self._fs_win.activateWindow()
         self._fs_win.setFocus()
@@ -1623,8 +1723,7 @@ class AnimePlayerWidget(QWidget):
         if not self._is_fullscreen:
             return
         self._hide_timer.stop()
-        self._fs_bar_win.hide()
-        self._fs_bar_win.layout().removeWidget(self._bar)
+        self._delay_popup.hide()
         self._is_fullscreen = False
         self._fs_win.layout().removeWidget(self._video_widget)
         self._video_widget.setParent(self)
@@ -1672,24 +1771,15 @@ class AnimePlayerWidget(QWidget):
             self._player.seek(self._player.position())
 
     def _fs_bar_w(self) -> int:
-        return max(320, min(900, int(self._fs_win.width() * 0.8)))
+        return max(320, min(900, int(self._video_widget.width() * 0.8)))
 
     def _place_fs_bar(self) -> None:
-        w = self._fs_win
-        if w is None or not self._is_fullscreen:
+        if not self._is_fullscreen:
             return
-        bw = self._fs_bar_w()
-        if self._bar.width() != bw or self._bar.height() != self._BAR_H:
-            self._bar.setFixedSize(bw, self._BAR_H)
-        target = QRect(
-            (w.width() - bw) // 2,
-            w.height() - self._BAR_H - 36,
-            bw,
-            self._BAR_H,
-        )
-        if self._fs_bar_win.geometry() != target:
-            self._fs_bar_win.setGeometry(target)
-        self._fs_bar_win.raise_()
+        v, bw = self._video_widget, self._fs_bar_w()
+        self._bar.setFixedSize(bw, self._BAR_H)
+        self._bar.move((v.width() - bw) // 2, v.height() - self._BAR_H - 36)
+        self._bar.raise_()
 
 
     def _reveal_controls(self, zone: bool = True) -> None:
@@ -1698,9 +1788,7 @@ class AnimePlayerWidget(QWidget):
         self._fs_win.unsetCursor()
         if zone:
             self._place_fs_bar()
-            if not self._fs_bar_win.isVisible():
-                self._fs_bar_win.show()
-            self._fs_bar_win.raise_()
+            self._bar.show()
         if self._playing() or not zone:
             self._hide_timer.start(2500 if zone else 700)
         else:
@@ -1709,10 +1797,10 @@ class AnimePlayerWidget(QWidget):
     def _auto_hide_controls(self) -> None:
         if not self._is_fullscreen or not self._playing():
             return
-        if self._fs_bar_win.underMouse() or any(b.menu().isVisible() for b in (self._speed_btn, self._quality_btn, self._sub_btn)):
+        if self._bar.underMouse() or self._delay_popup.isVisible() or any(b.menu().isVisible() for b in (self._speed_btn, self._quality_btn, self._audio_btn, self._sub_btn)):
             self._hide_timer.start(2500)
             return
-        self._fs_bar_win.hide()
+        self._bar.hide()
         self._fs_win.setCursor(Qt.CursorShape.BlankCursor)
 
     def eventFilter(self, obj, event) -> bool:
@@ -1722,12 +1810,13 @@ class AnimePlayerWidget(QWidget):
             self.keyPressEvent(event)
             return True
         if obj is self._fs_win and t in (QEvent.Type.Resize, QEvent.Type.Move) and self._is_fullscreen:
-            if self._fs_bar_win is not None:
-                QTimer.singleShot(0, self._place_fs_bar)
+            QTimer.singleShot(0, self._place_fs_bar)
         if self._pip_active and obj in (self._bar, self._video_widget) and self._pip_mouse(obj, event, t):
             return True
         if obj is self._video_widget:
-            if t == QEvent.Type.MouseMove and fs:
+            if t == QEvent.Type.Resize:
+                self._place_fs_bar()
+            elif t == QEvent.Type.MouseMove and fs:
                 in_zone = event.position().y() >= obj.height() - (self._BAR_H + 70)
                 self._reveal_controls(zone=in_zone)
             elif t == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:

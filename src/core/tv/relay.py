@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import ipaddress
 import queue as _queue
 import logging
 import re
-import ssl
+import secrets
+import socket
 import threading
 import time
 import urllib.parse
@@ -25,29 +27,63 @@ logger = logging.getLogger(__name__)
 _HTTP_TIMEOUT = httpx.Timeout(connect=6.0, read=15.0, write=10.0, pool=8.0)
 
 
-def _new_session(insecure: bool = False) -> httpx.Client:
-    verify = False if insecure else shared_ssl_context()
+_DNS_CACHE: dict[str, tuple[float, bool]] = {}
+_DNS_LOCK = threading.Lock()
+_DNS_TTL = 300.0
+
+
+def _public_host(host: str) -> bool:
+    if not host:
+        return False
+    try:
+        return ipaddress.ip_address(host).is_global
+    except ValueError:
+        pass
+    now = time.monotonic()
+    with _DNS_LOCK:
+        hit = _DNS_CACHE.get(host)
+    if hit and now - hit[0] < _DNS_TTL:
+        return hit[1]
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return True
+    ok = bool(infos)
+    for info in infos:
+        try:
+            if not ipaddress.ip_address(info[4][0].split('%')[0]).is_global:
+                ok = False
+                break
+        except ValueError:
+            ok = False
+            break
+    with _DNS_LOCK:
+        if len(_DNS_CACHE) > 512:
+            _DNS_CACHE.clear()
+        _DNS_CACHE[host] = (now, ok)
+    return ok
+
+
+def _check_upstream(request: httpx.Request) -> None:
+    host = (request.url.host or "").rstrip(".").lower()
+    try:
+        public = ipaddress.ip_address(host).is_global
+    except ValueError:
+        numeric = re.fullmatch(r"(0x[0-9a-f]+|\d+)(\.(0x[0-9a-f]+|\d+))*", host)
+        public = not (numeric or host == "localhost" or host.endswith((".localhost", ".local")))
+    if not public or not _public_host(host):
+        raise httpx.RequestError("refused non-public upstream address", request=request)
+
+
+def _new_session() -> httpx.Client:
+    verify = shared_ssl_context()
     transport = (httpx_transport(verify=verify, retries=2)
                  or httpx.HTTPTransport(retries=2, verify=verify))
     return httpx.Client(
         timeout=_HTTP_TIMEOUT, follow_redirects=True,
         limits=httpx.Limits(max_connections=16, max_keepalive_connections=8, keepalive_expiry=30),
-        transport=transport,
+        transport=transport, event_hooks={"request": [_check_upstream]},
     )
-
-
-_TLS_FAILED_HOSTS: set[str] = set()
-
-
-def _is_cert_error(exc: BaseException) -> bool:
-    seen: set[int] = set()
-    e: Optional[BaseException] = exc
-    while e is not None and id(e) not in seen:
-        seen.add(id(e))
-        if isinstance(e, ssl.SSLCertVerificationError):
-            return True
-        e = e.__cause__ or e.__context__
-    return False
 
 
 class _UpstreamError(Exception):
@@ -97,7 +133,6 @@ class _RelayHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(body)
 
@@ -120,12 +155,14 @@ class _RelayHandler(BaseHTTPRequestHandler):
         self.send_header("Accept-Ranges", "bytes")
         if span:
             self.send_header("Content-Range", f"bytes {span[0]}-{span[1]}/{size}")
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(body)
 
     def do_GET(self) -> None:
         relay: HlsRelayServer = self.server.relay
+        if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
+            self.send_error(403)
+            return
         path = self.path.split("?")[0]
         url = relay.resolve(path)
         if not url:
@@ -172,14 +209,11 @@ class _RelayHandler(BaseHTTPRequestHandler):
             extra = relay._self_referer(url)
             retry_headers = {**headers, **extra} if extra else None
         upstream = None
-        session = relay._session_for(url)
+        session = relay._session
         for attempt in range(3):
             try:
                 upstream = session.send(session.build_request("GET", url, headers=headers), stream=True)
             except httpx.HTTPError as exc:
-                if _is_cert_error(exc):
-                    relay._note_cert_failure(url)
-                    session = relay._session_for(url)
                 if attempt >= 1:
                     logger.warning("HLS relay upstream fetch failed for %s: %s", url, exc)
                     raise _UpstreamError(502) from exc
@@ -195,7 +229,12 @@ class _RelayHandler(BaseHTTPRequestHandler):
                 raise _UpstreamError(status)
             ctype = upstream.headers.get("Content-Type", "application/octet-stream")
             if "mpegurl" in ctype.lower():
-                text = upstream.read().decode("utf-8", "replace")
+                data = bytearray()
+                for chunk in upstream.iter_bytes(1 << 16):
+                    data += chunk
+                    if len(data) > 4 << 20:
+                        raise _UpstreamError(502)
+                text = _single_variant(data.decode("utf-8", "replace"))
                 self._send(200, _MPEGURL, relay.rewrite_playlist(text, url).encode("utf-8"))
                 return
             self.send_response(status)
@@ -210,7 +249,6 @@ class _RelayHandler(BaseHTTPRequestHandler):
                 v = upstream.headers.get(h)
                 if v:
                     self.send_header(h, v)
-            self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             for chunk in upstream.iter_raw(chunk_size=1 << 18):
                 self.wfile.write(chunk)
@@ -276,7 +314,7 @@ class HlsRelayServer:
         self.referer: Optional[str] = None
         self.extra_headers: dict = {}
         self._session = _new_session()
-        self._insecure_session: Optional[httpx.Client] = None
+        self._token = secrets.token_urlsafe(16)
         self._cache: "OrderedDict[str, tuple[bytes, str]]" = OrderedDict()
         self._cache_bytes = 0
         self._inflight: dict[str, Future] = {}
@@ -289,20 +327,6 @@ class HlsRelayServer:
         self._workers: list[threading.Thread] = []
         self._alt_ok: dict[str, dict] = {}
         self._decoy_warned: set[str] = set()
-
-    def _session_for(self, url: str) -> httpx.Client:
-        if urllib.parse.urlsplit(url).hostname in _TLS_FAILED_HOSTS:
-            if self._insecure_session is None:
-                self._insecure_session = _new_session(insecure=True)
-            return self._insecure_session
-        return self._session
-
-    def _note_cert_failure(self, url: str) -> None:
-        host = urllib.parse.urlsplit(url).hostname
-        if host and host not in _TLS_FAILED_HOSTS:
-            _TLS_FAILED_HOSTS.add(host)
-            logger.warning("HLS relay: certificate verification failed for %s - continuing unverified", host)
-
 
     def start(self) -> int:
         if self._server is not None:
@@ -329,12 +353,6 @@ class HlsRelayServer:
         except Exception:
             pass
         self._session = _new_session()
-        if self._insecure_session is not None:
-            try:
-                self._insecure_session.close()
-            except Exception:
-                pass
-            self._insecure_session = None
 
     def _reset_state(self, drain_queue: bool = True) -> None:
         with self._lock:
@@ -439,7 +457,7 @@ class HlsRelayServer:
         if hdr is None and "Referer" not in headers:
             extra = self._self_referer(url)
             retry_headers = {**headers, **extra} if extra else None
-        session = self._session_for(url)
+        session = self._session
         for attempt in range(3):
             try:
                 with session.stream("GET", url, headers=headers) as r:
@@ -465,9 +483,6 @@ class HlsRelayServer:
                         return bytes(data), ctype
             except httpx.HTTPError as exc:
                 last = exc
-                if _is_cert_error(exc):
-                    self._note_cert_failure(url)
-                    session = self._session_for(url)
             if attempt < 2:
                 time.sleep(0.25 * (attempt + 1))
         if isinstance(last, _UpstreamError):
@@ -512,8 +527,12 @@ class HlsRelayServer:
                 self._chain_gen[chain] = self._chain_gen.get(chain, 0) + 1
                 self._queued.clear()
             self._chain_last[chain] = path
+        if self._cache:
+            self._schedule_ahead(path)
+            return self._ensure(path)
+        data = self._ensure(path)
         self._schedule_ahead(path)
-        return self._ensure(path)
+        return data
 
     def _ensure(self, path: str) -> tuple[bytes, str]:
         with self._lock:
@@ -549,7 +568,7 @@ class HlsRelayServer:
                 ctype = "video/mp2t"
             res = (data, ctype)
             with self._lock:
-                if epoch == self._epoch and len(data) <= self.ENTRY_MAX_BYTES:
+                if epoch == self._epoch and data[:7] != b"#EXTM3U" and len(data) <= self.ENTRY_MAX_BYTES:
                     self._cache[path] = res
                     self._cache_bytes += len(data)
                     while self._cache_bytes > self.CACHE_MAX_BYTES and len(self._cache) > 1:
@@ -597,7 +616,7 @@ class HlsRelayServer:
     def _register(self, absolute_url: str, cacheable: bool = False) -> str:
         path = self._url_map.get(absolute_url)
         if path is None:
-            path = f"/relay/{self._next_id}{self._guess_extension(absolute_url)}"
+            path = f"/relay/{self._token}/{self._next_id}{self._guess_extension(absolute_url)}"
             self._next_id += 1
             self._path_map[path] = absolute_url
             self._url_map[absolute_url] = path

@@ -87,15 +87,18 @@ def is_64bit() -> bool:
 
 
 def name_matches_platform(name: str, target_os: str | None = None, target_arch: str | None = None) -> bool:
-    low = (name or "").lower()
-    tokens = _OS_TOKENS.get(target_os or os_key(), ())
+    low = (name or "").lower().replace("darwin", "mac").replace("x86_64", "x64").replace("x86-64", "x64")
+    target_os = target_os or os_key()
+    tokens = _OS_TOKENS.get(target_os, ())
     if tokens and not any(token in low for token in tokens):
         return False
+    if target_os == "macos" and "universal" in low:
+        return True
     arch_tokens = _ARCH_TOKENS.get(target_arch or arch(), ())
     return not arch_tokens or any(token in low for token in arch_tokens)
 
 
-_LINUX_OPENERS = ("gio", "xdg-open", "kde-open5", "gnome-open")
+_LINUX_OPENERS = ("gio", "xdg-open", "kde-open", "kde-open5", "gnome-open")
 
 
 def _launch(command: list[str]) -> bool:
@@ -167,10 +170,9 @@ def reveal_path(path: str, select: bool = False) -> None:
         else:
             os.startfile(path if os.path.isdir(path) else os.path.dirname(path))
     elif MACOS:
-        _open_macos(path, reveal=bool(select))
+        _open_macos(path if select or os.path.isdir(path) else os.path.dirname(path), reveal=bool(select))
     else:
-        target = os.path.dirname(path) if select and os.path.isfile(path) else path
-        _open_linux(target)
+        _open_linux(os.path.dirname(path) if os.path.isfile(path) else path)
 
 
 def detached_kwargs() -> dict:
@@ -189,8 +191,11 @@ def clean_env() -> dict:
     if MACOS:
         for name in ("DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH", "DYLD_INSERT_LIBRARIES"):
             env.pop(name, None)
+    orig = env.pop("LD_LIBRARY_PATH_ORIG", None)
     for name in ("LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT"):
         env.pop(name, None)
+    if orig:
+        env["LD_LIBRARY_PATH"] = orig
     return env
 
 
@@ -205,7 +210,7 @@ def _autostart_paths(name: str) -> tuple[str, str]:
 
 
 def _desktop_quote(value: str) -> str:
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("`", "\\`").replace("$", "\\$").replace("%", "%%") + '"'
 
 
 def _xml_escape(value: str) -> str:

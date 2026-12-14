@@ -196,10 +196,7 @@ class _SlicedFile:
         self._fh.close()
 
 
-def _payload():
-    found = _res('payload.zip')
-    if found:
-        return found
+def _payload_bounds():
     path = os.path.abspath(sys.executable)
     size = os.path.getsize(path)
     with open(path, 'rb') as fh:
@@ -210,7 +207,42 @@ def _payload():
     length = struct.unpack('<Q', trailer[:8])[0]
     if length <= 0 or length + 16 > size:
         raise RuntimeError('The setup payload is damaged.')
-    return _SlicedFile(path, size - 16 - length, length)
+    return path, size - 16 - length, length
+
+
+def _payload():
+    found = _res('payload.zip')
+    if found:
+        return found
+    path, start, length = _payload_bounds()
+    return _SlicedFile(path, start, length)
+
+
+def _write_uninstaller(root: str) -> None:
+    if not getattr(sys, 'frozen', False):
+        return
+    try:
+        path, start, _length = _payload_bounds()
+    except RuntimeError:
+        return
+    target = os.path.join(root, 'Uninstall.exe')
+    temp = target + '.tmp'
+    with open(path, 'rb') as src, open(temp, 'wb', buffering=8 << 20) as dst:
+        left = start
+        while left > 0:
+            chunk = src.read(min(8 << 20, left))
+            if not chunk:
+                raise RuntimeError('Could not create the uninstaller.')
+            dst.write(chunk)
+            left -= len(chunk)
+    for attempt in range(6):
+        try:
+            os.replace(temp, target)
+            return
+        except PermissionError:
+            if attempt == 5:
+                raise
+            time.sleep(0.5)
 
 
 def _default_dir() -> str:
@@ -412,6 +444,7 @@ def install(root: str, desktop: bool, start_menu: bool, launch: bool, repair: bo
     finally:
         if hasattr(source, 'close'):
             source.close()
+    _write_uninstaller(root)
     exe = os.path.join(root, EXE_NAME)
     if not os.path.isfile(exe):
         raise RuntimeError(f'{EXE_NAME} is missing from the installed files.')
