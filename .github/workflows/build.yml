@@ -236,13 +236,6 @@ jobs:
         with:
           sparse-checkout: .github/banners
 
-      - name: Point the tag at this build
-        env:
-          TAG: ${{ needs.version.outputs.tag }}
-        run: |
-          git tag -f "$TAG" "${{ github.sha }}"
-          git push --force origin "refs/tags/$TAG"
-
       - uses: actions/download-artifact@v4
         with:
           path: release-files
@@ -394,6 +387,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: "${{ needs.version.outputs.app_name }} ${{ needs.version.outputs.display }}"
           body_path: notes.md
           generate_release_notes: false
