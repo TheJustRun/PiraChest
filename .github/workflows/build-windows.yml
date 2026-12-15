@@ -88,6 +88,19 @@ jobs:
           $un = Join-Path $dir 'Uninstall.exe'
           if (-not (Test-Path $exe)) { throw "missing $exe" }
           if (-not (Test-Path $un)) { throw "missing $un" }
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          Start-Process -FilePath $exe -WorkingDirectory $dir | Out-Null
+          $log = Join-Path $dir 'data\logs\app.log'
+          $started = $false
+          for ($i = 0; $i -lt 60 -and -not $started; $i++) {
+            Start-Sleep -Seconds 1
+            $started = (Test-Path $log) -and (Select-String -Path $log -Pattern 'GUI application started' -Quiet)
+          }
+          Get-Process -Name $name -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (-not $started) {
+            throw 'the installed app never reached the GUI (embedded Python interpreter failed to start)'
+          }
+          Start-Sleep -Seconds 3
           $stale = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{5d0f2a44-9c31-4d7e-8b62-3a1c5e7f9d10}'
           New-Item -Path $stale -Force | Out-Null
           Set-ItemProperty -Path $stale -Name DisplayName -Value $name

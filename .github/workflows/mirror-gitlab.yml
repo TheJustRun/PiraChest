@@ -58,20 +58,37 @@ jobs:
           fetch-tags: true
 
       - name: Mirror commits and tags
+        id: code
         run: |
           set -euo pipefail
+          echo "ok=false" >> "$GITHUB_OUTPUT"
           if [ -z "$GITLAB_TOKEN" ]; then
-            echo "::error::GITLAB_TOKEN secret is missing. Use a project access token with api + write_repository scopes (Maintainer role)."
-            exit 1
+            echo "::warning::GITLAB_TOKEN secret is missing. Use a project access token with api + write_repository scopes (Maintainer role). Skipping the GitLab mirror."
+            exit 0
+          fi
+          auth="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            --header "PRIVATE-TOKEN: $GITLAB_TOKEN" "https://gitlab.com/api/v4/user")"
+          if [ "$auth" != "200" ]; then
+            echo "::warning::GITLAB_TOKEN is invalid or expired (HTTP $auth). Create a fresh project access token with api + write_repository scopes and update the secret. Skipping the GitLab mirror."
+            exit 0
           fi
           GIT_URL="https://oauth2:${GITLAB_TOKEN}@gitlab.com/${GITLAB_PATH}.git"
           FLAGS="--force"
           [ "$DRY_RUN" = "true" ] && FLAGS="--force --dry-run"
-          git push $FLAGS "$GIT_URL" "HEAD:refs/heads/main"
-          git push $FLAGS "$GIT_URL" --tags
+          push() {
+            for attempt in 1 2 3; do
+              git push $FLAGS "$GIT_URL" "$@" && return 0
+              echo "attempt $attempt failed; retrying in $((attempt * 10))s" >&2
+              sleep $((attempt * 10))
+            done
+            return 1
+          }
+          push "HEAD:refs/heads/main"
+          push --tags
+          echo "ok=true" >> "$GITHUB_OUTPUT"
 
       - name: Create missing releases (oldest first, newest ends up on top)
-        if: env.CODE_ONLY != 'true'
+        if: env.CODE_ONLY != 'true' && steps.code.outputs.ok == 'true'
         run: |
           set -euo pipefail
           API="https://gitlab.com/api/v4/projects/${GITLAB_PROJECT}"

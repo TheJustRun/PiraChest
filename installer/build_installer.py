@@ -101,7 +101,7 @@ def build_payload() -> str:
             skip = ('__pycache__', 'data') if os.path.abspath(current) == top else ('__pycache__',)
             dirs[:] = [d for d in dirs if d not in skip]
             for name in files:
-                if name.endswith(('.pyc', '.pyo')) or name.lower() == 'uninstall.exe':
+                if name.lower() == 'uninstall.exe':
                     continue
                 path = os.path.join(current, name)
                 archive.write(path, os.path.relpath(path, DIST).replace('\\', '/'))

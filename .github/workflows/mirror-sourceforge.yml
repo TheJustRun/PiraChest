@@ -67,7 +67,7 @@ jobs:
           install -m 600 /dev/null sf_code_key
           printf '%s\n' "$SF_KEY" > sf_code_key
           trap 'rm -f sf_code_key' EXIT
-          export GIT_SSH_COMMAND="ssh -i $PWD/sf_code_key -o StrictHostKeyChecking=accept-new"
+          export GIT_SSH_COMMAND="ssh -i $PWD/sf_code_key -o StrictHostKeyChecking=accept-new -o ControlMaster=auto -o ControlPath=$PWD/sf_cm_%C -o ControlPersist=600 -o ServerAliveInterval=30 -o ConnectTimeout=30"
           URL="ssh://$SF_USER@git.code.sf.net/p/$SF_PROJECT/code"
           FLAGS="--force"
           [ "$DRY_RUN" = "true" ] && FLAGS="--force --dry-run"
@@ -91,8 +91,16 @@ jobs:
           set -euo pipefail
           TAG="$1"
           dest="$SF_PROJECT_DIR/$TAG"
-          SSH="ssh -i sf_key -o StrictHostKeyChecking=accept-new"
+          SSH="ssh -i $PWD/sf_key -o StrictHostKeyChecking=accept-new -o ControlMaster=auto -o ControlPath=$PWD/sf_cm_%C -o ControlPersist=600 -o ServerAliveInterval=30 -o ConnectTimeout=30"
           HOST="$SF_USER@frs.sourceforge.net"
+          retry() {
+            for attempt in 1 2 3; do
+              "$@" && return 0
+              echo "attempt $attempt failed; retrying in $((attempt * 10))s" >&2
+              sleep $((attempt * 10))
+            done
+            return 1
+          }
 
           assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length')"
           if [ "$assets" -eq 0 ]; then
@@ -100,7 +108,7 @@ jobs:
             exit 0
           fi
           expected=$((assets + 1))
-          listing="$(rsync -e "$SSH" --list-only "$HOST:$dest/" 2>/dev/null || true)"
+          listing="$(retry rsync -e "$SSH" --timeout=300 --list-only "$HOST:$dest/" 2>/dev/null || true)"
           have="$(grep -c '^-' <<< "$listing" || true)"
           if [ "$have" -ge "$expected" ]; then
             echo "$TAG already on SourceForge ($have files)."
@@ -122,7 +130,7 @@ jobs:
               | sed "s|https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/|https://sourceforge.net/projects/$SF_PROJECT/files/$TAG/|g"
           } > "$dir/README.md"
 
-          rsync -e "$SSH" -r --size-only "$dir" "$HOST:$SF_PROJECT_DIR/"
+          retry rsync -e "$SSH" -r --size-only --timeout=300 "$dir" "$HOST:$SF_PROJECT_DIR/"
           rm -rf "$dir" "work/$TAG.json"
           SCRIPT
           chmod +x upload_one.sh

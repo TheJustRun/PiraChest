@@ -114,7 +114,7 @@ _PLATFORM_KEEP = ('qwindows', 'qcocoa', 'qxcb', 'qwayland', 'qoffscreen')
 def _wanted(dest):
     parts = dest.replace('\\', '/').split('/')
     name = parts[-1].lower()
-    if name.startswith('libqgtk3.so') or '__pycache__' in parts or name.endswith('.pyc'):
+    if name.startswith('libqgtk3.so') or '__pycache__' in parts:
         return False
     if re.search(r'emoji/unicode_codes/emoji_.*\.json$', '/'.join(parts)):
         return False

@@ -125,8 +125,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           choco push "pkg/pirachest.$ver.nupkg" --source https://push.chocolatey.org/ --api-key $env:CHOCO_KEY 2>&1 | Tee-Object -Variable pushLog
           if ($LASTEXITCODE -ne 0) {
-            if (($pushLog | Out-String) -match 'already exists') {
+            $log = $pushLog | Out-String
+            if ($log -match 'already exists') {
               Write-Warning "pirachest $ver is already on Chocolatey; nothing to do."
+              exit 0
+            }
+            if ($log -match '\b403\b|Forbidden') {
+              Write-Warning "Chocolatey rejected the push with 403 Forbidden. The CHOCOLATEY_API_KEY is invalid, expired, or not allowed to push the 'pirachest' package. Skipping."
               exit 0
             }
             exit $LASTEXITCODE
