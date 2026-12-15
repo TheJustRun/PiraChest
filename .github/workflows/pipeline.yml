@@ -70,21 +70,21 @@ jobs:
 
   gitlab:
     name: GitLab
-    needs: [ build, readme, release ]
+    needs: [ build, readme ]
     if: ${{ !cancelled() && needs.build.result != 'skipped' }}
     uses: ./.github/workflows/mirror-gitlab.yml
     secrets: inherit
 
   sourceforge:
     name: SourceForge
-    needs: [ build, release ]
+    needs: build
     if: ${{ !cancelled() && needs.build.result != 'skipped' }}
     uses: ./.github/workflows/mirror-sourceforge.yml
     secrets: inherit
 
   chocolatey:
     name: Chocolatey
-    needs: [ build, release ]
+    needs: build
     if: ${{ !cancelled() && needs.build.outputs.is_new == 'true' }}
     uses: ./.github/workflows/chocolatey.yml
     with:
