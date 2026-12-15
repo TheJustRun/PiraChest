@@ -93,7 +93,7 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[],
     excludes=excludes,
-    noarchive=False,
+    noarchive=True,
     optimize=2,
 )
 

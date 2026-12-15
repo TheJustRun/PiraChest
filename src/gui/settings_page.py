@@ -5879,6 +5879,8 @@ class SettingsPage(QWidget):
                           'Popular manga. Needs Books.'),
         'new_manga': (FluentIcon.DICTIONARY, 'home.dashboard_new_manga',
                       'Newly updated manga. Needs Books.'),
+        'new_music': (FluentIcon.MUSIC, 'music.new_from',
+                      'Albums and singles from artists you listen to. Needs Music.'),
         'playlists': (FluentIcon.MUSIC, 'home.dashboard_playlists_title',
                       'Your saved playlists. Needs Music.'),
     }

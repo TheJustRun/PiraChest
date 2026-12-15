@@ -3512,12 +3512,17 @@ def _apply_rounded_mask(widget, radius: int = 12) -> None:
 
 
 def _patch_message_box_theming() -> None:
-    from qfluentwidgets import MessageBoxBase
-    if getattr(MessageBoxBase, "_pirachest_themed", False):
+    from qfluentwidgets import MessageBox, MessageBoxBase
+    for cls in (MessageBoxBase, MessageBox):
+        _theme_dialog_class(cls)
+
+
+def _theme_dialog_class(cls) -> None:
+    if cls.__dict__.get("_pirachest_themed"):
         return
 
-    original_init = MessageBoxBase.__init__
-    original_resize_event = MessageBoxBase.resizeEvent
+    original_init = cls.__init__
+    original_resize_event = cls.resizeEvent
 
     def _themed_init(self, *args, **kwargs) -> None:
         original_init(self, *args, **kwargs)
@@ -3565,6 +3570,10 @@ def _patch_message_box_theming() -> None:
                     f"border-bottom-right-radius: {_layout()['dialog_radius']}; }}"
                 )
             _apply_rounded_mask(self.widget)
+            for name in ("yesButton", "cancelButton"):
+                btn = getattr(self, name, None)
+                if btn is not None and shiboken6.isValid(btn):
+                    btn.update()
 
         self._pira_restyle = _restyle
         _restyle()
@@ -3577,17 +3586,17 @@ def _patch_message_box_theming() -> None:
         if widget is not None:
             _apply_rounded_mask(widget)
 
-    original_show = MessageBoxBase.showEvent
+    original_show = cls.showEvent
 
     def _themed_show(self, event) -> None:
         if getattr(self, "_pira_restyle_pending", False):
             self._pira_restyle()
         original_show(self, event)
 
-    MessageBoxBase.showEvent = _themed_show
-    MessageBoxBase.__init__ = _themed_init
-    MessageBoxBase.resizeEvent = _themed_resize
-    MessageBoxBase._pirachest_themed = True
+    cls.showEvent = _themed_show
+    cls.__init__ = _themed_init
+    cls.resizeEvent = _themed_resize
+    cls._pirachest_themed = True
 
 
 _INFOBAR_KIND_BY_ICON_VALUE = {

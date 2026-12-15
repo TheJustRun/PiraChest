@@ -10,7 +10,7 @@ from rapidfuzz.distance import Levenshtein
 
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QRect, QRectF, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter, QPainterPath, QPixmap, QStaticText, QTextOption, QTransform
-from PySide6.QtWidgets import QAbstractScrollArea, QScrollBar, QToolTip
+from PySide6.QtWidgets import QAbstractScrollArea, QScrollBar, QWidget
 from qfluentwidgets import FluentIcon, IndeterminateProgressRing, TransparentToolButton, isDarkTheme, qconfig, themeColor
 
 from src.core.theme import palette, animations_enabled
@@ -612,6 +612,10 @@ class _PosterView(Wave, QAbstractScrollArea):
         self.setFrameShape(QAbstractScrollArea.Shape.NoFrame)
         self.viewport().setAutoFillBackground(False)
         self.viewport().setMouseTracking(True)
+        # covers the hovered card so the global tooltip anchors to it; mouse events fall through to the viewport
+        self._anchor = QWidget(self.viewport())
+        self._anchor.setMouseTracking(True)
+        self._anchor.hide()
         (self.setHorizontalScrollBarPolicy if vertical else self.setVerticalScrollBarPolicy)(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         slim = _SlimBar(Qt.Orientation.Vertical if vertical else Qt.Orientation.Horizontal, _strong, self)
@@ -822,6 +826,7 @@ class _PosterView(Wave, QAbstractScrollArea):
 
     def _on_scroll(self, value: int = 0) -> None:
         self._off = value
+        self._anchor.hide()
         self.is_scrolling = True
         self._settle.start()
         self._on_offset_changed()
@@ -872,6 +877,7 @@ class _PosterView(Wave, QAbstractScrollArea):
         if pos == self._hover:
             return
         old, self._hover = self._hover, pos
+        self._anchor.hide()
         if old is not None:
             self._marq.pop(old, None)
         self.viewport().setCursor(self._HOVER_CURSOR if pos is not None else Qt.CursorShape.ArrowCursor)
@@ -964,12 +970,23 @@ class _PosterView(Wave, QAbstractScrollArea):
         if not moving:
             self._ticker.stop()
 
+    def _tip(self, pos: int, point: QPoint) -> str:
+        return self._tooltip_fn(self._entry(pos)) if self._tooltip_fn else self._title(pos)
+
     def mouseMoveEvent(self, event) -> None:
         point = event.position().toPoint()
         pos = None if self.is_scrolling or not self.viewport().rect().contains(point) else self._hit(point)
         if pos is not None and pos != self._hover:
             play_sfx('hover')
         self._set_hover(pos)
+        tip = self._tip(pos, point) if pos is not None else ''
+        self._anchor.setToolTip(tip)
+        if tip:
+            self._anchor.setGeometry(self._cell_rect(pos))
+            self._anchor.show()
+            self._anchor.raise_()
+        else:
+            self._anchor.hide()
 
     def leaveEvent(self, event) -> None:
         self._pressed = None
@@ -1007,14 +1024,6 @@ class _PosterView(Wave, QAbstractScrollArea):
         if kind in _HOVER_RESET_EVENTS:
             self._pressed = None
             self._set_hover(None)
-        if kind == QEvent.Type.ToolTip:
-            pos = self._hit(event.pos())
-            if pos is None:
-                QToolTip.hideText()
-            else:
-                tip = self._tooltip_fn(self._entry(pos)) if self._tooltip_fn else self._title(pos)
-                QToolTip.showText(event.globalPos(), tip, self.viewport())
-            return True
         return super().viewportEvent(event)
 
     def showEvent(self, event) -> None:

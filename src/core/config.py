@@ -478,6 +478,7 @@ class Settings:
     home_show_new_anime: bool = True
     home_show_popular_manga: bool = True
     home_show_new_manga: bool = True
+    home_show_new_music: bool = True
     home_show_playlists: bool = True
     home_row_order: list = field(default_factory=list)
 
@@ -1276,7 +1277,7 @@ def set_tab_enabled(scope: str, key: str, value: bool) -> bool:
 
 NAV_SOURCE_KEYS = ('minerva', 'pc_games', 'music', 'books', 'youtube', 'tv', 'tbhb')
 HOME_ROW_KEYS = ('continue', 'trending_games', 'recent_games', 'trending_tv', 'trending_anime',
-                 'new_anime', 'popular_manga', 'new_manga', 'playlists')
+                 'new_anime', 'popular_manga', 'new_manga', 'new_music', 'playlists')
 
 def _ordered(saved, keys: tuple[str, ...]) -> list[str]:
     order: list[str] = []

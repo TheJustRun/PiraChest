@@ -2446,11 +2446,13 @@ class _GlobalToolTipFilter(QObject):
     def eventFilter(self, obj, event) -> bool:
         et = event.type()
         if et == _ET_TOOLTIP:
-            if isinstance(obj, QWidget):
-                self._widget = obj
-                self._timer.stop()
-                self._show()
-            return True
+            if not isinstance(obj, QWidget):
+                return True
+            self._widget = obj
+            self._timer.stop()
+            found = self._resolve() is not None or bool(obj.toolTip())
+            self._show()
+            return found
         if et == _ET_ENTER:
             self._arm(obj)
         elif et == _ET_PRESS or et == _ET_DEACTIVATE:

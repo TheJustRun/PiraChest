@@ -34,6 +34,11 @@ from functools import partial
 from shiboken6 import isValid as _qt_is_valid
 from src.core.artwork import images, FIT
 
+def _live_tip(widget, text) -> None:
+    widget.setToolTip(text())
+    register_locale_refresh(widget, lambda *_: widget.setToolTip(text()))
+
+
 class _AutoRing(IndeterminateProgressRing):
     def __init__(self, parent=None):
         super().__init__(parent, start=False)
@@ -2206,9 +2211,9 @@ class _ChannelsTab(QWidget):
 
     def _apply_locale(self, *_a) -> None:
         self._search.setPlaceholderText(tr("tv.channels.search_placeholder"))
-        self._countries_btn.setToolTip(tr("tv.channels.select_countries"))
-        self._sources_btn.setToolTip(tr("tv.channels.sources"))
-        self._refresh_btn.setToolTip(tr("tv.channels.refresh"))
+        _live_tip(self._countries_btn, lambda: tr("tv.channels.select_countries"))
+        _live_tip(self._sources_btn, lambda: tr("tv.channels.sources"))
+        _live_tip(self._refresh_btn, lambda: tr("tv.channels.refresh"))
         self._stage.set_hint(tr("tv.channels.pick_hint"))
         self._info.retext()
         self._sync_view()
@@ -4084,7 +4089,7 @@ class _MediaTab(MediaPageBase):
         self._refresh_btn = TransparentToolButton(FluentIcon.SYNC, self._browse_page)
         apply_tool_button_theme(self._refresh_btn)
         self._refresh_btn.setFixedSize(32, 32)
-        self._refresh_btn.setToolTip(tr("tv.refresh"))
+        _live_tip(self._refresh_btn, lambda: tr("tv.refresh"))
         self._refresh_btn.clicked.connect(self.refresh)
         cluster.addWidget(self._refresh_btn)
         self._dice_btn = _DiceButton(tr("tv.random"), self._browse_page)
@@ -4110,13 +4115,13 @@ class _MediaTab(MediaPageBase):
         apply_tool_button_theme(self._genre_add)
         self._genre_add.setFixedSize(24, 24)
         self._genre_add.setIconSize(QSize(12, 12))
-        self._genre_add.setToolTip(tr('tv.genre.add'))
+        _live_tip(self._genre_add, lambda: tr('tv.genre.add'))
         self._genre_add.clicked.connect(lambda _c=False: self._open_genre_menu())
         self._genre_clear = TransparentToolButton(FluentIcon.CLOSE, self._genre_bar)
         apply_tool_button_theme(self._genre_clear)
         self._genre_clear.setFixedSize(24, 24)
         self._genre_clear.setIconSize(QSize(12, 12))
-        self._genre_clear.setToolTip(tr('tv.genre.back'))
+        _live_tip(self._genre_clear, lambda: tr('tv.genre.back'))
         self._genre_clear.clicked.connect(lambda _c=False: self._clear_genres())
         bar_row.addWidget(self._genre_hint)
         bar_row.addLayout(self._genre_pill_row)
@@ -4758,8 +4763,8 @@ class _MediaTab(MediaPageBase):
     def _apply_locale(self, *_args) -> None:
         self._search_box.setPlaceholderText(tr(self._SEARCH_PH))
         self._sync_watchlater_badge()
-        self._dice_btn.setToolTip(tr("tv.random"))
-        self._genre_clear.setToolTip(tr('tv.genre.back'))
+        _live_tip(self._dice_btn, lambda: tr("tv.random"))
+        _live_tip(self._genre_clear, lambda: tr('tv.genre.back'))
         self._sync_genre_bar()
         self._watchlater_view.apply_locale()
 
@@ -7075,7 +7080,7 @@ class _WatchLaterView(QWidget):
 
     def apply_locale(self) -> None:
         self._back_btn.setText(tr('tv.movies.back'))
-        self._dice_btn.setToolTip(tr('tv.random'))
+        _live_tip(self._dice_btn, lambda: tr('tv.random'))
         self._title_lbl.setText(tr('tv.watchlater'))
         self._empty_lbl.setText(tr('tv.watchlater_empty'))
         self.refresh()

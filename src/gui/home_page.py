@@ -14,6 +14,8 @@ from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPointF, QRect
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QTransform
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 from qfluentwidgets import FluentIcon, SmoothScrollArea, SubtitleLabel, TitleLabel, TransparentToolButton
+from src.core.artwork import FIT
+from src.core.music.library import _n_songs
 from .stuff.grid import PosterStrip, _LIFT, images
 from src.core.config import continue_store, home_row_order, paths as app_paths, settings as app_settings, is_tab_enabled, tab_visibility_bus
 from src.core.theme import palette, register_theme_refresh, apply_tool_button_theme, themed_icon, to_color, fade_in, animations_enabled
@@ -25,6 +27,11 @@ _PROVIDER_LABELS = {'fitgirl': 'FitGirl', 'gog': 'GOG'}
 
 
 _badge_cache: dict[str, QPixmap] = {}
+
+
+def _live_tip(widget, text) -> None:
+    widget.setToolTip(text())
+    register_locale_refresh(widget, lambda *_: widget.setToolTip(text()))
 
 
 def _provider_badge(provider: str):
@@ -97,6 +104,7 @@ _KIND_META = {
     'movie': ('home.dashboard_popular_movie_eyebrow', 'home.dashboard_popular_movie_body', 'tv_enabled', ('tv', 'movies')),
     'show': ('home.dashboard_popular_show_eyebrow', 'home.dashboard_popular_show_body', 'tv_enabled', ('tv', 'series')),
     'anime': ('home.dashboard_popular_anime_eyebrow', 'home.dashboard_popular_anime_body', 'tv_enabled', ('tv', 'anime')),
+    'music': ('music.new_from', 'home.dashboard_popular_music_body', 'music_enabled', ('music', 'music')),
     'manga': ('home.dashboard_popular_manga_eyebrow', 'home.dashboard_popular_manga_body', 'books_enabled', ('books', 'manga')),
 }
 
@@ -110,13 +118,21 @@ def _saved_playlists() -> list:
         return []
     if not isinstance(entries, list):
         return []
+    custom = {}
+    with suppress(OSError, ValueError):
+        with open(os.path.join(app_paths.app_data_dir, 'music_covers', 'pl_covers.json'), encoding='utf-8') as fh:
+            custom = json.load(fh)
     playlists = []
     for index, entry in enumerate(entries):
         if not isinstance(entry, dict):
             continue
         songs = entry.get('songs')
-        covers = ([song.get('cover_url') for song in songs if isinstance(song, dict)]
+        covers = ([song.get('artwork_url') or song.get('cover_url') for song in songs if isinstance(song, dict)]
                   if isinstance(songs, list) else [])
+        chosen = custom.get(entry.get('id'))
+        if chosen and covers:
+            covers.insert(0, chosen)
+            covers.pop()
         playlists.append(SimpleNamespace(
             id=entry.get('id') or str(index),
             name=entry.get('name') or tr('music.untitled'),
@@ -347,6 +363,7 @@ class _Card:
     SCRIM_END = (0, 0)
     ART_RADIUS = 9
     removable = False
+    CONTAIN = True
     _uids = itertools.count()
 
     def x_rect(self) -> QRect:
@@ -390,6 +407,10 @@ class _Card:
             self.paint_backdrop(p, rect, pixmap, base, hover)
         art = self.art_rect()
         if pixmap is not None:
+            if self.CONTAIN:
+                k = min(art.width() / pixmap.width(), art.height() / pixmap.height())
+                c, w, h = art.center(), pixmap.width() * k, pixmap.height() * k
+                art = QRectF(c.x() - w / 2, c.y() - h / 2, w, h)
             source = _cover_source(pixmap, art)
             texture = QPixmap(pixmap)
             texture.setDevicePixelRatio(1.0)
@@ -408,6 +429,7 @@ class _Card:
             p.setBrush(QColor(255, 255, 255, 14))
             p.drawRoundedRect(art, self.ART_RADIUS, self.ART_RADIUS)
 
+        self.shown_art = art
         self.paint_details(p, base_font, pal, hover)
 
         if state == 'pressed':
@@ -481,6 +503,10 @@ class _PosterCard(_Card):
         self.paint_text(p, base_font, pal, 8, self.IMG[1] + 16, self.WIDTH - 16)
 
 
+class _AlbumCard(_PosterCard):
+    IMG = (144, 144)
+
+
 class _WideCard(_Card):
     WIDTH, HEIGHT, IMG = 320, 116, (68, 96)
     SCRIM_END = (1, 0)
@@ -516,7 +542,7 @@ class _WideCard(_Card):
             c = art.center()
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(0, 0, 0, 90))
-            p.drawRoundedRect(art, 9, 9)
+            p.drawRoundedRect(self.shown_art, 9, 9)
             p.setBrush(QColor(255, 255, 255, 235))
             p.drawEllipse(c, 17, 17)
             play = QPainterPath(c + QPointF(-4.5, -7.5))
@@ -600,7 +626,7 @@ class _CardStrip(PosterStrip):
             return
         self._home_wait.add(src)
         size = QSize(*self._img) if isinstance(self._img, tuple) else self._img
-        images.get(src, size, partial(self._home_loaded, src), owner=self._home_owner)
+        images.get(src, size, partial(self._home_loaded, src), mode=FIT, owner=self._home_owner)
 
     def _home_loaded(self, src: str, pixmap) -> None:
         self._home_wait.discard(src)
@@ -627,7 +653,7 @@ class _CardStrip(PosterStrip):
         if cards:
             for card in cards[:self._PRELOAD]:
                 src = card.image
-                if src and src not in self._home_pix and images.peek(src, cards[0].IMG) is None:
+                if src and src not in self._home_pix and images.peek(src, cards[0].IMG, mode=FIT) is None:
                     self._need.add(src)
                     self._home_request(src)
         if self._need & self._home_wait:
@@ -739,7 +765,7 @@ class _CardStrip(PosterStrip):
         src = self._src(pos)
         pixmap = None
         if src:
-            pixmap = images.peek(src, self._img) or self._home_pix.get(src)
+            pixmap = images.peek(src, self._img, mode=FIT) or self._home_pix.get(src)
             if pixmap is not None and pixmap.isNull():
                 pixmap = None
             if pixmap is None:
@@ -808,7 +834,7 @@ class _CardRow(QWidget):
             _refresh_chevron()
             register_theme_refresh(btn, _refresh_chevron)
             apply_tool_button_theme(btn)
-            btn.setToolTip(tr('home.dashboard_see_all'))
+            _live_tip(btn, lambda: tr('home.dashboard_see_all'))
             btn.clicked.connect(lambda *_: on_see_all())
             header.addWidget(btn)
         outer.addLayout(header)
@@ -853,6 +879,7 @@ class _CardRow(QWidget):
 
 class _HeroCard(_Card):
     HEIGHT, IMG = 232, (155, 232)
+    CONTAIN = False
     ART_RADIUS = 0
 
     def __init__(self, eyebrow: str, title: str, body: str, action: str, poster: Optional[str]):
@@ -1125,6 +1152,7 @@ class HomePage(QWidget):
         add('new_anime', 'home.dashboard_new_anime', lambda: self._goto('tv_page', 'show_tab', 'anime'), gate='tv_enabled')
         add('popular_manga', 'home.dashboard_popular_manga_eyebrow', lambda: self._goto('books_page'), gate='books_enabled')
         add('new_manga', 'home.dashboard_new_manga', lambda: self._goto('books_page'), gate='books_enabled')
+        add('new_music', 'music.new_from', lambda: self._goto('music_page'), height=240, gate='music_enabled')
         add('playlists', 'home.dashboard_playlists_title', lambda: self._goto('music_page'), height=132, gate='music_enabled')
         layout.addStretch(1)
         self._empty_notice = TitleLabel('')
@@ -1301,7 +1329,7 @@ class HomePage(QWidget):
         kind, (title, poster, entry) = cands[self._rot_idx % len(cands)]
         eb_key, body_key, _, _ = _KIND_META[kind]
         action = tr('home.dashboard_browse_pc_games') if kind == 'repack' else tr('home.dashboard_open_item')
-        self._featured.set_content('ref', tr(eb_key), title, tr(body_key), action, poster, (kind, entry))
+        self._featured.set_content('ref', tr(eb_key), title, tr(body_key, 'A new release from an artist you listen to.') if kind == 'music' else tr(body_key), action, poster, (kind, entry))
 
     def _on_featured_hover(self, _on: bool) -> None:
         self._sync_rot_animation()
@@ -1386,7 +1414,7 @@ class HomePage(QWidget):
         menu.addAction(action)
         menu.exec(pos)
 
-    _UPDATES = ('_fetch_repacks', '_fetch_tv', '_fetch_anime', '_fetch_manga', '_refresh_playlists', 'refresh')
+    _UPDATES = ('_fetch_repacks', '_fetch_tv', '_fetch_anime', '_fetch_manga', '_fetch_new_music', '_refresh_playlists', 'refresh')
 
     def on_features_changed(self, *_args) -> None:
         self._gen += 1
@@ -1458,6 +1486,9 @@ class HomePage(QWidget):
             row.set_enabled(live and _shown(key) and (gate is None or _on(gate)))
         all_disabled = not any(_on(k) for k in ('pc_games_enabled', 'tv_enabled', 'books_enabled', 'music_enabled', 'minerva_enabled'))
         self._all_disabled = all_disabled
+        self._refresh_playlists()
+        if self._started:
+            self._fetch_new_music()
         self._update_featured()
         self._welcome_lbl.setVisible(live and not all_disabled and _shown('welcome'))
         self._featured.setVisible(live and not all_disabled and _shown('featured'))
@@ -1478,15 +1509,52 @@ class HomePage(QWidget):
         elif self._started and not self._pending and not self._deferred:
             self._featured.set_content('empty', tr('home.dashboard_featured_eyebrow'), tr('home.dashboard_no_featured_title'), tr('home.dashboard_no_featured_body'), tr('home.dashboard_browse_pc_games'))
 
+    def _fetch_new_music(self) -> None:
+        if not _on('music_enabled'):
+            self._cands.pop('music', None)
+            self._new_music_row.set_cards([])
+            self._sigs.pop('new_music', None)
+            return
+        library = _lazy('src.core.music.library')
+        worker = _lazy('src.core.worker')
+        if library is None or worker is None or 'new_music' in self._pending:
+            return
+        try:
+            stamp = os.stat(library._TASTE_FILE).st_mtime_ns
+        except OSError:
+            stamp = 0
+        if self._sigs.get('new_music') == stamp:
+            return
+        self._sigs['new_music'] = stamp
+        self._pending.add('new_music')
+        worker.submit(library._new_music_job, on_done=self._on_new_music, on_error=partial(self._settle, 'new_music'))
+
+    def _on_new_music(self, releases) -> None:
+        cards = []
+        self._cands.pop('music', None)
+        for a in (releases or []) if _on('music_enabled') else []:
+            card = _AlbumCard(a['id'], a['title'], ' \u00b7 '.join(str(v) for v in (a['artist'], a.get('type'), a.get('year')) if v))
+            card.set_image_path(a.get('cover_url'))
+            card.on_click = lambda *_a, i=a['id']: self._open_release(i)
+            if not cards:
+                self._set_cand('music', a['title'], a.get('cover_url'), a['id'])
+            cards.append(card)
+        self._new_music_row.set_cards(cards)
+        self._settle('new_music')
+        self._update_featured()
+
+    def _open_release(self, album_id: str) -> None:
+        self._goto('music_page', 'open_release', album_id)
+
     def _refresh_playlists(self) -> None:
         playlists = [p for p in _saved_playlists() if p.songs][:10] if _on('music_enabled') else []
-        sig = tuple((p.id, p.name, len(p.songs)) for p in playlists)
+        sig = tuple((p.id, p.name, len(p.songs), next((s.cover_url for s in p.songs if s.cover_url), None)) for p in playlists)
         if self._sigs.get('playlists') == sig:
             return
         self._sigs['playlists'] = sig
         cards = []
         for p in playlists:
-            card = _PlaylistCard(p.id, p.name, tr('home.dashboard_song_count', count=len(p.songs)))
+            card = _PlaylistCard(p.id, p.name, _n_songs(len(p.songs)))
             card.set_image_path(next((getattr(s, 'cover_url', None) for s in p.songs if getattr(s, 'cover_url', None)), None))
             cards.append(card)
         self._playlists_row.set_cards(cards)
@@ -1523,6 +1591,8 @@ class HomePage(QWidget):
                 self._open_tv(entry, kind)
             elif kind == 'anime':
                 self._open_anime(entry)
+            elif kind == 'music':
+                self._open_release(entry)
             else:
                 self._goto('books_page', 'open_manga_detail', entry)
         else:

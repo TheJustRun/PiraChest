@@ -17,6 +17,8 @@ logger = logging.getLogger(__name__)
 SOURCE = 'YouTube Music'
 _NS = 'music_yt4'
 _EXPLICIT: set[str] = set()
+COMPOUND: set[str] = set()
+_SEPARATED = re.compile(r'[,;&]|\s(?:x|with)\s', re.I)
 _TTL = 6 * 60 * 60
 
 _client_lock = threading.Lock()
@@ -82,6 +84,7 @@ def _artists(item: dict) -> str:
     if isinstance(artists, dict):
         artists = [artists]
     names = [a.get('name') for a in artists if isinstance(a, dict) and a.get('name')]
+    COMPOUND.update(n for n in names if _SEPARATED.search(n))
     return ', '.join(names)
 
 
@@ -194,6 +197,7 @@ def search_artists(query: str, limit: int = 20) -> list[dict]:
         return []
     out = [{'id': a.get('browseId'), 'name': a.get('artist') or a.get('title') or 'Unknown',
             'cover_url': _thumbnails(a)} for a in raw if a.get('browseId')]
+    COMPOUND.update(a['name'] for a in out if _SEPARATED.search(a['name']))
     return _store(key, out)
 
 
@@ -255,6 +259,32 @@ def artist_songs(artist_id: str, limit: int = 50) -> list[MusicItem]:
     songs = [s for s in (to_song(t, name, '', cover) for t in tracks) if s is not None]
     _store(key, [s.to_dict() for s in songs])
     return songs
+
+
+def _dedupe(items: list[dict]) -> list[dict]:
+    out = {}
+    for a in items:
+        key = ' '.join(re.sub(r'\s*[\(\[][^)\]]*[\)\]]|\s+-\s+(?:single|ep)$', '', a['title'], flags=re.I).casefold().split())
+        if key not in out or (a.get('type') == 'Album' and out[key].get('type') != 'Album'):
+            out[key] = a
+    return list(out.values())
+
+
+def artist_releases(artist_id: str) -> list[dict]:
+    if not artist_id:
+        return []
+    key = f'releases:{artist_id}'
+    cached = _cached(key)
+    if cached is not None:
+        return _dedupe(cached)
+    data = _safe(client().get_artist, artist_id)
+    name = data.get('name') or ''
+    out = [{'id': a['browseId'], 'title': a.get('title') or 'Unknown', 'artist': name, 'year': a.get('year'),
+            'type': kind, 'cover_url': _thumbnails(a)}
+           for group, kind in (('singles', 'Single'), ('albums', 'Album'))
+           for a in (data.get(group) or {}).get('results') or [] if a.get('browseId')]
+    out = _dedupe(sorted(out, key=lambda a: str(a['year'] or ''), reverse=True))
+    return _store(key, out) if out else out
 
 
 def artist_info(artist_id: str) -> dict:

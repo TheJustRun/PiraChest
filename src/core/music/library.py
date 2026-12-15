@@ -493,9 +493,15 @@ _TASTE_FILE = os.path.join(app_paths.config_dir, 'pirachest_music_taste.json')
 
 _TASTE_SONGS = 150
 
+_MIN_ARTIST_SONGS = 2
+
+_ARTIST_KEYS = 12
+
 _TASTE_HALF_LIFE = 30 * 86400.0
 
-_ARTIST_SPLIT = re.compile('\\s*(?:,|;|&|\\bfeat\\.?|\\bft\\.?|\\bwith\\b|\\bx\\b)\\s*', re.I)
+_ARTIST_SPLIT = re.compile('\\s*(?:,|;|&|\\bfeat\\.?|\\bft\\.?|\\bwith\\b|(?<=\\s)x(?=\\s))\\s*', re.I)
+
+_COMPOUND = ('Tyler, The Creator', 'Earth, Wind & Fire', 'Crosby, Stills, Nash & Young', 'Simon & Garfunkel', 'Mumford & Sons', 'Hall & Oates', 'Macklemore & Ryan Lewis', 'Kool & The Gang', 'Above & Beyond', 'Years & Years')
 
 _DISC_FLAGS = (('because', True), ('mix', True), ('library', True), ('albums', True), ('artists', True), ('new_from', True), ('new_albums', False), ('popular', False), ('popular_artists', False))
 
@@ -507,7 +513,33 @@ def _disc_flags() -> dict:
 
 
 def _split_artists(text: str) -> list[str]:
-    return [a.strip() for a in _ARTIST_SPLIT.split(text or '') if a.strip()]
+    text = text or ''
+    kept = []
+    for name in sorted({*_COMPOUND, *ytmusic.COMPOUND}, key=len, reverse=True):
+        if name.casefold() in text.casefold():
+            text, found = re.subn(re.escape(name), f'\x00{len(kept)}\x00', text, flags=re.I)
+            if found:
+                kept.append(name)
+    parts = (a.strip() for a in _ARTIST_SPLIT.split(text))
+    return [re.sub('\x00(\\d+)\x00', lambda m: kept[int(m[1])], a) for a in parts if a]
+
+
+def _heal_taste(taste: dict) -> None:
+    ytmusic.COMPOUND.update(taste.get('compound') or [])
+    artists, order = (taste['artists'], taste.get('order') or [])
+    for name in {*_COMPOUND, *ytmusic.COMPOUND}:
+        parts = [a.strip().casefold() for a in _ARTIST_SPLIT.split(name) if a.strip()]
+        if len(parts) < 2:
+            continue
+        if all(p in artists for p in parts):
+            best = max((artists.pop(p) for p in parts), key=lambda e: e.get('s', 0.0))
+            artists[name.casefold()] = {**best, 'name': name}
+        folded = [n.casefold() for n in order]
+        if all(p in folded for p in parts):
+            at = min(folded.index(p) for p in parts)
+            order = [n for n in order if n.casefold() not in parts]
+            order.insert(at, name)
+            taste['order'] = order
 
 
 def _decayed(entry: dict, now: float) -> float:
@@ -519,6 +551,7 @@ def _load_taste() -> dict:
         with open(_TASTE_FILE, 'r', encoding='utf-8') as fh:
             data = json.load(fh)
         if isinstance(data, dict) and isinstance(data.get('artists'), dict) and isinstance(data.get('songs'), dict):
+            _heal_taste(data)
             return data
     except (OSError, ValueError):
         pass
@@ -538,9 +571,13 @@ def _save_taste(payload: str) -> None:
 
 def _taste_note(taste: dict, song) -> None:
     now = time.time()
+    taste['compound'] = sorted({*(taste.get('compound') or []), *ytmusic.COMPOUND})[-500:]
+    gain = 1.0
     for bucket, name, extra in (('songs', song.key, None), *(('artists', a.casefold(), a) for a in _split_artists(song.singers))):
         entry = taste[bucket].get(name) or {'s': 0.0, 'n': 0}
-        entry['s'] = _decayed(entry, now) + 1.0
+        if bucket == 'songs' and now - entry.get('t', 0) < 600:
+            gain = 0.25
+        entry['s'] = _decayed(entry, now) + gain
         entry['t'] = now
         entry['n'] = entry.get('n', 0) + 1
         if bucket == 'songs':
@@ -553,6 +590,7 @@ def _taste_note(taste: dict, song) -> None:
                 return
         else:
             entry['name'] = extra
+            entry['keys'] = list(dict.fromkeys([*(entry.get('keys') or []), song.key]))[-_ARTIST_KEYS:]
         taste[bucket][name] = entry
     songs = taste['songs']
     if len(songs) > _TASTE_SONGS:
@@ -564,10 +602,45 @@ def _taste_note(taste: dict, song) -> None:
             del artists[key]
 
 
-def _taste_artists(taste: dict, n: int) -> list[str]:
+def _heard_songs(taste: dict) -> dict:
+    heard: dict = {}
+    for key, entry in list(taste['songs'].items()):
+        for name in _split_artists((entry.get('song') or {}).get('artist') or ''):
+            heard.setdefault(name.casefold(), set()).add(key)
+    return heard
+
+
+def _artist_rank(taste: dict) -> list[dict]:
     now = time.time()
-    ranked = sorted(taste['artists'].values(), key=lambda e: _decayed(e, now), reverse=True)
-    return [e['name'] for e in ranked if e.get('name') and e.get('n', 0) >= 1][:n]
+    heard = _heard_songs(taste)
+    blocked = set(taste.get('blocked') or [])
+    stats = {}
+    for entry in list(taste['artists'].values()):
+        name = entry.get('name')
+        if name:
+            songs = len(heard.get(name.casefold(), set()) | set(entry.get('keys') or ()))
+            stats[name.casefold()] = {'name': name, 'plays': entry.get('n', 0), 'songs': songs, 'score': _decayed(entry, now) * (1 + 0.15 * min(songs, _ARTIST_KEYS)), 'pinned': False}
+    out = []
+    for name in taste.get('order') or []:
+        row = stats.pop(name.casefold(), None) or {'name': name, 'plays': 0, 'songs': 0, 'score': 0.0}
+        out.append({**row, 'pinned': True})
+    out += sorted((r for r in stats.values() if r['songs'] >= _MIN_ARTIST_SONGS), key=lambda r: r['score'], reverse=True)
+    return [r for r in out if r['name'].casefold() not in blocked]
+
+
+def _taste_artists(taste: dict, n: int) -> list[str]:
+    return [r['name'] for r in _artist_rank(taste)[:n]]
+
+
+def _curious_artists(taste: dict, n: int) -> list[str]:
+    skip = {r['name'].casefold() for r in _artist_rank(taste)} | set(taste.get('blocked') or [])
+    ranked = sorted(list(taste['artists'].values()), key=lambda e: e.get('t', 0), reverse=True)
+    return [e['name'] for e in ranked if e.get('name') and e['name'].casefold() not in skip][:n]
+
+
+def _is_blocked(taste: dict, song) -> bool:
+    blocked = set(taste.get('blocked') or [])
+    return bool(blocked) and any(a.casefold() in blocked for a in _split_artists(song.singers))
 
 
 def _taste_songs(taste: dict, n: int, minimum: int=1) -> list:
@@ -609,38 +682,47 @@ def _artist_hit(name: str):
 
 
 def _mix_job(taste: dict, seed, known: set) -> list:
-    seeds = [s for s in _taste_songs(taste, 3) if seed is None or s.key != seed.key][:2]
-    lists = [_wait(f, []) for f in [spawn(_safe, ytmusic.radio, stream.video_id(s), default=[]) for s in seeds]]
-    if not any(lists):
-        lists += [_wait(f, []) for f in [spawn(_safe, ytmusic.search_songs, n, 10, default=[]) for n in _taste_artists(taste, 2)]]
-    out, seen = ([], set(known))
+    seeds = [s for s in _taste_songs(taste, 8) if (seed is None or s.key != seed.key) and not _is_blocked(taste, s)][:2]
+    jobs = [spawn(_safe, ytmusic.search_songs, n, 10, default=[]) for n in _taste_artists(taste, 3)]
+    jobs += [spawn(_safe, ytmusic.radio, stream.video_id(s), default=[]) for s in seeds]
+    lists = [_wait(f, []) for f in jobs]
+    out, seen, per_artist = ([], set(known), {})
     for i in range(max((len(x) for x in lists), default=0)):
         for items in lists:
-            if i < len(items) and items[i].key not in seen:
+            if i >= len(items) or items[i].key in seen or _is_blocked(taste, items[i]):
+                continue
+            artist = next(iter(_split_artists(items[i].singers)), '').casefold()
+            if per_artist.get(artist, 0) < 3:
+                per_artist[artist] = per_artist.get(artist, 0) + 1
                 seen.add(items[i].key)
                 out.append(items[i])
     return out[:20]
 
 
-def _new_from_job(names: list[str], generic) -> list:
-    searches = [spawn(_safe, ytmusic.search_albums, n, 4, default=[]) for n in names]
-    wanted = {n.casefold() for n in names}
-    generic_albums = (_wait(generic, {}) or {}).get('albums') or []
-    found = [a for a in generic_albums if any((w in (a.get('artist') or '').casefold() for w in wanted))]
-    results = [_wait(f, []) for f in searches]
-    for name, hits in zip(names, results):
-        for hit in hits:
-            if name.casefold() in (hit.get('artist') or '').casefold():
-                found.append(hit)
-    seen, out = (set(), [])
-    for album in sorted(found, key=lambda a: str(a.get('year') or ''), reverse=True):
-        if album['id'] not in seen:
-            seen.add(album['id'])
-            out.append(album)
+def _releases(name: str) -> list:
+    hit = _artist_hit(name)
+    return ytmusic.artist_releases(hit['id']) if hit else []
+
+
+def _new_from_job(names: list[str]) -> list:
+    lists = [_wait(f, []) for f in [spawn(_safe, _releases, n, default=[]) for n in names]]
+    out, seen = ([], set())
+    for i in range(max((len(x) for x in lists), default=0)):
+        for items in lists:
+            if i < len(items) and items[i]['id'] not in seen:
+                seen.add(items[i]['id'])
+                out.append(items[i])
     return out[:14]
 
 
+def _new_music_job() -> list:
+    names = _taste_artists(_load_taste(), 5)
+    return _new_from_job(names) if names else []
+
+
 def _discover_job(seed, taste: dict, flags: dict) -> dict:
+    if seed is not None and _is_blocked(taste, seed):
+        seed = None
     data = {'because': seed.song_name if seed is not None else '', 'radio': [], 'mix': [], 'library': [], 'songs': [], 'albums': [], 'artists': [], 'your_artists': [], 'new_from': [], 'flags': dict(flags)}
     top = _taste_artists(taste, 10) if flags['artists'] or flags['new_from'] else []
     end = time.monotonic() + 12
@@ -660,13 +742,13 @@ def _discover_job(seed, taste: dict, flags: dict) -> dict:
             late.append(1)
             return default
     try:
-        generic = start(_safe, ytmusic.discover, default={}) if flags['popular'] or flags['new_albums'] or flags['popular_artists'] or flags['new_from'] else None
+        generic = start(_safe, ytmusic.discover, default={}) if flags['popular'] or flags['new_albums'] or flags['popular_artists'] else None
         radio = start(_safe, ytmusic.radio, stream.video_id(seed), default=[]) if seed is not None and flags['because'] else None
         library = _taste_songs(taste, 20) if flags['library'] else []
         known = {s.key for s in _taste_songs(taste, _TASTE_SONGS, 1)}
         mix = start(_mix_job, taste, seed, known) if flags['mix'] else None
         hits = [start(_artist_hit, name) for name in top[:10]] if flags['artists'] else []
-        new_from = start(_new_from_job, top[:5], generic) if flags['new_from'] and top else None
+        new_from = start(_new_from_job, top[:5]) if flags['new_from'] and top else None
         base = got(generic, {})
         data['radio'] = got(radio, [])
         data['mix'] = got(mix, [])
@@ -679,6 +761,8 @@ def _discover_job(seed, taste: dict, flags: dict) -> dict:
     data['songs'] = base.get('songs') or []
     data['albums'] = base.get('albums') or []
     data['artists'] = base.get('artists') or []
+    for key in ('radio', 'mix', 'library', 'songs'):
+        data[key] = [s for s in data[key] if not _is_blocked(taste, s)]
     if late:
         return data
     with suppress(Exception):
@@ -719,4 +803,8 @@ def _save_wishes(wishes: list) -> None:
 def _n_songs(n: int) -> str:
     if n == 1:
         return tr('music.one_song').format(n=n)
+    if n == 2:
+        return tr('music.two_songs').format(n=n)
+    if 3 <= n % 100 <= 10:
+        return tr('music.few_songs').format(n=n)
     return tr('music.n_songs').format(n=n)
