@@ -6,6 +6,11 @@ on:
     paths-ignore:
       - README.md
   workflow_dispatch:
+    inputs:
+      force_release:
+        description: "Rebuild and re-cut the release for the current VERSION even if it already exists"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -50,6 +55,8 @@ jobs:
     needs: gate
     if: needs.gate.outputs.skip != 'true'
     uses: ./.github/workflows/build.yml
+    with:
+      force: ${{ inputs.force_release || false }}
     secrets: inherit
 
   readme:
@@ -63,25 +70,22 @@ jobs:
 
   gitlab:
     name: GitLab
-    needs: [ build, readme ]
+    needs: [ build, readme, release ]
     if: ${{ !cancelled() && needs.build.result != 'skipped' }}
-    continue-on-error: true
     uses: ./.github/workflows/mirror-gitlab.yml
     secrets: inherit
 
   sourceforge:
     name: SourceForge
-    needs: build
+    needs: [ build, release ]
     if: ${{ !cancelled() && needs.build.result != 'skipped' }}
-    continue-on-error: true
     uses: ./.github/workflows/mirror-sourceforge.yml
     secrets: inherit
 
   chocolatey:
     name: Chocolatey
-    needs: build
+    needs: [ build, release ]
     if: ${{ !cancelled() && needs.build.outputs.is_new == 'true' }}
-    continue-on-error: true
     uses: ./.github/workflows/chocolatey.yml
     with:
       tag: ${{ needs.build.outputs.tag }}
@@ -102,7 +106,6 @@ jobs:
     name: GitLab (code only)
     needs: gate
     if: needs.gate.outputs.skip == 'true'
-    continue-on-error: true
     uses: ./.github/workflows/mirror-gitlab.yml
     with:
       code_only: true
@@ -112,7 +115,6 @@ jobs:
     name: SourceForge (code only)
     needs: gate
     if: needs.gate.outputs.skip == 'true'
-    continue-on-error: true
     uses: ./.github/workflows/mirror-sourceforge.yml
     with:
       code_only: true

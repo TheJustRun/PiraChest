@@ -59,6 +59,7 @@ jobs:
 
       - name: Mirror commits and tags
         id: code
+        continue-on-error: true
         run: |
           set -euo pipefail
           echo "ok=false" >> "$GITHUB_OUTPUT"
@@ -89,6 +90,7 @@ jobs:
 
       - name: Create missing releases (oldest first, newest ends up on top)
         if: env.CODE_ONLY != 'true' && steps.code.outputs.ok == 'true'
+        continue-on-error: true
         run: |
           set -euo pipefail
           API="https://gitlab.com/api/v4/projects/${GITLAB_PROJECT}"

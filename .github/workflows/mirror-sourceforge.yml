@@ -76,6 +76,7 @@ jobs:
 
       - name: Upload missing releases (oldest first, newest ends up on top)
         if: env.CODE_ONLY != 'true'
+        continue-on-error: true
         run: |
           set -euo pipefail
           if [ -z "$SF_KEY" ]; then

@@ -41,6 +41,7 @@ jobs:
 
       - name: Download checksums from the release
         if: steps.gate.outputs.skip != 'true' && env.CHOCO_KEY != ''
+        continue-on-error: true
         shell: pwsh
         run: |
           gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern 'SHA256SUMS.txt' --dir release-files
@@ -48,6 +49,7 @@ jobs:
 
       - name: Package and push
         if: steps.gate.outputs.skip != 'true' && env.CHOCO_KEY != ''
+        continue-on-error: true
         shell: pwsh
         run: |
           $repo = "${{ github.repository }}"
