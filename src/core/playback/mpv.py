@@ -1233,7 +1233,7 @@ def decode_frames(path: str, target: Callable[[int, int], tuple[int, int]], max_
     try:
         for key, value in (('config', 'no'), ('terminal', 'no'), ('load-scripts', 'no'), ('ytdl', 'no'),
                            ('vo', 'libmpv'), ('ao', 'null'), ('aid', 'no'), ('sid', 'no'), ('hwdec', 'no'),
-                           ('pause', 'yes'), ('keep-open', 'yes'), ('speed', '100'), ('osd-level', '0'), ('vd-lavc-threads', '2')):
+                           ('pause', 'yes'), ('keep-open', 'yes'), ('speed', '100'), ('osd-level', '0'), ('vd-lavc-threads', '2'), ('keepaspect', 'no')):
             lib.mpv_set_option_string(handle, key.encode(), value.encode())
         if lib.mpv_initialize(handle) < 0:
             raise MpvError('mpv_initialize() failed')
@@ -1253,12 +1253,18 @@ def decode_frames(path: str, target: Callable[[int, int], tuple[int, int]], max_
             _MpvRenderParam(RENDER_PARAM_SW_POINTER, None),
             _MpvRenderParam(RENDER_PARAM_BLOCK_FOR_TARGET_TIME, C.cast(C.pointer(block), C.c_void_p)),
             _MpvRenderParam(0, None))
-        image = QImage()
+        # libmpv wants the pointer and stride aligned to 64 bytes, so it renders into
+        # our own cleared buffer rather than straight into a QImage.
+        raw = view = None
 
         def draw() -> bool:
-            render[3].data = C.addressof(C.c_char.from_buffer(image.bits()))
-            size[0], size[1], stride.value = image.width(), image.height(), image.bytesPerLine()
             return lib.mpv_render_context_render(ctx, render) >= 0
+
+        def snapshot() -> QImage:
+            data = bytearray(view)
+            data[3::4] = b'\xff' * (len(data) // 4)  # bgr0 leaves the alpha byte undefined
+            padded = QImage(data, stride.value // 4, size[1], stride.value, QImage.Format.Format_RGB32)
+            return padded.copy(0, 0, size[0], size[1])
 
         fresh = False
 
@@ -1269,7 +1275,7 @@ def decode_frames(path: str, target: Callable[[int, int], tuple[int, int]], max_
                 event = lib.mpv_wait_event(handle, 0.002).contents.event_id
                 if event in (EVENT_END_FILE, EVENT_SHUTDOWN):
                     return False
-                if lib.mpv_render_context_update(ctx) & 1 and not image.isNull():
+                if lib.mpv_render_context_update(ctx) & 1 and view is not None:
                     fresh = draw()
                 if done(event):
                     return True
@@ -1281,13 +1287,19 @@ def decode_frames(path: str, target: Callable[[int, int], tuple[int, int]], max_
         width, height = int(get('dwidth') or 0), int(get('dheight') or 0)
         if width <= 0 or height <= 0 or width * height > 20_000_000:
             return []
-        image = QImage(QSize(*target(width, height)), QImage.Format.Format_RGB32)
+        out_w, out_h = target(width, height)
+        row = (out_w * 4 + 63) & ~63
+        raw = (C.c_ubyte * (row * out_h + 63))()
+        offset = -C.addressof(raw) % 64
+        view = (C.c_ubyte * (row * out_h)).from_buffer(raw, offset)
+        size[0], size[1], stride.value = out_w, out_h, row
+        render[3].data = C.addressof(view)
         duration = float(get('duration') or 0)
         step = 1.5 / float(get('container-fps') or 25)
-        limit = max(1, min(max_frames, budget // max(1, image.sizeInBytes())))
+        limit = max(1, min(max_frames, budget // max(1, out_w * out_h * 4)))
         while draw():
             pos = float(get('time-pos') or 0)
-            frames.append((image.copy(), pos))
+            frames.append((snapshot(), pos))
             if len(frames) >= limit or pos + step > duration or get('eof-reached') == 'yes':
                 break
             fresh = False

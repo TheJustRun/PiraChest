@@ -2218,6 +2218,23 @@
     "music.plays_many": "Plays",
     "music.plays_hundred": "Plays",
     "music.two_songs": "{n} Songs",
-    "music.few_songs": "{n} Songs"
+    "music.few_songs": "{n} Songs",
+    "comics.search_placeholder": "Comics durchsuchen…",
+    "comics.no_results": "Keine Comics gefunden",
+    "comics.load_failed": "Comics konnten nicht geladen werden.",
+    "comics.load_failed_title": "Comic-Suche fehlgeschlagen",
+    "comics.not_found": "Comic nicht gefunden",
+    "comics.failed_to_load": "Comicdetails konnten nicht geladen werden.",
+    "comics.choose_source": "Download-Quelle wählen",
+    "comics.pick_source_hint": "Wähle, woher dieser Comic heruntergeladen werden soll.",
+    "comics.no_download_sources": "Für diesen Comic wurden keine Download-Links gefunden.",
+    "comics.torrent_files_failed_title": "Torrent konnte nicht gelesen werden",
+    "comics.genre_tip": "Comics mit Tag „{tag}“ anzeigen",
+    "comics.genre_add": "Genres hinzufügen",
+    "comics.genre_hint": "Gib Genres nach „tag:“ ein, z. B. tag:batman, vertigo, und drücke Enter.",
+    "comics.genre_showing_all": "Comics mit allen diesen Genres",
+    "comics.genre_showing": "Comics mit Tag",
+    "comics.genre_hiding": "Comics ausgeblendet mit Tag",
+    "comics.genre_back": "Zurück zum Durchsuchen"
   }
 }

@@ -11,7 +11,7 @@ from PySide6.QtGui import (
     QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QPainter, QPainterPath, QPen, QPixmap,
 )
 from PySide6.QtWidgets import (
-    QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QSlider, QStyle, QToolTip, QVBoxLayout, QWidget,
+    QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QSlider, QStyle, QVBoxLayout, QWidget,
 )
 from PySide6.QtWidgets import QPushButton as _QPushButton
 from qfluentwidgets import FluentIcon
@@ -106,7 +106,8 @@ class _SeekSlider(QSlider):
             self.sliderMoved.emit(self.value())
             e.accept()
         elif self.maximum() > 0:
-            QToolTip.showText(e.globalPosition().toPoint(), _format_ms(self._val(e.position().x())), self)
+            from src.gui.main_window import show_global_tooltip
+            show_global_tooltip(_format_ms(self._val(e.position().x())), self)
 
     def mouseReleaseEvent(self, e) -> None:
         if self.isSliderDown():

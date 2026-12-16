@@ -6002,7 +6002,7 @@ class SettingsPage(QWidget):
 
     def _add_tab_switch(self, card: _SectionCard, scope: str, key: str, slot: str, icon,
                         title_key: str, content_key: str, icon_override=None,
-                        branded: bool = False) -> None:
+                        branded: bool = False, texts: tuple | None = None) -> None:
         switch = SwitchButton('', card, IndicatorPosition.RIGHT)
         self._quiet_switch(switch, is_tab_enabled(scope, key))
         self._track_switch_text(switch)
@@ -6017,8 +6017,8 @@ class SettingsPage(QWidget):
             rendered = themed_icon(slot, icon)
         group = card.addGroup(
             rendered,
-            self._t(title_key),
-            self._t(content_key),
+            self._t(title_key, texts[0] if texts else None),
+            self._t(content_key, texts[1] if texts else None),
             switch,
         )
         if icon_override is None or branded:
@@ -6070,6 +6070,14 @@ class SettingsPage(QWidget):
             self._chk_pc_games, 'repacks', 'gog', 'repacks.tab_gog', FluentIcon.GAME,
             'settings.tab_gog_title', 'settings.tab_gog_content',
             icon_override=_repacks_tab_icon('gog'), branded=True)
+        self._add_tab_switch(
+            self._chk_pc_games, 'repacks', 'gogsquid', 'repacks.tab_gogsquid', FluentIcon.GAME,
+            'settings.tab_gogsquid_title', 'settings.tab_gogsquid_content',
+            texts=('GOG Archive', 'GOG game archives from gog.squid.wtf.'))
+        self._add_tab_switch(
+            self._chk_pc_games, 'repacks', 'gamebounty', 'repacks.tab_gamebounty', FluentIcon.GAME,
+            'settings.tab_gamebounty_title', 'settings.tab_gamebounty_content',
+            texts=('GameBounty', 'Pre-installed PC games from gamebounty.st.'))
         card = self._chk_pc_games
         self._repack_source_combo = ComboBox()
         self._repack_source_combo.setMinimumWidth(150)

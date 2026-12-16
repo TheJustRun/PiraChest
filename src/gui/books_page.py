@@ -10,7 +10,7 @@ from contextlib import suppress
 from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import (
-    QGridLayout, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
+    QDialog, QGridLayout, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 from qfluentwidgets import (
     BodyLabel, CaptionLabel, CheckBox, ComboBox, FluentIcon, HyperlinkButton, InfoBar, InfoBarPosition,
@@ -22,9 +22,11 @@ from qfluentwidgets import FlowLayout as QFlowLayout
 from src.core.artwork import images
 from src.core.books.books import annas as anna_manager
 from src.core.books.books.common import BookItem, DownloadCancelled, default_downloads_dir
+from src.core.books.comics import getcomics as comics_manager
 from src.core.books.manga import manager as manga_manager
 from src.core.books.manga.manager import MangaChapter, MangaDownloadBridge
 from src.core.books.manga.manager import MangaItem as MangaEntry
+from src.core.downloader import category_dir
 from src.core.theme import (
     apply_pivot_theme, apply_tool_button_theme, fade_in, palette, register_theme_refresh,
     resolve_icon_color, themed_icon, to_color,
@@ -33,8 +35,9 @@ from src.core.translations import register_locale_refresh, tr
 from src.core.worker import cancel, submit
 from .home_page import AccentColorMixin, DetailsViewMixin, MediaPageBase
 from .repacks_page import (
-    MetaField, ToolCluster, _DiceButton, _body_text_color, _grid_colors, _muted_text_color,
-    _surface_tint_color, bind_back_keys, bind_enter, join_tags, make_tag_chip, make_tag_pill,
+    MetaField, SelectiveDownloadDialog, ToolCluster, _DiceButton, _FileListFetchThread,
+    _body_text_color, _grid_colors, _muted_text_color, _surface_tint_color, bind_back_keys,
+    bind_enter, build_selective_entries_from_torrent, join_tags, make_tag_chip, make_tag_pill,
     partition_resolved, render_description_html, show_tag_menu, split_tags, toggled_tags,
 )
 from .stuff.grid import BusyRing, PosterGrid, ViewModeButton, attrs_subtitle
@@ -44,6 +47,7 @@ from .tv_page import _suggest_genres
 logger = logging.getLogger(__name__)
 
 _TAG_QUERY_RE = re.compile(r'^\s*tags?\s*[:\uff1a]\s*(.*)$', re.IGNORECASE | re.DOTALL)
+_GENRE_QUERY_RE = re.compile(r'^\s*(?:tags?|genres?)\s*[:\uff1a]\s*(.*)$', re.IGNORECASE | re.DOTALL)
 
 
 def _clean_query(text: str) -> str:
@@ -63,6 +67,21 @@ def _parse_tag_query(text: str):
             seen.add(tag.lower())
             tags.append(tag)
     return tags
+
+
+def _parse_genre_query(text: str):
+    match = _GENRE_QUERY_RE.match(text or '')
+    if not match:
+        return None
+    seen: set = set()
+    names: list = []
+    for part in re.split(r'[,;]+', match.group(1)):
+        name = re.sub(r'\s+', ' ', part).strip()
+        key = name.lstrip('-').strip().casefold()
+        if key and key not in seen:
+            seen.add(key)
+            names.append(name)
+    return names
 
 
 def _manga_icon() -> QIcon:
@@ -1321,7 +1340,7 @@ class MangaBrowserTab(MediaPageBase):
         self._grid.clear()
 
 
-SOURCES = {'anna': "Anna's Archive"}
+SOURCES = {'anna': "Anna's Archive", 'getcomics': 'GetComics'}
 SORTS = [
     ('relevance', 'books.manga_sort_relevance'),
     ('newest', 'books.manga_sort_new'),
@@ -1423,7 +1442,7 @@ class BookDownloadBridge(QObject):
         self._signals.state.connect(self._forward)
 
     def _forward(self, key: str, state: str, percent: float) -> None:
-        if state in ('done', 'error'):
+        if state in ('done', 'error', 'queued'):
             self._jobs.pop(key, None)
             self._item_by_key.pop(key, None)
         self.state.emit(key, state, percent)
@@ -1431,14 +1450,34 @@ class BookDownloadBridge(QObject):
     def is_active(self, key: str) -> bool:
         return key in self._item_by_key
 
-    def download(self, book: BookItem) -> str:
+    def download(self, book: BookItem, source: dict | None = None, file_ids: list[int] | None = None,
+                 save_dir: str = '') -> str:
         existing = self._item_by_key.get(book.key)
         if existing:
             return existing
-        item_id = self._download_manager.add_external(
-            game_name=book.title or 'Book', console='', source=SOURCES.get(book.source, book.source),
-            category='books')
-        resolver = anna_manager.download_book
+        if book.source == 'getcomics':
+            sources = list(book.extra.get('download_sources') or [])
+            source = source or comics_manager.pick_source(sources)
+            if source is None:
+                raise RuntimeError('No downloadable source found for this comic.')
+            kind = str(source.get('kind') or '')
+            if kind in ('magnet', 'torrent'):
+                ids = sorted({int(i) for i in (file_ids or []) if int(i) > 0})
+                item_id = self._download_manager.add(
+                    torrent_file=str(source.get('url') or ''), file_id=ids[0] if ids else 1,
+                    file_ids=ids, game_name=book.title or 'Comic', console='', source='GetComics',
+                    category='comics', save_dir=save_dir or '')
+                QTimer.singleShot(0, lambda k=book.key: self.state.emit(k, 'queued', 0.0))
+                return item_id
+            item_id = self._download_manager.add_external(
+                game_name=book.title or 'Comic', console='', source='GetComics', category='comics')
+            resolver = lambda b, d, p, c, n, s=source: comics_manager.download_book(
+                b, d, p, c, n, source=s)
+        else:
+            item_id = self._download_manager.add_external(
+                game_name=book.title or 'Book', console='', source=SOURCES.get(book.source, book.source),
+                category='books')
+            resolver = anna_manager.download_book
         job = _BookRunnable(self._signals, self, book, item_id, resolver)
         self._jobs[book.key] = job
         self._item_by_key[book.key] = item_id
@@ -1453,6 +1492,35 @@ class BookDownloadBridge(QObject):
         self._pool.waitForDone(3000)
 
 
+class _ComicSourceDialog(MessageBoxBase):
+    def __init__(self, sources: list[dict], parent=None):
+        super().__init__(parent)
+        self._source: dict | None = None
+        self.titleLabel = SubtitleLabel(tr('comics.choose_source', default='Choose download source'), self)
+        self.viewLayout.addWidget(self.titleLabel)
+        info = CaptionLabel(tr('comics.pick_source_hint',
+                               default='Choose where to download this comic from.'), self)
+        info.setWordWrap(True)
+        info.setStyleSheet(f'color: {_muted_text_color()};')
+        self.viewLayout.addWidget(info)
+        for source in sources:
+            label = str(source.get('name') or 'Download')
+            btn = PushButton(label, self)
+            btn.setMinimumHeight(34)
+            btn.clicked.connect(lambda _checked=False, s=source: self._pick(s))
+            self.viewLayout.addWidget(btn)
+        self.yesButton.setVisible(False)
+        self.cancelButton.setText(tr('books.cancel', default='Cancel'))
+        self.widget.setMinimumWidth(400)
+
+    def _pick(self, source: dict) -> None:
+        self._source = source
+        self.accept()
+
+    def selected_source(self) -> dict | None:
+        return self._source
+
+
 class BookDownloadButton(PrimaryPushButton):
     def __init__(self, bridge: BookDownloadBridge, parent=None):
         super().__init__()
@@ -1460,6 +1528,7 @@ class BookDownloadButton(PrimaryPushButton):
         self.setText(tr('books.download', default='Download'))
         self._bridge = bridge
         self._book: BookItem | None = None
+        self._filelist_thread = None
         self.setFixedHeight(36)
         self.clicked.connect(self._start)
         bridge.state.connect(self._on_state)
@@ -1467,25 +1536,120 @@ class BookDownloadButton(PrimaryPushButton):
     def set_book(self, book: BookItem | None) -> None:
         self._book = book
         self.setText(tr('books.download', default='Download'))
-        available = bool(book and (book.md5 or book.isbn or
-                                   str(book.download or '').startswith(('http', '/'))))
+        if book and book.source == 'getcomics':
+            available = bool(book.extra.get('download_sources'))
+        else:
+            available = bool(book and (book.md5 or book.isbn or
+                                       str(book.download or '').startswith(('http', '/'))))
         busy = bool(book and self._bridge.is_active(book.key))
         self.setEnabled(available and not busy)
         if busy:
             self.setText(tr('books.downloading', default='Downloading…'))
-        self.setToolTip('' if available else tr(
-            'books.download_unavailable',
-            default="This record has no public download. Open the book page on Anna's Archive."))
+        if available:
+            tip = ''
+        elif book and book.source == 'getcomics':
+            tip = tr('comics.no_download_sources', default='No download links were found for this comic.')
+        else:
+            tip = tr('books.download_unavailable',
+                     default="This record has no public download. Open the book page on Anna's Archive.")
+        self.setToolTip(tip)
 
     def _start(self) -> None:
         if self._book is None:
             return
         try:
-            self._bridge.download(self._book)
+            book = self._book
+            if book.source == 'getcomics':
+                sources = list(book.extra.get('download_sources') or [])
+                if not sources:
+                    raise RuntimeError(tr('comics.no_download_sources',
+                                          default='No download links were found for this comic.'))
+                if len(sources) == 1:
+                    chosen = sources[0]
+                else:
+                    dialog = _ComicSourceDialog(sources, self.window())
+                    if not dialog.exec():
+                        return
+                    chosen = dialog.selected_source()
+                if chosen is None:
+                    return
+                if str(chosen.get('kind') or '') in ('magnet', 'torrent'):
+                    self._start_torrent_pick(book, chosen)
+                    return
+                self._bridge.download(book, chosen)
+            else:
+                self._bridge.download(book)
             self.setEnabled(False)
             self.setText(tr('books.downloading', default='Downloading…'))
         except Exception as exc:
             logger.warning('Could not queue book download: %s', exc)
+            InfoBar.error(title=tr('books.download_failed', default='Download failed'),
+                          content=str(exc), parent=self.window(), duration=4000,
+                          position=InfoBarPosition.TOP_RIGHT, isClosable=True)
+
+    def _start_torrent_pick(self, book: BookItem, source: dict) -> None:
+        if self._filelist_thread is not None and self._filelist_thread.isRunning():
+            return
+        url = str(source.get('url') or '')
+        self.setEnabled(False)
+        self.setText(tr('repacks.loading_file_list', default='Loading file list…'))
+        thread = _FileListFetchThread(self._bridge._download_manager, url, self, category='comics')
+        thread.finished_ok.connect(lambda files, b=book, s=source: self._on_torrent_files(b, s, files))
+        thread.finished_err.connect(lambda err, b=book: self._on_torrent_files_failed(b, err))
+        thread.finished.connect(self._on_filelist_finished)
+        self._filelist_thread = thread
+        thread.start()
+
+    def _on_filelist_finished(self) -> None:
+        thread = self._filelist_thread
+        self._filelist_thread = None
+        if thread is not None:
+            thread.deleteLater()
+
+    def _reset_download_button(self) -> None:
+        self.setEnabled(True)
+        self.setText(tr('books.download', default='Download'))
+        if self._book is not None:
+            self.set_book(self._book)
+
+    def _on_torrent_files_failed(self, book: BookItem, message: str) -> None:
+        logger.warning('Could not read torrent file list for comic: %s', message)
+        if self._book is book:
+            self._reset_download_button()
+            if self.isVisible():
+                InfoBar.error(
+                    title=tr('comics.torrent_files_failed_title', default='Could not read torrent'),
+                    content=str(message or ''),
+                    orient=Qt.Orientation.Horizontal, isClosable=True,
+                    position=InfoBarPosition.TOP_RIGHT, duration=6000, parent=self.window())
+
+    def _on_torrent_files(self, book: BookItem, source: dict, files: list[tuple[str, int]]) -> None:
+        if self._book is not book:
+            return
+        self._reset_download_button()
+        file_ids = None
+        save_dir = ''
+        if files and len(files) > 1:
+            entries = build_selective_entries_from_torrent(
+                [path for path, _size in files], [size for _path, size in files])
+            manager = self._bridge._download_manager
+            dialog = SelectiveDownloadDialog(
+                entries, parent=self.window(), context='repack',
+                start_dir=category_dir('comics'),
+                space=lambda folder=None: manager.usable_space('comics', '', folder=folder))
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            ids = dialog.selected_indices()
+            if ids:
+                file_ids = ids
+            save_dir = dialog.selected_folder() or ''
+        try:
+            self._bridge.download(book, source, file_ids=file_ids, save_dir=save_dir)
+            self.setEnabled(False)
+            self.setText(tr('books.downloading', default='Downloading…'))
+        except Exception as exc:
+            logger.warning('Could not queue comic torrent: %s', exc)
+            self._reset_download_button()
             InfoBar.error(title=tr('books.download_failed', default='Download failed'),
                           content=str(exc), parent=self.window(), duration=4000,
                           position=InfoBarPosition.TOP_RIGHT, isClosable=True)
@@ -1496,6 +1660,9 @@ class BookDownloadButton(PrimaryPushButton):
         if state == 'active':
             self.setEnabled(False)
             self.setText(f'{percent:.0f}%' if percent > 0 else tr('books.downloading', default='Downloading…'))
+        elif state == 'queued':
+            self.setEnabled(True)
+            self.setText(tr('books.queued_short', default='Queued'))
         elif state == 'done':
             self.setEnabled(True)
             self.setText(tr('books.downloaded', default='Downloaded'))
@@ -1506,6 +1673,7 @@ class BookDownloadButton(PrimaryPushButton):
 
 class BookDetailsView(DetailsViewMixin, QWidget):
     back_requested = Signal()
+    tag_requested = Signal(str)
 
     COVER_WIDTH = 220
     COVER_HEIGHT = 310
@@ -1580,16 +1748,17 @@ class BookDetailsView(DetailsViewMixin, QWidget):
         self._desc.setWordWrap(True)
         self._desc.setTextFormat(Qt.TextFormat.RichText)
         self._desc.setOpenExternalLinks(True)
-        self._desc.setStyleSheet(f'font-size: 15px; font-weight: 500; line-height: 170%; color: {_body_text_color()};')
+        self._desc.setStyleSheet(f'font-size: 16px; font-weight: 400; line-height: 170%; color: {_body_text_color()};')
         info.addWidget(self._desc)
         self._tags_header = CaptionLabel(tr('books.subjects_genres'))
         self._tags_header.setStyleSheet(f'color: {_muted_text_color()};')
         info.addWidget(self._tags_header)
         register_locale_refresh(self, self._apply_locale)
         self._tags_box = QWidget()
-        self._tags = QHBoxLayout(self._tags_box)
-        self._tags.setContentsMargins(0, 0, 0, 0)
-        self._tags.setSpacing(6)
+        self._tags_layout = QFlowLayout(self._tags_box, needAni=False, isTight=True)
+        self._tags_layout.setContentsMargins(0, 0, 0, 0)
+        self._tags_layout.setHorizontalSpacing(8)
+        self._tags_layout.setVerticalSpacing(8)
         info.addWidget(self._tags_box)
         info.addStretch(1)
         top.addWidget(info_box, 1, Qt.AlignmentFlag.AlignTop)
@@ -1665,14 +1834,20 @@ class BookDetailsView(DetailsViewMixin, QWidget):
             shown += 1
         self._clear_tags()
         shown_tags = False
+        clickable = book.source == 'getcomics'
         for tag in book.categories[:16]:
             text = str(tag or '').strip()
             if not text:
                 continue
-            pill = make_tag_pill(text, self._tags_box)
+            pill = make_tag_pill(
+                text, self._tags_box,
+                on_click=self.tag_requested.emit if clickable else None,
+                tip=tr('comics.genre_tip', default='Show comics tagged "{tag}"', tag=text))
             pill.adjustSize()
-            self._tags.addWidget(pill)
+            self._tags_layout.addWidget(pill)
             shown_tags = True
+        if shown_tags:
+            QTimer.singleShot(0, self._tags_layout.update)
         self._tags_header.setVisible(shown_tags)
         self._tags_box.setVisible(shown_tags)
 
@@ -1683,10 +1858,11 @@ class BookDetailsView(DetailsViewMixin, QWidget):
                 item.widget().deleteLater()
 
     def _clear_tags(self) -> None:
-        while self._tags.count():
-            item = self._tags.takeAt(0)
-            if item.widget() is not None:
-                item.widget().deleteLater()
+        while self._tags_layout.count():
+            item = self._tags_layout.takeAt(0)
+            widget = item.widget() if hasattr(item, 'widget') else item
+            if widget is not None:
+                widget.deleteLater()
 
     def shutdown(self) -> None:
         try:
@@ -1960,6 +2136,453 @@ class BooksBrowserTab(MediaPageBase):
         self._grid.clear()
 
 
+def _comic_meta(entry) -> str:
+    return ' · '.join(p for p in (
+        str(entry.year or '').strip(),
+        str(entry.format or '').upper().strip(),
+        str(entry.size or '').strip(),
+    ) if p)
+
+
+def _comic_subtitle(entry) -> str:
+    cats = [str(c).strip() for c in (entry.categories or [])
+            if str(c).strip() and str(c).strip().casefold() not in ('0 day', 'non 0 day')]
+    return ' · '.join(p for p in (_comic_meta(entry), ' / '.join(cats[:3])) if p)
+
+
+def _comic_search_text(entry) -> str:
+    return ' '.join(str(p) for p in (
+        entry.title, entry.author, entry.year, *list(entry.categories or [])) if p)
+
+
+class ComicsGridView(PosterGrid):
+    comic_clicked = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent, cover_attrs=('cover_url',), key_attr='key', show_caption=True,
+                         subtitle_fn=_comic_subtitle, meta_fn=_comic_meta,
+                         search_fn=_comic_search_text, fallback_icon_fn=_book_icon,
+                         colors_fn=_grid_colors)
+        self.poster_clicked.connect(self.comic_clicked.emit)
+
+    def add_entries(self, entries: list[BookItem]) -> None:
+        self.append_entries(entries)
+
+
+class ComicsBrowserTab(MediaPageBase):
+    def __init__(self, download_manager, parent=None):
+        super().__init__(parent)
+        self.setStyleSheet('background: transparent;')
+        self._bridge = BookDownloadBridge(download_manager, self)
+        self._query = ''
+        self._page = 1
+        self._gen = 0
+        self._has_more = True
+        self._loading = False
+        self._task_id = None
+        self._details_task_id = None
+        self._details_cache: OrderedDict[str, BookItem] = OrderedDict()
+        self._current_key = None
+        self._failed = False
+        self._started = False
+        self._stalled = False
+        self._genre_inc: list[str] = []
+        self._genre_excl: list[str] = []
+        self._genre_pool = ['DC Comics', 'Marvel Comics', 'Other Comics'] + [
+            label for key, label in comics_manager.TAGS if key]
+
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(450)
+        self._search_timer.timeout.connect(self._on_search)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(10)
+
+        self._grid = ComicsGridView(self)
+        self._grid.comic_clicked.connect(self._show_details)
+        self._grid.near_bottom.connect(self._on_near_bottom)
+
+        row = QHBoxLayout()
+        self._search = SearchLineEdit(self)
+        self._search.setMinimumWidth(140)
+        self._search.setMaximumWidth(320)
+        self._search.setFixedHeight(36)
+        self._search.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._search.setPlaceholderText(tr('comics.search_placeholder', default='Search comics…'))
+        bind_enter(self._search, self._on_search)
+        self._search.searchSignal.connect(self._on_search)
+        self._search.clearSignal.connect(self._on_search)
+        self._search.textChanged.connect(self._on_search_text_changed)
+        from src.gui.stuff.search_history import attach as attach_search_history
+        attach_search_history(self._search, 'comics', lambda _text: self._on_search())
+        row.addWidget(self._search)
+
+        self._category = self._make_filter_combo(comics_manager.CATEGORIES, 135, 'Category')
+        self._tag = self._make_filter_combo(comics_manager.TAGS, 155, 'Publisher / tag')
+        row.addWidget(self._category)
+        row.addWidget(self._tag)
+        row.addStretch(1)
+
+        self._ring = BusyRing(self._grid)
+        view_btn = ViewModeButton(self._grid, parent=self,
+                                  list_tip=tr('books.list_view', default='List view'),
+                                  grid_tip=tr('books.grid_view', default='Grid view'))
+        apply_tool_button_theme(view_btn)
+        cluster = ToolCluster(self)
+        cluster.addWidget(view_btn)
+        refresh = TransparentToolButton(themed_icon('repacks.refresh', FluentIcon.SYNC), self)
+        apply_tool_button_theme(refresh)
+        refresh.setToolTip(tr('repacks.refresh_tooltip'))
+        refresh.setFixedSize(32, 32)
+        refresh.clicked.connect(lambda: self._load_page(reset=True, use_cache=False))
+        cluster.addWidget(refresh)
+        self._refresh_btn = refresh
+        row.addWidget(cluster)
+        row.setSpacing(10)
+        row.setContentsMargins(24, 0, 24, 0)
+        outer.addLayout(row)
+
+        self._tag_bar = QWidget(self)
+        self._tag_bar.setStyleSheet('background: transparent;')
+        tag_row = QHBoxLayout(self._tag_bar)
+        tag_row.setContentsMargins(24, 0, 24, 0)
+        tag_row.setSpacing(8)
+        self._tag_hint = CaptionLabel('', self._tag_bar)
+        self._tag_hint.setStyleSheet(f'color: {_muted_text_color()}; background: transparent;')
+        self._tag_pills = QHBoxLayout()
+        self._tag_pills.setContentsMargins(0, 0, 0, 0)
+        self._tag_pills.setSpacing(6)
+        self._tag_add = TransparentToolButton(FluentIcon.ADD, self._tag_bar)
+        apply_tool_button_theme(self._tag_add)
+        self._tag_add.setFixedSize(24, 24)
+        self._tag_add.setIconSize(QSize(12, 12))
+        self._tag_add.setToolTip(tr('comics.genre_add', default='Add genres'))
+        self._tag_add.clicked.connect(lambda _c=False: self._open_genre_menu())
+        self._tag_clear = TransparentToolButton(FluentIcon.CLOSE, self._tag_bar)
+        apply_tool_button_theme(self._tag_clear)
+        self._tag_clear.setFixedSize(24, 24)
+        self._tag_clear.setIconSize(QSize(12, 12))
+        self._tag_clear.setToolTip(tr('comics.genre_back', default='Back to browsing'))
+        self._tag_clear.clicked.connect(lambda _c=False: self._clear_genre_search())
+        tag_row.addWidget(self._tag_hint)
+        tag_row.addLayout(self._tag_pills)
+        tag_row.addWidget(self._tag_add)
+        tag_row.addWidget(self._tag_clear)
+        tag_row.addStretch(1)
+        self._tag_bar.setVisible(False)
+        outer.addWidget(self._tag_bar)
+
+        self._status = CaptionLabel('', self)
+        self._status.setStyleSheet(f'color: {_muted_text_color()};')
+        self._status.setContentsMargins(24, 0, 24, 0)
+        self._status.setVisible(False)
+        outer.addWidget(self._status)
+
+        self._stack = QStackedWidget()
+        outer.addWidget(self._stack, 1)
+        self._stack.addWidget(self._grid)
+        self._details = BookDetailsView(self._bridge, self)
+        self._details.back_requested.connect(self._show_grid)
+        self._details.tag_requested.connect(self._on_genre_clicked)
+        self._stack.addWidget(self._details)
+        self._stack.setCurrentWidget(self._grid)
+        register_locale_refresh(self, self._apply_locale)
+
+    def _make_filter_combo(self, options, width: int, tip: str) -> ComboBox:
+        combo = ComboBox(self)
+        combo.setMinimumWidth(width)
+        combo.setToolTip(tip)
+        for key, label in options:
+            combo.addItem(label, userData=key)
+        combo.currentIndexChanged.connect(self._on_filter_changed)
+        return combo
+
+    def _apply_locale(self, *_) -> None:
+        self._search.setPlaceholderText(tr('comics.search_placeholder', default='Search comics…'))
+        self._refresh_btn.setToolTip(tr('repacks.refresh_tooltip'))
+        self._tag_add.setToolTip(tr('comics.genre_add', default='Add genres'))
+        self._tag_clear.setToolTip(tr('comics.genre_back', default='Back to browsing'))
+        self._sync_genre_bar()
+
+    def _on_filter_changed(self, *_args) -> None:
+        if self._stack.currentWidget() is not self._grid:
+            self._show_grid()
+        self._load_page(reset=True)
+
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        if not self._started:
+            self._started = True
+            self._stalled = False
+            self._load_page(reset=True)
+        elif self._stalled:
+            self._stalled = False
+            self._load_page(reset=self._page == 1)
+
+    def hideEvent(self, e) -> None:
+        super().hideEvent(e)
+        self._search_timer.stop()
+        if self._task_id is not None:
+            cancel(self._task_id)
+            self._task_id = None
+            if self._loading:
+                self._loading = False
+                self._ring.set_active(False)
+                self._stalled = True
+        if self._details_task_id is not None:
+            self._show_grid()
+
+    def _on_search_text_changed(self, text: str) -> None:
+        if _parse_genre_query(text) is not None:
+            self._search_timer.stop()
+            return
+        self._search_timer.start()
+
+    def _on_search(self) -> None:
+        self._search_timer.stop()
+        text = self._search.text() or ''
+        genres = _parse_genre_query(text)
+        if genres is not None:
+            if not genres:
+                self._set_status(tr(
+                    'comics.genre_hint',
+                    default='Type genres after "tag:", e.g. tag:batman, vertigo, then press Enter.'))
+                return
+            self._search_genres(genres)
+            return
+        query = re.sub(r'\s+', ' ', text).strip().strip('"\'.,;:!?')
+        was_genre = bool(self._genre_inc or self._genre_excl)
+        if was_genre:
+            self._reset_genre_state()
+        if query == self._query and not was_genre and not self._failed:
+            return
+        self._query = query
+        self._show_grid()
+        self._load_page(reset=True)
+
+    def _search_genres(self, names: list[str]) -> None:
+        inc, exc = split_tags(names)
+        inc = [comics_manager.genre_label(n) for n in inc]
+        exc = [comics_manager.genre_label(n) for n in exc]
+        inc = list(dict.fromkeys(n for n in inc if n))
+        exc = [n for n in dict.fromkeys(n for n in exc if n) if n not in inc]
+        if not inc and not exc:
+            self._set_status(tr(
+                'comics.genre_hint',
+                default='Type genres after "tag:", e.g. tag:batman, vertigo, then press Enter.'))
+            return
+        self._genre_inc, self._genre_excl = inc, exc
+        self._query = ''
+        self._search_timer.stop()
+        tagged = 'tag:' + ', '.join(join_tags(inc, exc))
+        self._search.blockSignals(True)
+        self._search.setText(tagged)
+        self._search.blockSignals(False)
+        for combo in (self._category, self._tag):
+            combo.blockSignals(True)
+            combo.setCurrentIndex(0)
+            combo.blockSignals(False)
+            combo.setEnabled(False)
+        try:
+            from src.gui.stuff.search_history import record as record_search
+            record_search('comics', tagged)
+        except Exception:
+            pass
+        self._sync_genre_bar()
+        self._show_grid()
+        self._load_page(reset=True)
+
+    def _reset_genre_state(self) -> None:
+        self._genre_inc = []
+        self._genre_excl = []
+        self._category.setEnabled(True)
+        self._tag.setEnabled(True)
+        self._sync_genre_bar()
+
+    def _clear_genre_search(self) -> None:
+        self._reset_genre_state()
+        self._query = ''
+        self._search.blockSignals(True)
+        self._search.setText('')
+        self._search.blockSignals(False)
+        self._set_status('')
+        self._show_grid()
+        self._load_page(reset=True)
+
+    def _sync_genre_bar(self) -> None:
+        while self._tag_pills.count():
+            item = self._tag_pills.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+        on = bool(self._genre_inc or self._genre_excl)
+        if on:
+            for name in join_tags(self._genre_inc, self._genre_excl):
+                self._tag_pills.addWidget(make_tag_chip(name, self._tag_bar, self._on_genre_chip_remove))
+            words = tr('comics.genre_showing_all', default='Showing comics with all of these genres') \
+                if len(self._genre_inc) > 1 else tr('comics.genre_showing', default='Showing comics tagged')
+            self._tag_hint.setText(words if self._genre_inc else tr('comics.genre_hiding', default='Hiding comics tagged'))
+        self._tag_bar.setVisible(on)
+
+    def _open_genre_menu(self) -> None:
+        show_tag_menu(self._tag_add, self._genre_pool, join_tags(self._genre_inc, self._genre_excl),
+                      self._on_genre_menu_pick, lambda name: self._on_genre_menu_pick(name, True))
+
+    def _on_genre_menu_pick(self, name: str, exclude: bool = False) -> None:
+        names = toggled_tags(join_tags(self._genre_inc, self._genre_excl), name, exclude)
+        if names:
+            self._search_genres(names)
+        else:
+            self._clear_genre_search()
+
+    def _on_genre_chip_remove(self, name: str) -> None:
+        names = toggled_tags(join_tags(self._genre_inc, self._genre_excl), name, name.startswith('-'))
+        if names:
+            self._search_genres(names)
+        else:
+            self._clear_genre_search()
+
+    def _on_genre_clicked(self, name: str) -> None:
+        self._search_genres([name])
+
+    def _set_status(self, text: str) -> None:
+        self._status.setText(text)
+        self._status.setVisible(bool(text))
+
+    def _on_near_bottom(self) -> None:
+        if not self._loading and self._has_more:
+            self._load_page(reset=False)
+
+    def _load_page(self, reset: bool, use_cache: bool = True) -> None:
+        if self._task_id is not None:
+            cancel(self._task_id)
+            self._task_id = None
+        if reset:
+            self._gen += 1
+            self._page = 1
+            self._has_more = True
+            self._grid.clear()
+            self._ring.set_active(True)
+        self._loading = True
+        gen, page = self._gen, self._page
+        query = self._query
+        if self._genre_inc or self._genre_excl:
+            category = ''
+            tag = ','.join(comics_manager.tag_slug(n) for n in self._genre_inc)
+        else:
+            category = self._category.currentData() or ''
+            tag = self._tag.currentData() or ''
+        fn = lambda: comics_manager.search(query, page, use_cache, category=category, tag=tag)
+        self._task_id = submit(fn, args=(), on_done=lambda result: self._on_page(gen, page, result),
+                               on_error=lambda message: self._on_error(gen, page, message))
+
+    def _on_page(self, gen: int, page: int, result) -> None:
+        if gen != self._gen:
+            return
+        self._task_id = None
+        self._loading = False
+        self._ring.set_active(False)
+        self._failed = False
+        self._has_more = bool(getattr(result, 'has_more', False))
+        self._page = page + 1
+        entries = list(getattr(result, 'entries', []) or [])
+        raw_entries = entries
+        if self._genre_excl or len(self._genre_inc) > 1:
+            want = {comics_manager.tag_slug(n) for n in self._genre_inc}
+            hide = {comics_manager.tag_slug(n) for n in self._genre_excl}
+            kept = []
+            for entry in entries:
+                got = {comics_manager.tag_slug(c) for c in (entry.categories or [])}
+                if want <= got and not (hide & got):
+                    kept.append(entry)
+            entries = kept
+            if raw_entries and not entries and self._has_more:
+                QTimer.singleShot(0, self._on_near_bottom)
+        self._grid.add_entries(entries)
+        if page == 1 and not entries and not self._has_more:
+            self._set_status(tr('comics.no_results', default='No comics found'))
+        else:
+            self._set_status('')
+
+    def _on_error(self, gen: int, page: int, message: str) -> None:
+        if gen != self._gen:
+            return
+        visible = self.isVisible()
+        self._task_id = None
+        self._loading = False
+        self._ring.set_active(False)
+        self._has_more = False
+        logger.warning('Comic search failed: %s', message)
+        if page == 1:
+            self._failed = True
+            self._stalled = True
+            detail = str(message or '').strip()
+            self._set_status(detail[:300] or tr('comics.load_failed', default='Could not load comics.'))
+        if not visible:
+            return
+        InfoBar.error(title=tr('comics.load_failed_title', default='Comic search failed'),
+                      content=str(message), orient=Qt.Orientation.Horizontal, isClosable=True,
+                      position=InfoBarPosition.TOP_RIGHT, duration=6000, parent=self.window())
+
+    def _show_details(self, book: BookItem) -> None:
+        if self._details_task_id is not None:
+            cancel(self._details_task_id)
+            self._details_task_id = None
+        key = book.key
+        self._current_key = key
+        self._details.show_loading(book)
+        self._switch_stack_animated(self._details)
+        cached = self._details_cache.get(key)
+        if cached is not None:
+            self._details_cache.move_to_end(key)
+            self._details.show_details(cached)
+            return
+        self._details_task_id = submit(
+            comics_manager.details_for_entry, args=(book,),
+            on_done=lambda details: self._on_details(key, details),
+            on_error=lambda message: self._on_details_error(key, message))
+
+    def _on_details(self, key: str, details) -> None:
+        if key != self._current_key:
+            return
+        self._details_task_id = None
+        if details is None:
+            self._details.show_details(BookItem(id='missing', source='getcomics',
+                                                title=tr('comics.not_found', default='Comic not found')))
+            return
+        self._details_cache[key] = details
+        self._details_cache.move_to_end(key)
+        while len(self._details_cache) > 20:
+            self._details_cache.popitem(last=False)
+        self._details.show_details(details)
+
+    def _on_details_error(self, key: str, message: str) -> None:
+        if key != self._current_key:
+            return
+        self._details_task_id = None
+        logger.warning('Comic details failed: %s', message)
+        self._details.show_details(BookItem(id='error', source='getcomics',
+                                            title=tr('comics.failed_to_load', default='Could not load comic details')))
+
+    def _show_grid(self) -> None:
+        if self._details_task_id is not None:
+            cancel(self._details_task_id)
+            self._details_task_id = None
+        self._current_key = None
+        self._switch_stack_animated(self._grid)
+
+    def shutdown(self) -> None:
+        self._search_timer.stop()
+        if self._task_id is not None:
+            cancel(self._task_id)
+        if self._details_task_id is not None:
+            cancel(self._details_task_id)
+        self._bridge.shutdown()
+        self._details.shutdown()
+        self._grid.clear()
+
+
 class ComingSoonTab(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -2042,6 +2665,9 @@ class BooksPage(QWidget):
         )
         self._add_tab('manga', tr('settings.tab_manga_title'), self._manga_tab)
 
+        self._comics_tab = ComicsBrowserTab(download_manager, self)
+        self._add_tab('comics', tr('settings.tab_comics_title', default='Comics'), self._comics_tab)
+
         self._current_tab_key = 'books'
         self._rebuild_tab_selector()
         from src.core.config import tab_visibility_bus as _tabvis_bus
@@ -2051,6 +2677,7 @@ class BooksPage(QWidget):
     def _apply_locale(self, *_) -> None:
         self._tab_display_names['books'] = tr('settings.tab_books_title')
         self._tab_display_names['manga'] = tr('settings.tab_manga_title')
+        self._tab_display_names['comics'] = tr('settings.tab_comics_title', default='Comics')
         self._rebuild_tab_selector()
 
     def _add_tab(self, key: str, display_name: str, widget: QWidget) -> None:

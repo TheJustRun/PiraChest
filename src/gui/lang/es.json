@@ -2218,6 +2218,23 @@
     "music.plays_many": "escuchas",
     "music.plays_hundred": "escuchas",
     "music.two_songs": "{n} canciones",
-    "music.few_songs": "{n} canciones"
+    "music.few_songs": "{n} canciones",
+    "comics.search_placeholder": "Buscar cómics…",
+    "comics.no_results": "No se encontraron cómics",
+    "comics.load_failed": "No se pudieron cargar los cómics.",
+    "comics.load_failed_title": "Error en la búsqueda de cómics",
+    "comics.not_found": "Cómic no encontrado",
+    "comics.failed_to_load": "No se pudieron cargar los detalles del cómic.",
+    "comics.choose_source": "Elegir fuente de descarga",
+    "comics.pick_source_hint": "Elige de dónde descargar este cómic.",
+    "comics.no_download_sources": "No se encontraron enlaces de descarga para este cómic.",
+    "comics.torrent_files_failed_title": "No se pudo leer el torrent",
+    "comics.genre_tip": "Mostrar cómics con la etiqueta \"{tag}\"",
+    "comics.genre_add": "Añadir géneros",
+    "comics.genre_hint": "Escribe géneros después de \"tag:\", p. ej. tag:batman, vertigo, y pulsa Intro.",
+    "comics.genre_showing_all": "Mostrando cómics con todos estos géneros",
+    "comics.genre_showing": "Mostrando cómics con etiqueta",
+    "comics.genre_hiding": "Ocultando cómics con etiqueta",
+    "comics.genre_back": "Volver a explorar"
   }
 }

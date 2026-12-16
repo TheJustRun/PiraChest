@@ -6,6 +6,7 @@ import html as _html
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from functools import lru_cache
 from typing import Optional
 from urllib.parse import urlparse, parse_qs, unquote_plus
@@ -147,7 +148,7 @@ def clear_source_cache(source_key: str, include_details: bool = False) -> None:
         _cache.clear_namespace(f"repacks:{source_key}:details")
 
 
-_ALL_SOURCE_KEYS = ["fitgirl", "gog"]
+_ALL_SOURCE_KEYS = ["fitgirl", "gog", "gamebounty", "gogsquid"]
 
 
 def clear_all_cache() -> None:
@@ -301,6 +302,16 @@ REPACK_LIST_MENUS: dict = {
             ("top150", "Top 150 repacks of the year"),
         )),
     ),
+    "gamebounty": (
+        ("lists", "Lists", (
+            ("trending", "Trending"),
+            ("top", "Top downloads"),
+            ("new", "New releases"),
+            ("updated", "Recently updated"),
+            ("under5", "PC games under 5 GB"),
+            ("collections", "Collections"),
+        )),
+    ),
 }
 
 
@@ -308,6 +319,7 @@ class RepackSource:
     key: str = ""
     display_name: str = ""
     supports_tag_exclude = False
+    tag_aliases: dict[str, str] = {}
 
     def fetch_page(self, page: int) -> RepackPage:
         raise NotImplementedError
@@ -333,8 +345,62 @@ class RepackSource:
     def all_tag_names(self) -> list[str]:
         return []
 
+    @staticmethod
+    def _tag_key(value: str) -> str:
+        return re.sub(r'[^a-z0-9]+', '', str(value or '').casefold())
+
+    def _tag_lookup(self, pool: list[str]) -> tuple[dict[str, str], dict[str, str]]:
+        by_key: dict[str, str] = {}
+        for name in pool:
+            by_key.setdefault(self._tag_key(name), name)
+        aliases = {self._tag_key(src): by_key.get(self._tag_key(dst), dst)
+                   for src, dst in (self.tag_aliases or {}).items() if src and dst}
+        return by_key, aliases
+
+    def canonical_tag_names(self, names) -> list[str]:
+        pool = [str(n).strip() for n in (self.all_tag_names() or []) if str(n).strip()]
+        by_key, aliases = self._tag_lookup(pool)
+        out: list[str] = []
+        for raw in names or ():
+            name = str(raw or '').strip()
+            key = self._tag_key(name)
+            if not key:
+                continue
+            out.append(by_key.get(key) or aliases.get(key) or name)
+        return out
+
     def resolve_tags(self, names: list[str]) -> dict:
-        return {"tags": list(names), "missing": [], "suggestions": {}}
+        pool = [str(n).strip() for n in (self.all_tag_names() or []) if str(n).strip()]
+        by_key, aliases = self._tag_lookup(pool)
+        found: list[str] = []
+        missing: list[str] = []
+        suggestions: dict[str, list[str]] = {}
+        for raw in names or ():
+            clean = re.sub(r'\s+', ' ', str(raw or '')).strip().lstrip('-').strip()
+            key = self._tag_key(clean)
+            if not key:
+                continue
+            canonical = by_key.get(key) or aliases.get(key)
+            if canonical:
+                if canonical not in found:
+                    found.append(canonical)
+                continue
+            missing.append(clean)
+            scored: list[tuple[float, str]] = []
+            for candidate in pool:
+                ckey = self._tag_key(candidate)
+                if not ckey:
+                    continue
+                if key in ckey or ckey in key:
+                    ratio = 0.9 if min(len(key), len(ckey)) >= 3 else 0.55
+                else:
+                    ratio = SequenceMatcher(None, key, ckey).ratio()
+                if ratio >= 0.55:
+                    scored.append((ratio, candidate))
+            scored.sort(key=lambda pair: (-pair[0], len(pair[1]), pair[1].casefold()))
+            if scored:
+                suggestions[clean] = [candidate for _, candidate in scored[:3]]
+        return {"tags": found, "missing": missing, "suggestions": suggestions}
 
     def random_entry(self, exclude: Optional[str] = None) -> Optional["RepackEntry"]:
         import random

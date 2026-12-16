@@ -17,7 +17,7 @@ def _dest_dir() -> str:
 
 
 class _Signals(QObject):
-    progress = Signal(str, int, int, float)
+    progress = Signal(str, 'qlonglong', 'qlonglong', float)
     finished = Signal(str, str)
     failed = Signal(str, str)
 

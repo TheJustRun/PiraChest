@@ -9,7 +9,7 @@ from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from src.core.playback.mpv import gl_get_proc_address
-from src.core.theme import GL_VERSION, opengl_available
+from src.core.theme import gl_surface_format, opengl_available
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +30,9 @@ class VideoSurface(QOpenGLWidget):
         fmt.setStencilBufferSize(0)
         fmt.setSamples(0)
         if opengl_available():
-            fmt.setVersion(*GL_VERSION)
-            fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+            chosen = gl_surface_format(alpha=False)
+            fmt.setVersion(chosen.majorVersion(), chosen.minorVersion())
+            fmt.setProfile(chosen.profile())
         self.setFormat(fmt)
         self.setTextureFormat(0x8058)
         self._player = None

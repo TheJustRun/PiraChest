@@ -2218,6 +2218,23 @@
     "music.plays_many": "прослуш.",
     "music.plays_hundred": "прослуш.",
     "music.two_songs": "Треков: {n}",
-    "music.few_songs": "Треков: {n}"
+    "music.few_songs": "Треков: {n}",
+    "comics.search_placeholder": "Поиск комиксов…",
+    "comics.no_results": "Комиксы не найдены",
+    "comics.load_failed": "Не удалось загрузить комиксы.",
+    "comics.load_failed_title": "Ошибка поиска комиксов",
+    "comics.not_found": "Комикс не найден",
+    "comics.failed_to_load": "Не удалось загрузить сведения о комиксе.",
+    "comics.choose_source": "Выбрать источник загрузки",
+    "comics.pick_source_hint": "Выберите, откуда загрузить этот комикс.",
+    "comics.no_download_sources": "Для этого комикса не найдено ссылок для загрузки.",
+    "comics.torrent_files_failed_title": "Не удалось прочитать торрент",
+    "comics.genre_tip": "Показать комиксы с тегом «{tag}»",
+    "comics.genre_add": "Добавить жанры",
+    "comics.genre_hint": "Введите жанры после «tag:», например tag:batman, vertigo, и нажмите Enter.",
+    "comics.genre_showing_all": "Комиксы со всеми этими жанрами",
+    "comics.genre_showing": "Комиксы с тегом",
+    "comics.genre_hiding": "Скрыты комиксы с тегом",
+    "comics.genre_back": "Назад к обзору"
   }
 }

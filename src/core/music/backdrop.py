@@ -13,8 +13,10 @@ from PySide6.QtOpenGL import (QOpenGLBuffer, QOpenGLFramebufferObject, QOpenGLFr
                               QOpenGLVersionFunctionsFactory, QOpenGLVersionProfile)
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
+from src.core.theme import gl_surface_format
 
-_FS_VS = '''#version 330 core
+
+_FS_VS = '''#version 330
 out vec2 vUv;
 void main() {
   vec2 p[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
@@ -22,14 +24,14 @@ void main() {
   vUv = position * 0.5 + 0.5;
   gl_Position = vec4(position, 0.0, 1.0);
 }'''
-_BLEND_FS = '''#version 330 core
+_BLEND_FS = '''#version 330
 in vec2 vUv;
 uniform sampler2D uPrevious;
 uniform sampler2D uCurrent;
 uniform float uMix;
 out vec4 outColor;
 void main() { outColor = mix(texture(uPrevious, vUv), texture(uCurrent, vUv), uMix); }'''
-_ROTATE_VS = '''#version 330 core
+_ROTATE_VS = '''#version 330
 uniform vec3 uAng;
 uniform float uAspect;
 uniform float uBlackScrim;
@@ -52,7 +54,7 @@ void main() {
   vUv = uvs[k];
   vScrim = uBlackScrim + float(n) * uInstanceStep;
 }'''
-_ROTATE_FS = '''#version 330 core
+_ROTATE_FS = '''#version 330
 in vec2 vUv;
 in float vScrim;
 uniform sampler2D uArtwork;
@@ -67,7 +69,7 @@ void main() {
   c = mix(vec3(l), c, uSaturation);
   outColor = vec4(c, 1.0);
 }'''
-_BLUR_FS = '''#version 330 core
+_BLUR_FS = '''#version 330
 in vec2 vUv;
 uniform sampler2D uTexture;
 uniform vec2 uTexel;
@@ -93,7 +95,7 @@ void main() {
   }
   outColor = sum / total;
 }'''
-_PINCH_VS = '''#version 330 core
+_PINCH_VS = '''#version 330
 layout(location = 0) in vec2 aUv;
 layout(location = 1) in vec2 aFrom;
 layout(location = 2) in vec2 aTo;
@@ -106,7 +108,7 @@ void main() {
   vUv = aUv;
   gl_Position = vec4(mix(base, warped, uPinchMix), 0.0, 1.0);
 }'''
-_PINCH_FS = '''#version 330 core
+_PINCH_FS = '''#version 330
 in vec2 vUv;
 uniform sampler2D uBlurred;
 uniform float uWhiteScrim;
@@ -338,10 +340,7 @@ def _sat_target(landscape): return 2.4 if landscape else 2.0
 class AMLBackdrop(QOpenGLWidget):
     def __init__(self, parent=None, reduced=None):
         super().__init__(parent)
-        fmt = QSurfaceFormat()
-        fmt.setRenderableType(QSurfaceFormat.RenderableType.OpenGL)
-        fmt.setVersion(3, 3)
-        fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+        fmt = gl_surface_format(alpha=False)
         fmt.setSwapInterval(1)
         self.setFormat(fmt)
         self.setUpdateBehavior(QOpenGLWidget.UpdateBehavior.PartialUpdate)
@@ -473,8 +472,9 @@ class AMLBackdrop(QOpenGLWidget):
             self._xfade = self._pinch = 1.0
             self._init_state = False
             prof = QOpenGLVersionProfile()
-            prof.setVersion(3, 3)
-            prof.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+            fmt = self.format()
+            prof.setVersion(fmt.majorVersion(), fmt.minorVersion())
+            prof.setProfile(fmt.profile())
             self._gl = gl = QOpenGLVersionFunctionsFactory.get(prof, self.context())
             _GLF[0] = gl
             gl.initializeOpenGLFunctions()

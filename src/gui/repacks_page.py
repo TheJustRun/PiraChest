@@ -9,8 +9,12 @@ from functools import partial, wraps
 from PySide6.QtCore import Qt, QSize, QRect, QThread, QObject, Signal, QPropertyAnimation, QEasingCurve, QTimer, QVariantAnimation, QEvent
 from shiboken6 import isValid as _qt_is_valid
 from PySide6.QtGui import QBrush, QColor, QIcon, QImage, QFontMetrics, QMovie, QTextDocument
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLayout, QLayoutItem, QScrollArea, QDialog, QTreeWidgetItem, QHeaderView, QGridLayout, QLabel, QSizePolicy, QFileDialog, QGraphicsOpacityEffect, QGraphicsDropShadowEffect, QTextBrowser, QListWidget, QListWidgetItem
-from qfluentwidgets import ToolTip, CardWidget, FluentIcon, Pivot, TitleLabel, SubtitleLabel, BodyLabel, StrongBodyLabel, CaptionLabel, TransparentToolButton, PushButton, PrimaryPushButton, ImageLabel, PillPushButton, FlowLayout as QFlowLayout, themeColor, SearchLineEdit, LineEdit, CheckBox, ComboBox, TreeWidget, MessageBoxBase, IndeterminateProgressRing, SmoothScrollArea, HyperlinkButton, qconfig, isDarkTheme
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLayout, QLayoutItem, QScrollArea, QDialog, QTreeWidgetItem, QHeaderView, QGridLayout, QLabel, QSizePolicy, QFileDialog, QGraphicsOpacityEffect, QGraphicsDropShadowEffect, QTextBrowser, QListWidget, QListWidgetItem, QAbstractScrollArea
+from PySide6.QtCore import QRectF, QPointF
+from PySide6.QtGui import QPainter, QPainterPath, QLinearGradient, QPolygonF, QPen, QFont, QPixmap
+from concurrent.futures import ThreadPoolExecutor
+from time import monotonic as _now
+from qfluentwidgets import CardWidget, FluentIcon, Pivot, TitleLabel, SubtitleLabel, BodyLabel, StrongBodyLabel, CaptionLabel, TransparentToolButton, PushButton, PrimaryPushButton, ImageLabel, PillPushButton, FlowLayout as QFlowLayout, themeColor, SearchLineEdit, LineEdit, CheckBox, ComboBox, TreeWidget, MessageBoxBase, IndeterminateProgressRing, SmoothScrollArea, HyperlinkButton, qconfig, isDarkTheme, SwitchButton
 from .home_page import AccentColorMixin, DetailsViewMixin, MediaPageBase
 from PySide6.QtGui import QCursor, QAction, QDesktopServices, QKeySequence, QShortcut, QPainter, QPainterPath, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import QApplication, QMenu, QPushButton as _QPB, QStackedWidget, QStyle, QSystemTrayIcon, QWidgetItem, QToolButton
@@ -101,7 +105,7 @@ from src.core.theme import palette, to_color, register_theme_refresh, apply_pivo
 from src.gui.stuff.combo_box import show_dropdown
 from .stuff.grid import BusyRing, PosterGrid, PosterStrip, ViewModeButton, attrs_subtitle, play_sfx
 from .stuff.image_view import TiltCover, open_image, open_video
-_source_subtitle = attrs_subtitle('source', labels={'fitgirl': 'FitGirl Repacks', 'gog': 'GOG Revived'})
+_source_subtitle = attrs_subtitle('source', labels={'fitgirl': 'FitGirl Repacks', 'gog': 'GOG Revived', 'gamebounty': 'GameBounty', 'gogsquid': 'GOG Archive'})
 
 
 def _entry_title(entry) -> str:
@@ -411,8 +415,14 @@ def _titles_enabled() -> bool:
         return False
 from src.core.translations import tr, register_locale_refresh
 from src.core.repacks.installer import get_install_coordinator, parse_size_bytes, inspect_inno_setup, build_inno_selection, default_install_dir, remember_install_dir
-_SOURCE_DONATION_URLS = {'fitgirl': 'https://fitgirl-repacks.site/donations/', 'gog': 'https://gog-rev.com/support/'}
+_SOURCE_DONATION_URLS = {'fitgirl': 'https://fitgirl-repacks.site/donations/', 'gog': 'https://gog-rev.com/support/',
+                         'gogsquid': 'https://give.calibour.com/donate/4f49d2e78cbeaa1daba4e926c6ddb43d',
+                         'gamebounty': 'https://gamebounty.st/support'}
 _SOURCE_UPCOMING_SUPPORTED = {'fitgirl'}
+_TAG_SOURCES = ('fitgirl',)
+# Sources that filter by genre through their own list pages (include only).
+_GENRE_SOURCES = {'gamebounty': ['Action', 'Adventure', 'Arcade', "Beat 'em up", 'Card Game', 'Casual', 'Dungeon Crawler', 'Hack and Slash', 'Horror', 'Idle', 'Indie', 'Interactive Fiction', 'JRPG', 'Management', 'Metroidvania', 'Mystery', 'Platformer', 'Puzzle', 'RPG', 'Racing', 'Rhythm', 'Roguelike', 'Sandbox', "Shoot 'em up", 'Shooter', 'Simulation', 'Souls-like', 'Sports', 'Stealth', 'Strategy', 'Survival', 'Tower Defense', 'Visual Novel'],
+                   'gogsquid': ['Action', 'Adventure', 'Arcade', 'Building', 'Card Game', 'Chess', 'Combat', 'Comedy', 'Detective-mystery', 'Economic', 'Educational', 'Espionage', 'Exploration', 'FPP', 'Fantasy', 'Fighting', 'Hidden Object', 'Historical', 'Horror', 'JRPG', 'Managerial', 'Metroidvania', 'Modern', 'Mystery', 'Narrative', 'Naval', 'Off-road', 'Open World', 'Pinball', 'Platformer', 'Point-and-click', 'Programming', 'Puzzle', 'Racing', 'Rally', 'Real-time', 'Roguelike', 'Role-playing', 'Sandbox', 'Sci-fi', "Shoot 'em Up", 'Shooter', 'Simulation', 'Soccer', 'Sports', 'Stealth', 'Strategy', 'Survival', 'TPP', 'Tactical', 'Team sport', 'Touring', 'Turn-based', 'Virtual life', 'Visual Novel']}
 
 _NAV_REFRESH_INTERVAL_S = 180.0
 
@@ -422,7 +432,7 @@ _DETAILS_PREFETCH_PER_SCREEN = 12
 logger = logging.getLogger(__name__)
 _GUI_DIR = os.path.dirname(os.path.abspath(__file__))
 _PHOTO_DIR = os.path.join(_GUI_DIR, 'photos')
-_SOURCE_TAB_ICON_FILENAMES = {'fitgirl': 'fg.png', 'gog': 'gr.png'}
+_SOURCE_TAB_ICON_FILENAMES = {'fitgirl': 'fg.png', 'gog': 'gr.png', 'gamebounty': 'gb.png', 'gogsquid': 'gs.png'}
 
 def _source_tab_icon(source_key: str, size: int = 22) -> QIcon | None:
     filename = _SOURCE_TAB_ICON_FILENAMES.get(source_key)
@@ -1215,12 +1225,6 @@ class BookmarksPage(QWidget):
         register_locale_refresh(self, self._apply_empty_locale)
         self._cards = []
         self._dirty = True
-        self._tip = None
-        self._tip_entry = None
-        self._tip_dwell = QTimer(self)
-        self._tip_dwell.setSingleShot(True)
-        self._tip_dwell.setInterval(400)
-        self._tip_dwell.timeout.connect(self._show_tip)
         bookmark_store().changed.connect(lambda: setattr(self, '_dirty', True))
 
     def resizeEvent(self, event) -> None:
@@ -1236,31 +1240,7 @@ class BookmarksPage(QWidget):
             self._empty_icon.setPixmap(_bookmark_icon(True).pixmap(44, 44))
             self._apply_empty_locale()
 
-    def _hide_tip(self) -> None:
-        self._tip_entry = None
-        self._tip_dwell.stop()
-        if self._tip is not None:
-            self._tip.hide()
-
-    def _on_card_hover(self, entry) -> None:
-        self._hide_tip()
-        if entry is not None:
-            self._tip_entry = entry
-            self._tip_dwell.start()
-
-    def _show_tip(self) -> None:
-        if self._tip_entry is None or not any(c.underMouse() for c in self._cards):
-            return
-        if self._tip is None:
-            self._tip = ToolTip('', self.window())
-            self._tip.setDuration(-1)
-        self._tip.setText(_entry_title(self._tip_entry))
-        self._tip.adjustSize()
-        self._tip.move(QCursor.pos() + QPoint(10, 14))
-        self._tip.show()
-
     def hideEvent(self, event) -> None:
-        self._hide_tip()
         super().hideEvent(event)
 
     def showEvent(self, event) -> None:
@@ -1271,7 +1251,6 @@ class BookmarksPage(QWidget):
 
     def rebuild(self) -> None:
         self._dirty = False
-        self._hide_tip()
         entries = [bookmark_store().to_entry(d) for d in bookmark_store().all()]
         for card in self._cards:
             self._flow.removeWidget(card)
@@ -1282,8 +1261,7 @@ class BookmarksPage(QWidget):
         for entry in entries:
             card = BookmarkPosterCard(self._flow_container)
             card.bind(entry)
-            card.hovered.connect(self._on_card_hover)
-            card.clicked_poster.connect(lambda e: (self._hide_tip(), self.open_requested.emit(e)))
+            card.clicked_poster.connect(lambda e: self.open_requested.emit(e))
             card.open_requested.connect(self.open_requested.emit)
             card.download_requested.connect(self.download_requested.emit)
             card.website_requested.connect(self._open_website)
@@ -1521,9 +1499,10 @@ class _ScreenshotThumb(QWidget):
     FALLBACK_H = 158
     clicked = Signal(str)
 
-    def __init__(self, url: str, parent=None):
+    def __init__(self, url: str, parent=None, delay_ms: int = 0):
         super().__init__(parent)
         self._path = url
+        self._started = False
         self.setFixedSize(self.MAX_W, self.FALLBACK_H)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         layout = QVBoxLayout(self)
@@ -1532,7 +1511,16 @@ class _ScreenshotThumb(QWidget):
         self._img.setBorderRadius(8, 8, 8, 8)
         self._img.setFixedSize(self.MAX_W, self.FALLBACK_H)
         layout.addWidget(self._img)
-        images.get(url, (self.MAX_W, self.MAX_H), self._on_ready, mode=FIT, owner=self)
+        if delay_ms > 0:
+            QTimer.singleShot(delay_ms, self, self._start)
+        else:
+            self._start()
+
+    def _start(self) -> None:
+        if self._started or not _qt_is_valid(self):
+            return
+        self._started = True
+        images.get(self._path, (self.MAX_W, self.MAX_H), self._on_ready, mode=FIT, owner=self)
 
     def _on_ready(self, pix) -> None:
         if pix.isNull() or not _qt_is_valid(self):
@@ -1583,13 +1571,13 @@ class ScreenshotGallery(QWidget):
             self.setVisible(False)
             return
         self.setVisible(True)
-        for url in sorted(urls, key=lambda u: not u.startswith('video::')):
+        for index, url in enumerate(sorted(urls, key=lambda u: not u.startswith('video::'))):
             if url.startswith('video::'):
                 thumb = _VideoThumb(url[7:], self._video_downloader, self)
                 thumb.clicked.connect(self._on_video_clicked)
                 self._videos.append(thumb)
             else:
-                thumb = _ScreenshotThumb(url, self)
+                thumb = _ScreenshotThumb(url, self, delay_ms=min(index, 8) * 45)
                 thumb.clicked.connect(self._on_thumb_clicked)
             self._stack_layout.addWidget(thumb)
             self._thumbs.append(thumb)
@@ -2817,6 +2805,84 @@ class _FileListFetchThread(QThread):
             return
         self.finished_ok.emit(files)
 
+class _DdlResolveThread(QThread):
+    finished_ok = Signal(list)
+    finished_err = Signal(str)
+
+    def __init__(self, link: dict, parent=None):
+        super().__init__(parent)
+        self._link = link
+
+    def run(self) -> None:
+        try:
+            from src.core.repacks.sources.gamebounty import resolve_download
+            parts = self._link.get('parts') or [self._link]
+            resolved = []
+            for part in parts:
+                url = part.get('url') or ''
+                info = resolve_download(url)
+                name = info.get('name') or part.get('name') or ''
+                resolved.append({'url': info['url'], 'name': name, 'source': url})
+        except Exception as exc:
+            self.finished_err.emit(str(exc))
+            return
+        self.finished_ok.emit(resolved)
+
+
+class _DdlExtractThread(QThread):
+    finished_ok = Signal(list)
+    finished_err = Signal(str)
+
+    _PART_RAR = re.compile(r'^(.*)\.part(\d+)\.rar$', re.I)
+    _SPLIT_VOLUME = re.compile(r'^(.*)\.(7z|zip)\.(\d{3})$', re.I)
+    _OLD_RAR_VOLUME = re.compile(r'\.r\d{2}$', re.I)
+
+    def __init__(self, paths: list[str], dest: str, parent=None):
+        super().__init__(parent)
+        self._paths = paths
+        self._dest = dest
+
+    def _first_parts(self) -> list[str]:
+        rar_groups: dict[str, tuple[int, str]] = {}
+        split_groups: dict[str, tuple[int, str]] = {}
+        singles: list[str] = []
+        for path in self._paths:
+            name = os.path.basename(path)
+            if self._OLD_RAR_VOLUME.search(name):
+                continue
+            match = self._PART_RAR.match(name)
+            if match:
+                key = os.path.join(os.path.dirname(path), match.group(1).casefold())
+                number = int(match.group(2))
+                if key not in rar_groups or number < rar_groups[key][0]:
+                    rar_groups[key] = (number, path)
+                continue
+            match = self._SPLIT_VOLUME.match(name)
+            if match:
+                key = os.path.join(os.path.dirname(path), (match.group(1) + '.' + match.group(2)).casefold())
+                number = int(match.group(3))
+                if key not in split_groups or number < split_groups[key][0]:
+                    split_groups[key] = (number, path)
+                continue
+            suffix = os.path.splitext(name)[1].lower()
+            if suffix in ('.rar', '.zip', '.7z', '.tar', '.gz'):
+                singles.append(path)
+        return [p for _n, p in rar_groups.values()] + [p for _n, p in split_groups.values()] + singles
+
+    def run(self) -> None:
+        try:
+            from src.core.debrid.archive import extract_archive
+            os.makedirs(self._dest, exist_ok=True)
+            extracted: list[str] = []
+            first_parts = self._first_parts()
+            for path in first_parts:
+                extracted.extend(extract_archive(path, self._dest))
+        except Exception as exc:
+            self.finished_err.emit(str(exc))
+            return
+        self.finished_ok.emit(extracted)
+
+
 class _SetupExeFetchThread(QThread):
     finished_ok = Signal(str, object)
     finished_err = Signal(str)
@@ -2875,16 +2941,37 @@ class DownloadActionWidget(AccentColorMixin, QWidget):
         self._setup_inspected: dict[str, dict] = {}
         self._setup_retry_counts: dict[str, int] = {}
         self._queued_download_sources: set = set()
+        self._ddl_parts: dict | None = None
+        self._ddl_resolve_thread: _DdlResolveThread | None = None
+        self._ddl_extract_thread: _DdlExtractThread | None = None
+        self._ddl_threads: list[QThread] = []
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
+        button_row = QHBoxLayout()
+        button_row.setContentsMargins(0, 0, 0, 0)
+        button_row.setSpacing(8)
         self._button = _LockedStyleButton(tr('repacks.download'))
         self._button.setFixedHeight(32)
         self._button.clicked.connect(self._on_click)
-        layout.addWidget(self._button)
+        self._button.installEventFilter(self)
+        button_row.addWidget(self._button, 1)
+        self._kind_lbl = CaptionLabel('', self._button)
+        self._kind_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._kind_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._kind_lbl.setVisible(False)
+        layout.addLayout(button_row)
         self._manager.item_updated.connect(self._on_item_updated)
         self._manager.item_removed.connect(self._on_item_removed)
+        self._manager.download_completed.connect(self._on_ddl_part_done)
+        self._manager.download_failed.connect(self._on_ddl_part_failed)
         self._current_accent_color: QColor | None = None
+        self._button_text_color = '#ffffff'
+
+    def eventFilter(self, obj, event) -> bool:
+        if obj is self._button and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            self._place_kind_badge()
+        return super().eventFilter(obj, event)
 
     def set_details(self, details: RepackDetails) -> None:
         self._details = details
@@ -2897,6 +2984,49 @@ class DownloadActionWidget(AccentColorMixin, QWidget):
         self._button.setEnabled(True)
         self._setup_cache = {}
         self._setup_inspected = {}
+        self._update_download_kinds()
+
+    def _update_download_kinds(self) -> None:
+        if self._source_key not in ('gamebounty', 'gogsquid') or self._details is None:
+            self._kind_lbl.setText('')
+            self._kind_lbl.setVisible(False)
+            self._reapply_accent_color()
+            return
+        extra = self._details.extra or {}
+        direct = bool(extra.get('download_links'))
+        torrent = bool(extra.get('magnet_url') or extra.get('torrent_url'))
+        sources = extra.get('download_sources') or {}
+        if isinstance(sources, dict) and any(isinstance(v, dict) and v.get('magnet_url') for v in sources.values()):
+            torrent = True
+        kinds = []
+        if direct:
+            kinds.append(tr('download.kind_direct'))
+        if torrent:
+            kinds.append(tr('download.kind_torrent'))
+        text = ' · '.join(kinds)
+        self._kind_lbl.setText(text)
+        self._kind_lbl.setVisible(bool(text))
+        self._reapply_accent_color()
+
+    def _style_kind_badge(self) -> None:
+        if self._button_text_color == '#1a1a1a':
+            bg, border = 'rgba(0, 0, 0, 0.14)', 'rgba(0, 0, 0, 0.18)'
+        else:
+            bg, border = 'rgba(255, 255, 255, 0.22)', 'rgba(255, 255, 255, 0.30)'
+        self._kind_lbl.setStyleSheet(
+            f'color: {self._button_text_color}; background-color: {bg};'
+            f' border: 1px solid {border}; border-radius: 8px;'
+            ' padding: 1px 7px; font-size: 10px; font-weight: 700;')
+
+    def _place_kind_badge(self) -> None:
+        if self._kind_lbl.isHidden():
+            return
+        self._style_kind_badge()
+        self._kind_lbl.adjustSize()
+        x = self._button.width() - self._kind_lbl.width() - 8
+        y = (self._button.height() - self._kind_lbl.height()) // 2
+        self._kind_lbl.move(max(4, x), max(0, y))
+        self._kind_lbl.raise_()
 
     def _recover_from_error(self, exc: BaseException) -> None:
         self._pending_queue_args = None
@@ -2962,11 +3092,16 @@ class DownloadActionWidget(AccentColorMixin, QWidget):
         font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias | QFont.StyleStrategy.PreferQuality)
         font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
         self._button.setFont(font)
+        self._button_text_color = text_color
+        pad_right = 12
+        if not self._kind_lbl.isHidden():
+            pad_right = max(12, self._kind_lbl.sizeHint().width() + 16)
         self._button.lock_style(
-            f'PrimaryPushButton {{ background: {base}; color: {text_color}; border: none; border-radius: 5px; padding: 0 12px; }} '
+            f'PrimaryPushButton {{ background: {base}; color: {text_color}; border: none; border-radius: 5px; padding: 0 {pad_right}px 0 12px; }} '
             f'PrimaryPushButton:hover {{ background: {hover}; color: {text_color}; }} '
             f'PrimaryPushButton:pressed {{ background: {pressed}; color: {text_color}; }} '
             f'PrimaryPushButton:disabled {{ background: {base}; color: {text_color}; }}')
+        self._place_kind_badge()
 
     def _on_links_loaded(self, details) -> None:
         self._links_loading = False
@@ -2976,6 +3111,7 @@ class DownloadActionWidget(AccentColorMixin, QWidget):
             if key in details.extra:
                 self._details.extra[key] = details.extra[key]
         self._details.extra.pop('links_pending', None)
+        self._update_download_kinds()
         self._on_click()
 
     def _on_links_failed(self, message=None) -> None:
@@ -2984,7 +3120,9 @@ class DownloadActionWidget(AccentColorMixin, QWidget):
 
     @_guarded
     def _on_click(self) -> None:
-        if self._details is None or self._item_id is not None:
+        if self._details is None or self._item_id is not None or self._ddl_parts is not None:
+            return
+        if any(thread.isRunning() for thread in self._ddl_threads):
             return
         if self._details.extra.get('links_pending'):
             if not getattr(self, '_links_loading', False):
@@ -3017,8 +3155,22 @@ class DownloadActionWidget(AccentColorMixin, QWidget):
         magnet_url = self._details.extra.get('magnet_url')
         torrent_url = self._details.extra.get('torrent_url')
         source = magnet_url or torrent_url
+        download_links = self._details.extra.get('download_links') or []
+        if self._source_key == 'gogsquid' and source and download_links:
+            menu = _mica_menu(self)
+            torrent_action = QAction(tr('download.kind_torrent'), menu)
+            torrent_action.triggered.connect(lambda checked=False, s=source: self._start_torrent(s))
+            menu.addAction(torrent_action)
+            for link in download_links:
+                if not link.get('url'):
+                    continue
+                label = link.get('label') or link.get('host') or tr('download.kind_direct')
+                direct_action = QAction(f"{tr('download.kind_direct')} - {label}", menu)
+                direct_action.triggered.connect(lambda checked=False, l=link: self._start_ddl_download(l))
+                menu.addAction(direct_action)
+            menu.exec(self._button.mapToGlobal(self._button.rect().bottomLeft()))
+            return
         if not source:
-            download_links = self._details.extra.get('download_links') or []
             if download_links:
                 self.download_started.emit()
                 if len(download_links) == 1:
@@ -3029,6 +3181,9 @@ class DownloadActionWidget(AccentColorMixin, QWidget):
             self._button.setText(tr('repacks.no_link_found'))
             self._button.setEnabled(False)
             return
+        self._start_torrent(source)
+
+    def _start_torrent(self, source: str) -> None:
         self.download_started.emit()
         if send_to_external_torrent_client(source, parent=self.window()):
             return
@@ -3050,12 +3205,129 @@ class DownloadActionWidget(AccentColorMixin, QWidget):
         url = link.get('url')
         if not url or self._details is None:
             return
+        if link.get('parts'):
+            self._start_group_ddl(link)
+            return
         from urllib.parse import urlparse, unquote
         name = unquote(os.path.basename(urlparse(url).path)) or f'{self._details.title}.zip'
         safe_name = re.sub('[\\\\/:*?"<>|]', '_', name)
         self._button.setText(tr('repacks.queuing'))
         self._button.setEnabled(False)
         self._item_id = self._manager.add_http(url, title=self._details.title, file_name=safe_name, source='Kryoto', category='repacks')
+
+    def _start_group_ddl(self, link: dict) -> None:
+        if self._ddl_parts is not None:
+            return
+        if self._ddl_resolve_thread is not None and self._ddl_resolve_thread.isRunning():
+            return
+        self._button.setText(tr('repacks.loading_file_list'))
+        self._button.setEnabled(False)
+        thread = _DdlResolveThread(link, self)
+        thread.finished_ok.connect(self._on_ddl_resolved)
+        thread.finished_err.connect(self._on_ddl_resolve_failed)
+        thread.finished.connect(lambda t=thread: self._cleanup_ddl_thread(t))
+        self._ddl_resolve_thread = thread
+        self._ddl_threads.append(thread)
+        thread.start()
+
+    def _cleanup_ddl_thread(self, thread: QThread) -> None:
+        if thread in self._ddl_threads:
+            self._ddl_threads.remove(thread)
+        if thread is self._ddl_resolve_thread:
+            self._ddl_resolve_thread = None
+        if thread is self._ddl_extract_thread:
+            self._ddl_extract_thread = None
+        thread.deleteLater()
+
+    def _on_ddl_resolve_failed(self, message: str) -> None:
+        logger.error('Could not resolve download parts: %s', message)
+        self._button.setText(tr('repacks.download'))
+        self._button.setEnabled(True)
+        self._recover_from_error(RuntimeError(message))
+
+    @_guarded
+    def _on_ddl_resolved(self, parts: list[dict]) -> None:
+        if not parts or self._details is None:
+            self._button.setText(tr('repacks.download'))
+            self._button.setEnabled(True)
+            return
+        title = re.sub('[\\\\/:*?"<>|]', '_', self._details.title or 'Game').strip() or 'Game'
+        target = os.path.join(category_dir('repacks'), title)
+        source_label = {'gamebounty': 'GameBounty', 'gogsquid': 'GOG Archive'}.get(self._source_key or '', 'GameBounty')
+        ids = []
+        for part in parts:
+            name = part.get('name') or ''
+            if not name:
+                from urllib.parse import urlparse, unquote
+                name = unquote(os.path.basename(urlparse(part['url']).path)) or f'{title}.zip'
+            safe_name = re.sub('[\\\\/:*?"<>|]', '_', name)
+            ids.append(self._manager.add_http(part['url'], title=self._details.title, file_name=safe_name,
+                                              source=source_label, category='repacks', save_dir=target))
+        self._ddl_parts = {'ids': ids, 'done': set(), 'title': title, 'dir': target}
+        self._button.setText(tr('repacks.queuing'))
+        if all((item := self._manager.get(iid)) is not None and item.state == DLState.completed for iid in ids):
+            self._begin_ddl_extract()
+
+    def _on_ddl_part_done(self, item_id: str, _name: str) -> None:
+        pending = self._ddl_parts
+        if pending is None or item_id not in pending['ids']:
+            return
+        pending['done'].add(item_id)
+        if len(pending['done']) < len(pending['ids']):
+            self._button.setText(f"{tr('repacks.download')} ({len(pending['done'])}/{len(pending['ids'])})")
+            return
+        self._begin_ddl_extract()
+
+    def _on_ddl_part_failed(self, item_id: str, _message: str) -> None:
+        pending = self._ddl_parts
+        if pending is None or item_id not in pending['ids']:
+            return
+        self._ddl_parts = None
+        self._button.setText(tr('repacks.download'))
+        self._button.setEnabled(True)
+
+    @_guarded
+    def _begin_ddl_extract(self) -> None:
+        pending = self._ddl_parts
+        if pending is None:
+            return
+        paths = []
+        for item_id in pending['ids']:
+            item = self._manager.get(item_id)
+            if item is not None and item.download_path:
+                paths.append(item.download_path)
+        if not paths:
+            self._finish_ddl_group([])
+            return
+        self._button.setText(tr('repacks.queuing'))
+        self._ddl_parts = None
+        thread = _DdlExtractThread(paths, pending['dir'], self)
+        thread.finished_ok.connect(self._on_ddl_extracted)
+        thread.finished_err.connect(self._on_ddl_extract_failed)
+        thread.finished.connect(lambda t=thread: self._cleanup_ddl_thread(t))
+        self._ddl_extract_thread = thread
+        self._ddl_threads.append(thread)
+        thread.start()
+
+    def _on_ddl_extracted(self, extracted: list[str]) -> None:
+        self._finish_ddl_group(extracted)
+
+    def _on_ddl_extract_failed(self, message: str) -> None:
+        logger.error('Could not extract downloaded parts: %s', message)
+        self._button.setText(tr('repacks.download'))
+        self._button.setEnabled(True)
+        self._recover_from_error(RuntimeError(message))
+
+    def _finish_ddl_group(self, extracted: list[str]) -> None:
+        self._button.setText(tr('repacks.download'))
+        self._button.setEnabled(True)
+        try:
+            InfoBar.success(
+                title=tr('download.state_completed'), content='',
+                orient=Qt.Orientation.Horizontal, isClosable=True,
+                position=InfoBarPosition.TOP_RIGHT, duration=5000, parent=self.window())
+        except Exception:
+            logger.exception('Could not show extraction notification')
 
     _FILELIST_TIMEOUT_MS = 15000
     _INSPECT_WAIT_MS = 15000
@@ -3348,6 +3620,14 @@ class DownloadActionWidget(AccentColorMixin, QWidget):
             self._button.setText(item.state.value.upper())
 
     def _on_item_removed(self, item_id: str) -> None:
+        pending = self._ddl_parts
+        if pending is not None and item_id in pending['ids']:
+            pending['ids'].remove(item_id)
+            pending['done'].discard(item_id)
+            if not pending['ids']:
+                self._ddl_parts = None
+                self._button.setText(tr('repacks.download'))
+                self._button.setEnabled(True)
         if item_id != self._item_id:
             return
         self._item_id = None
@@ -3595,57 +3875,16 @@ class SteamMatchDialog(MessageBoxBase):
         return self._selected_appid
 
 
-class _FrameAnimation(QObject):
-
-    frame = Signal(QImage)
-
-    def __init__(self, frames: list[tuple[QImage, int]], parent=None):
-        super().__init__(parent)
-        self._frames = list(frames)
-        self._index = 0
-        self._timer = QTimer(self)
-        self._timer.setSingleShot(True)
-        self._timer.timeout.connect(self._advance)
-
-    def start(self) -> None:
-        if not self._frames:
-            return
-        self._index = 0
-        self._advance()
-
-    def stop(self) -> None:
-        self._timer.stop()
-
-    def _advance(self) -> None:
-        if not self._frames:
-            return
-        image, delay = self._frames[self._index]
-        self._index = (self._index + 1) % len(self._frames)
-        self.frame.emit(image)
-        self._timer.start(max(20, int(delay or 40)))
-
-
-def _animation_payload(src: str):
-    path = image_file(src)
-    if not path:
-        return path, []
-    if re.search(r'\.avif(?:$|[?#])', src, re.IGNORECASE):
-        from src.core.artwork import avif_animation
-
-        return path, avif_animation(path)
-    return path, []
+def _fit_desc_images(html: str) -> str:
+    html = re.sub(r'((?:[^>\s]|</(?:a|b|i|u|em|strong|span)>|<img\b[^>]*>))\s*(?=<img\b)', r'\1<br>', html)
+    return re.sub(r'<img\b(?![^>]*max-width)', '<img style="max-width:100%"', html)
 
 
 class _SteamDesc(QTextBrowser):
-    _ANIMATED_RE = re.compile(r'\.(?:gif|webp|avif)(?:$|[?#])', re.IGNORECASE)
-
     def __init__(self, parent=None):
         super().__init__(parent)
         self._html = ''
         self._imgs = {}
-        self._movies = {}
-        self._frame_anims: dict[str, _FrameAnimation] = {}
-        self._animated_srcs: set[str] = set()
         self.setOpenExternalLinks(True)
         self.setFrameShape(QTextBrowser.Shape.NoFrame)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -3653,133 +3892,36 @@ class _SteamDesc(QTextBrowser):
         self._refresh = QTimer(self)
         self._refresh.setSingleShot(True)
         self._refresh.setInterval(60)
-        self._refresh.timeout.connect(lambda: self.setHtml(self._html))
+        self._refresh.timeout.connect(lambda: self.setHtml(_fit_desc_images(self._html)))
         self.document().documentLayout().documentSizeChanged.connect(
             lambda size: self.setFixedHeight(int(size.height()) + 6))
 
     def loadResource(self, kind, url):
         return self._imgs.get(url.toString()) or self._imgs.get(bytes(url.toEncoded()).decode())
 
+    def release(self) -> None:
+        self._refresh.stop()
+        self._html = ''
+        self._imgs = {}
+        self.clear()
+        self.document().clear()
+
     def set_content(self, html: str) -> None:
         import html as _html_lib
 
-        self._stop_animations()
         self._html = html
         self._imgs = {}
-        self.setHtml(html)
+        # Keep wide images inside the column.
+        self.setHtml(_fit_desc_images(html))
         for raw in dict.fromkeys(re.findall(r'<img[^>]+src="([^"]+)"', html)):
             src = _html_lib.unescape(raw)
-            if self._ANIMATED_RE.search(src):
-                self._animated_srcs.add(src)
-                self._load_animation(src, html)
-            else:
-                images.get(src, (760, 1600), lambda pix, s=src, h=html: self._on_image(s, h, pix), mode=FIT, owner=self)
-
-    def _load_animation(self, src: str, html: str) -> None:
-        from src.core.worker import submit
-
-        submit(lambda: _animation_payload(src),
-               on_done=lambda payload, s=src, h=html: self._on_animation_file(s, h, payload),
-               on_error=lambda _error, s=src, h=html: self._on_image_failed(s, h),
-               owner=self, key=('steam-anim', src), priority=Priority.VISIBLE)
-
-    def _on_animation_file(self, src: str, html: str, payload) -> None:
-        if html != self._html or src not in self._animated_srcs:
-            return
-        path, frames = payload if isinstance(payload, tuple) else (payload, [])
-        if frames and len(frames) > 1:
-            anim = _FrameAnimation(frames, self)
-            anim.frame.connect(lambda image, s=src: self._set_frame(s, QPixmap.fromImage(image)))
-            self._frame_anims[src] = anim
-            if self.isVisible():
-                anim.start()
-            else:
-                anim.frame.emit(frames[0][0])
-            return
-        if frames:
-            image = frames[0][0]
-            if image.width() > 760 or image.height() > 1600:
-                image = image.scaled(760, 1600, Qt.AspectRatioMode.KeepAspectRatio,
-                                     Qt.TransformationMode.SmoothTransformation)
-            pix = QPixmap.fromImage(image)
-            if not pix.isNull():
-                self._set_frame(src, pix)
-            return
-        movie = QMovie(self)
-        movie.setFileName(str(path or ''))
-        movie.setCacheMode(QMovie.CacheMode.CacheNone)
-        if not movie.isValid() or movie.frameCount() <= 1:
-            movie.deleteLater()
-            self._on_image_failed(src, html)
-            return
-        movie.frameChanged.connect(lambda _frame, s=src, m=movie: self._on_movie_frame(s, m))
-        self._movies[src] = movie
-        movie.jumpToFrame(0)
-        pix = movie.currentPixmap()
-        if not pix.isNull() and (pix.width() > 760 or pix.height() > 1600):
-            movie.setScaledSize(pix.size().scaled(760, 1600, Qt.AspectRatioMode.KeepAspectRatio))
-            movie.jumpToFrame(0)
-            pix = movie.currentPixmap()
-        if not pix.isNull():
-            self._set_frame(src, pix)
-        if self.isVisible():
-            movie.start()
-
-    def _on_movie_frame(self, src: str, movie) -> None:
-        if self._movies.get(src) is not movie:
-            return
-        pix = movie.currentPixmap()
-        if not pix.isNull():
-            self._set_frame(src, pix)
-
-    def _set_frame(self, src: str, pix) -> None:
-        self._imgs[src] = pix
-        try:
-            self.document().addResource(QTextDocument.ResourceType.ImageResource, QUrl(src), pix)
-        except RuntimeError:
-            return
-        self.viewport().update()
-
-    def _on_image_failed(self, src: str, html: str) -> None:
-        if html == self._html:
-            self._animated_srcs.discard(src)
-            images.get(src, (760, 1600), lambda pix, s=src, h=html: self._on_image(s, h, pix),
-                       mode=FIT, owner=self)
+            images.get(src, (760, 1600), lambda pix, s=src, h=html: self._on_image(s, h, pix), mode=FIT, owner=self)
 
     def _on_image(self, src: str, html: str, pix) -> None:
         if html != self._html or pix.isNull():
             return
         self._imgs[src] = pix
         self._refresh.start()
-
-    def _stop_animations(self) -> None:
-        for movie in self._movies.values():
-            with suppress(RuntimeError, TypeError):
-                movie.stop()
-                movie.frameChanged.disconnect()
-            movie.deleteLater()
-        self._movies.clear()
-        for anim in self._frame_anims.values():
-            anim.stop()
-            anim.deleteLater()
-        self._frame_anims.clear()
-        self._animated_srcs.clear()
-
-    def hideEvent(self, event) -> None:
-        for movie in self._movies.values():
-            with suppress(RuntimeError):
-                movie.stop()
-        for anim in self._frame_anims.values():
-            anim.stop()
-        super().hideEvent(event)
-
-    def showEvent(self, event) -> None:
-        super().showEvent(event)
-        for movie in self._movies.values():
-            with suppress(RuntimeError):
-                movie.start()
-        for anim in self._frame_anims.values():
-            anim.start()
 
 
 class RepackDetailsView(DetailsViewMixin, QWidget):
@@ -3796,7 +3938,7 @@ class RepackDetailsView(DetailsViewMixin, QWidget):
     def __init__(self, manager: DownloadManager, source_key: str | None=None, parent=None):
         super().__init__(parent)
         self._busy = BusyRing(self, 48, 4)
-        self._tags_clickable = source_key in REPACK_LIST_MENUS
+        self._tags_clickable = source_key in _TAG_SOURCES or source_key in _GENRE_SOURCES
         self._download_action = DownloadActionWidget(manager, source_key, self)
         self._cover_src: str | None = None
         self._cover_token = 0
@@ -3853,7 +3995,7 @@ class RepackDetailsView(DetailsViewMixin, QWidget):
         self._cover_lbl.clicked.connect(self._enlarge_cover)
         self._cover_lbl.setBorderRadius(10, 10, 10, 10)
         self._cover_lbl.setFixedSize(self.COVER_WIDTH, self.COVER_HEIGHT)
-        cover_col.addWidget(self._cover_lbl, 0, Qt.AlignmentFlag.AlignTop)
+        cover_col.addWidget(self._cover_lbl, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
         self._cover_fallback = QWidget(cover_container)
         self._cover_fallback.setFixedSize(self.COVER_WIDTH, self.COVER_HEIGHT)
         self._cover_fallback.setVisible(False)
@@ -3879,7 +4021,7 @@ class RepackDetailsView(DetailsViewMixin, QWidget):
         self._cover_action_layout = QVBoxLayout(self._cover_action_area)
         self._cover_action_layout.setContentsMargins(0, 0, 0, 0)
         self._cover_action_layout.setSpacing(8)
-        cover_col.addWidget(self._cover_action_area, 0, Qt.AlignmentFlag.AlignTop)
+        cover_col.addWidget(self._cover_action_area, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
         self._gallery = ScreenshotGallery(cover_container)
         cover_col.addWidget(self._gallery, 0, Qt.AlignmentFlag.AlignTop)
         self._gallery_visibility_timer = QTimer(self)
@@ -3907,6 +4049,10 @@ class RepackDetailsView(DetailsViewMixin, QWidget):
         self._badge_keys = None
         title_row.addLayout(self._badge_box)
         info_col.addLayout(title_row)
+        self._version_lbl = CaptionLabel('')
+        self._version_lbl.setVisible(False)
+        self._version_lbl.setStyleSheet(f'color: {_muted_text_color()}; font-size: 13px; background: transparent;')
+        info_col.addWidget(self._version_lbl, 0, Qt.AlignmentFlag.AlignLeft)
         pink_paw_store().changed.connect(self._sync_badges)
         register_theme_refresh(self, self._on_badge_theme)
         self._logo_lbl = QLabel(info_col_container)
@@ -3964,6 +4110,7 @@ class RepackDetailsView(DetailsViewMixin, QWidget):
         self._steam_desc.setVisible(False)
         info_col.addWidget(self._steam_desc)
         self._raw_intro_text = ''
+        self._source_desc_html = ''
         self._is_announcement = False
         qconfig.themeChanged.connect(self._on_theme_changed)
         info_col.addStretch(1)
@@ -4061,6 +4208,7 @@ class RepackDetailsView(DetailsViewMixin, QWidget):
         self._tags_header.setStyleSheet(f'font-weight: 400; color: {_muted_text_color()};')
         self._desc_header.setStyleSheet(f'font-size: 16px; font-weight: 600; color: {palette()['primary_text']};')
         self._sections_header.setStyleSheet(f'font-size: 16px; font-weight: 600; color: {palette()['primary_text']};')
+        self._version_lbl.setStyleSheet(f'color: {_muted_text_color()}; font-size: 13px; background: transparent;')
         if self._meta_lbl is not None:
             self._meta_lbl.setStyleSheet(
                 f'color: {_muted_text_color()}; font-size: 12px; background: transparent;')
@@ -4074,7 +4222,7 @@ class RepackDetailsView(DetailsViewMixin, QWidget):
 
     def _refresh_desc_theme(self) -> None:
         self._apply_desc_style()
-        if self._raw_intro_text or self._steam_desc_html:
+        if self._raw_intro_text or self._steam_desc_html or self._source_desc_html:
             self._apply_desc_text()
 
     def set_cover_action_widget(self, widget) -> None:
@@ -4135,6 +4283,11 @@ class RepackDetailsView(DetailsViewMixin, QWidget):
 
     def _on_badge_clicked(self, key: str) -> None:
         show_badge_info(key, self.window())
+
+    def _set_version(self, value) -> None:
+        text = str(value or '').strip()
+        self._version_lbl.setText(text)
+        self._version_lbl.setVisible(bool(text))
 
     def _apply_clean_title(self, raw_title: str) -> None:
         self._ensure_steam_ui()
@@ -4274,13 +4427,14 @@ class RepackDetailsView(DetailsViewMixin, QWidget):
             self._fill_meta()
 
     def _apply_desc_text(self) -> None:
-        steam = bool(self._steam_desc_html)
-        self._steam_desc.setVisible(steam)
-        self._desc_lbl.setVisible(not steam)
-        if steam:
+        html = self._steam_desc_html or self._source_desc_html
+        rich = bool(html)
+        self._steam_desc.setVisible(rich)
+        self._desc_lbl.setVisible(not rich)
+        if rich:
             self._steam_desc.setStyleSheet(f'background: transparent; border: none; font-size: 16px; color: {_body_text_color()};')
-            if self._steam_desc._html != self._steam_desc_html:
-                self._steam_desc.set_content(self._steam_desc_html)
+            if self._steam_desc._html != html:
+                self._steam_desc.set_content(html)
         else:
             self._desc_lbl.setText(render_description_html(self._raw_intro_text) or tr('repacks.no_description'))
 
@@ -4466,13 +4620,16 @@ class RepackDetailsView(DetailsViewMixin, QWidget):
         self._set_banner('')
         self._set_logo('')
         self._steam_desc_html = ''
+        self._source_desc_html = ''
         self._is_announcement = False
         self._apply_clean_title(entry.title)
+        self._set_version((getattr(entry, 'extra', None) or {}).get('current_version'))
         self._begin_steam(entry)
         self._raw_intro_text = ''
         self._apply_desc_style()
         self._desc_lbl.setText('')
         self._busy.set_active(True)
+        self._steam_desc.release()
         self._steam_desc.setVisible(False)
         self._desc_lbl.setVisible(True)
         self._clear_sections()
@@ -4496,6 +4653,7 @@ class RepackDetailsView(DetailsViewMixin, QWidget):
         self._current_details = details
         self._download_action.set_details(details)
         self._apply_clean_title(details.title)
+        self._set_version((details.extra or {}).get('current_version'))
         self._update_bookmark_button()
         if details.url:
             self._site_link_btn.setUrl(details.url)
@@ -4519,11 +4677,14 @@ class RepackDetailsView(DetailsViewMixin, QWidget):
                     break
             else:
                 extra_sections.append(('Backwards Compatibility', trailing_compat_note))
-        intro_text, moved_groups = _peel_list_groups(intro_text)
-        extra_sections.extend(moved_groups)
-        self._raw_intro_text = intro_text
-        self._desc_lbl.setText(render_description_html(intro_text) or tr('repacks.no_description'))
         extra = dict(details.extra or {})
+        self._source_desc_html = extra.pop('description_html', '')
+        # A formatted description keeps its own lists, so don't move them into sections.
+        if not self._source_desc_html:
+            intro_text, moved_groups = _peel_list_groups(intro_text)
+            extra_sections.extend(moved_groups)
+        self._raw_intro_text = intro_text
+        self._apply_desc_text()
         system_requirements_text = extra.get('system_requirements')
         if system_requirements_text:
             extra_sections.append((tr('repacks.system_requirements'), system_requirements_text))
@@ -4624,6 +4785,10 @@ class RepackDetailsView(DetailsViewMixin, QWidget):
         self._clear_tags()
         self._gallery.clear()
         self._gallery.setVisible(False)
+        self._source_desc_html = ''
+        self._set_version('')
+        self._steam_desc.setVisible(False)
+        self._desc_lbl.setVisible(True)
         self._desc_lbl.setText(tr('repacks.failed_to_load', message=message))
 
     def pause_media(self) -> None:
@@ -4666,6 +4831,8 @@ class RepackDetailsView(DetailsViewMixin, QWidget):
                 return
             self._cover_lbl.setImage(pix)
             self._cover_lbl.setFixedSize(pix.deviceIndependentSize().toSize())
+            # Keep the download button exactly as wide as the artwork.
+            self._cover_action_area.setFixedWidth(self._cover_lbl.width())
             self._cover_lbl.set_interactive(True)
 
         hit = images.peek(src, size, FIT)
@@ -4709,6 +4876,7 @@ class RepackDetailsView(DetailsViewMixin, QWidget):
         self._cover_lbl.set_interactive(False)
         self._cover_lbl.setImage(pix)
         self._cover_lbl.setFixedSize(w, h)
+        self._cover_action_area.setFixedWidth(w)
         self._cover_fallback.setVisible(False)
         self._cover_lbl.setVisible(True)
 
@@ -4794,6 +4962,234 @@ def _fade_in_widget(widget, duration_ms: int = 140, owner=None, slot: str = "_fa
             pass
 
 
+class _CollectionsView(QAbstractScrollArea):
+    opened = Signal(object)
+    near_bottom = Signal()
+    _got = Signal(str, object)
+    _NEAR_BOTTOM_THRESHOLD_PX = 600
+    _M, _G, _W, _H, _SK, _R, _LIFT, _PRESS = 24, 18, 420, 200, 12, 8, 8, 5
+    _IN, _OUT, _COVER = 0.32, 0.16, 0.3
+    _pool = ThreadPoolExecutor(4)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFrameShape(QAbstractScrollArea.Shape.NoFrame)
+        self.setStyleSheet('background: transparent;')
+        self.viewport().setMouseTracking(True)
+        self.verticalScrollBar().setSingleStep(48)
+        self._items, self._keys, self._pix, self._wait, self._hot, self._down, self._lift = [], set(), {}, set(), -1, -1, {}
+        self._born, self._shown, self._ghost, self._end = {}, {}, None, 0.0
+        self._tick = QTimer(self, interval=16, timeout=self._step)
+        self._got.connect(self._store)
+        self.verticalScrollBar().valueChanged.connect(self._scrolled)
+
+    def _fx(self, until: float) -> None:
+        self._end = max(self._end, until)
+        if not self._tick.isActive():
+            self._tick.start()
+
+    def clear(self) -> None:
+        if self._items and animations_enabled():
+            self._ghost = (self._items, self.verticalScrollBar().value(), _now())
+            self._fx(_now() + self._OUT)
+        self._items, self._keys, self._hot, self._down = [], set(), -1, -1
+        self._lift.clear()
+        self._sync()
+
+    def add(self, entries) -> None:
+        fresh = [e for e in entries if e.url not in self._keys]
+        now = _now()
+        if animations_enabled():
+            for k, e in enumerate(fresh):
+                self._born[e.url] = now + min(k, 12) * 0.04
+            self._fx(now + min(len(fresh), 12) * 0.04 + self._IN)
+        self._keys.update(e.url for e in fresh)
+        self._items += fresh
+        self._sync()
+
+    def _cols(self) -> int:
+        return max(1, (self.viewport().width() - 2 * self._M + self._G) // (self._W + self._G))
+
+    def _rect(self, i: int) -> QRectF:
+        c = self._cols()
+        w = (self.viewport().width() - 2 * self._M - (c - 1) * self._G) / c
+        return QRectF(self._M + i % c * (w + self._G), self._M + i // c * (self._H + self._G), w, self._H)
+
+    def _sync(self) -> None:
+        rows = -(-len(self._items) // self._cols())
+        bar = self.verticalScrollBar()
+        bar.setRange(0, max(0, 2 * self._M + rows * (self._H + self._G) - self._G - self.viewport().height()) if rows else 0)
+        bar.setPageStep(self.viewport().height())
+        self.viewport().update()
+
+    def _scrolled(self, v: int) -> None:
+        self.viewport().update()
+        if self.verticalScrollBar().maximum() - v <= self._NEAR_BOTTOM_THRESHOLD_PX:
+            self.near_bottom.emit()
+
+    def _at(self, pos) -> int:
+        y = pos.y() + self.verticalScrollBar().value()
+        row = int((y - self._M) // (self._H + self._G))
+        for i in range(max(0, row) * self._cols(), min(len(self._items), (row + 1) * self._cols())):
+            if self._rect(i).contains(pos.x(), y):
+                return i
+        return -1
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self._sync()
+
+    def _goal(self, i: int) -> float:
+        return (self._PRESS if i == self._down else self._LIFT) if i == self._hot else 0.0
+
+    def _kick(self) -> None:
+        if not animations_enabled():
+            self._lift = {i: g for i in {*self._lift, self._hot} if (g := self._goal(i))}
+            self.viewport().update()
+        elif not self._tick.isActive():
+            self._tick.start()
+
+    def _step(self) -> None:
+        busy = False
+        for i in {*self._lift, self._hot}:
+            now, goal = self._lift.get(i, 0.0), self._goal(i)
+            now += (goal - now) * 0.35
+            now = goal if abs(goal - now) < 0.4 else now
+            busy = busy or now != goal
+            if now:
+                self._lift[i] = now
+            else:
+                self._lift.pop(i, None)
+        self.viewport().update()
+        if not busy and _now() >= self._end:
+            self._tick.stop()
+
+    def mouseMoveEvent(self, e) -> None:
+        i = self._at(e.position().toPoint())
+        if i != self._hot:
+            if i >= 0:
+                play_sfx('hover')
+            self._hot = i
+            self.viewport().setCursor(Qt.CursorShape.PointingHandCursor if i >= 0 else Qt.CursorShape.ArrowCursor)
+            self._kick()
+
+    def leaveEvent(self, e) -> None:
+        self._hot = self._down = -1
+        self._kick()
+
+    def mousePressEvent(self, e) -> None:
+        if e.button() == Qt.MouseButton.LeftButton:
+            self._down = self._at(e.position().toPoint())
+            self._kick()
+
+    def mouseReleaseEvent(self, e) -> None:
+        i, self._down = self._at(e.position().toPoint()), -1
+        self._kick()
+        if e.button() == Qt.MouseButton.LeftButton and i >= 0 and i == self._hot:
+            play_sfx('click')
+            self.opened.emit(self._items[i])
+
+    def _fetch(self, url: str) -> None:
+        if url not in self._wait:
+            self._wait.add(url)
+            self._pool.submit(self._load, url)
+
+    def _load(self, url: str) -> None:
+        try:
+            from src.core.repacks.base import http_get
+            img = QImage.fromData(http_get(url, timeout=10).content)
+        except Exception:
+            img = QImage()
+        with suppress(RuntimeError):
+            self._got.emit(url, img)
+
+    def _store(self, url: str, img) -> None:
+        if not img.isNull():
+            self._pix[url] = QPixmap.fromImage(img.scaledToHeight(min(img.height(), self._H * 2), Qt.TransformationMode.SmoothTransformation))
+            if animations_enabled():
+                self._shown[url] = _now()
+                self._fx(_now() + self._COVER)
+            self.viewport().update()
+
+    def paintEvent(self, _) -> None:
+        p = QPainter(self.viewport())
+        p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform | QPainter.RenderHint.TextAntialiasing)
+        off, h, accent = self.verticalScrollBar().value(), self.viewport().height(), themeColor()
+        now = _now()
+        if self._ghost:
+            items, goff, t0 = self._ghost
+            k = (now - t0) / self._OUT
+            if k >= 1:
+                self._ghost = None
+            else:
+                p.setOpacity(1 - k)
+                for i, e in enumerate(items):
+                    r = self._rect(i).translated(0, -goff)
+                    if r.bottom() >= 0 and r.top() <= h:
+                        self._card(p, e, r, accent, now)
+        for i, e in enumerate(self._items):
+            r = self._rect(i).translated(0, -off - round(self._lift.get(i, 0.0)))
+            if r.bottom() >= 0 and r.top() <= h:
+                k = min(1.0, max(0.0, (now - self._born.get(e.url, 0.0)) / self._IN))
+                k = 1 - (1 - k) ** 3
+                p.setOpacity(k)
+                self._card(p, e, r.translated(0, (1 - k) * 14), accent, now)
+        p.setOpacity(1)
+
+    def _card(self, p, e, r, accent, now) -> None:
+        sk, rad = self._SK, self._R
+        shape = QPainterPath()
+        shape.addRoundedRect(r, rad, rad)
+        p.save()
+        p.setClipPath(shape)
+        p.fillRect(r, _grid_colors()[2])
+        urls = (e.extra or {}).get('covers') or ([e.poster_url] if e.poster_url else [])
+        n = len(urls)
+        sw = r.width() / max(n, 1)
+        for k, u in enumerate(urls):
+            xa, xb = r.left() + k * sw, r.left() + (k + 1) * sw
+            lo, hi = (sk if k else 0), (sk if k < n - 1 else 0)
+            pm = self._pix.get(u)
+            if pm is None:
+                self._fetch(u)
+                continue
+            poly = QPainterPath()
+            poly.addPolygon(QPolygonF([QPointF(xa + lo, r.top()), QPointF(xb + hi, r.top()), QPointF(xb - hi, r.bottom()), QPointF(xa - lo, r.bottom())]))
+            poly.closeSubpath()
+            t = QRectF(xa - sk, r.top(), sw + 2 * sk, r.height())
+            w, ht = pm.width(), pm.height()
+            cw, ch = min(w, ht * t.width() / t.height()), min(ht, w * t.height() / t.width())
+            p.save()
+            p.setClipPath(poly, Qt.ClipOperation.IntersectClip)
+            base = p.opacity()
+            p.setOpacity(base * min(1.0, (now - self._shown.get(u, 0.0)) / self._COVER))
+            p.drawPixmap(t, pm, QRectF((w - cw) / 2, (ht - ch) / 2, cw, ch))
+            p.restore()
+        g = QLinearGradient(0, r.top(), 0, r.bottom())
+        g.setColorAt(0.2, QColor(0, 0, 0, 0))
+        g.setColorAt(1, QColor(0, 0, 0, 200))
+        p.fillRect(r, g)
+        p.restore()
+        f = QFont(self.font())
+        f.setPixelSize(16)
+        f.setWeight(QFont.Weight.DemiBold)
+        p.setFont(f)
+        p.setPen(QColor(255, 255, 255))
+        box = QRectF(r.left() + 16, r.bottom() - 54, r.width() - 32, 22)
+        left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        p.drawText(box, left, QFontMetrics(f).elidedText(e.title, Qt.TextElideMode.ElideRight, int(box.width())))
+        f.setPixelSize(12)
+        f.setWeight(QFont.Weight.Normal)
+        p.setFont(f)
+        count = (e.extra or {}).get('count') or e.meta_text or ''
+        meta = (count + '  \u00b7  ') if count else ''
+        row = QRectF(box.left(), r.bottom() - 32, box.width(), 18)
+        p.setPen(QColor(255, 255, 255, 190))
+        p.drawText(row, left, meta)
+        p.setPen(accent)
+        p.drawText(row.adjusted(QFontMetrics(f).horizontalAdvance(meta), 0, 0, 0), left, tr('repacks.browse', default='Browse') + ' \u2192')
+
+
 class SourceTab(MediaPageBase):
     _FADE_MS = 140
     tag_set_requested = Signal(list)
@@ -4812,7 +5208,7 @@ class SourceTab(MediaPageBase):
         self._loaded_once = False
         self._search_query = ''
         self._list_key: str | None = None
-        if source_key in REPACK_LIST_MENUS:
+        if source_key in _TAG_SOURCES:
             pink_paw_store().request(source_key)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 12, 0, 0)
@@ -4841,7 +5237,7 @@ class SourceTab(MediaPageBase):
         self._tag_pool: list = []
         self._tag_pool_loading = False
         self._tag_open_pending = False
-        if source_key in REPACK_LIST_MENUS:
+        if source_key in _TAG_SOURCES or source_key in _GENRE_SOURCES:
             QTimer.singleShot(2500, lambda: self._load_tag_pool(True) if _qt_is_valid(self) else None)
         self._tag_add = TransparentToolButton(FluentIcon.ADD)
         apply_tool_button_theme(self._tag_add)
@@ -4900,6 +5296,11 @@ class SourceTab(MediaPageBase):
         carousel.hovered.connect(self._on_grid_hover)
         carousel.context_requested.connect(self._show_grid_menu)
         grid_row_layout.addWidget(self._grid, 1)
+        self._coll = _CollectionsView(self)
+        self._coll.hide()
+        self._coll.opened.connect(self._show_details)
+        self._coll.near_bottom.connect(self._on_near_bottom)
+        grid_row_layout.addWidget(self._coll, 1)
         self._busy_ring = BusyRing(self._grid)
         grid_page_layout.addWidget(grid_row, 1)
         self._retry_bar = QWidget()
@@ -4937,12 +5338,6 @@ class SourceTab(MediaPageBase):
         self._prefetch_dwell.setSingleShot(True)
         self._prefetch_dwell.setInterval(400)
         self._prefetch_dwell.timeout.connect(self._prefetch_hovered_details)
-        self._tip_entry = None
-        self._tip = None
-        self._tip_dwell = QTimer(self)
-        self._tip_dwell.setSingleShot(True)
-        self._tip_dwell.setInterval(500)
-        self._tip_dwell.timeout.connect(self._show_grid_tip)
         self._stack.setCurrentWidget(grid_page)
         self._load_latest_repacks()
 
@@ -5124,6 +5519,8 @@ class SourceTab(MediaPageBase):
                 return
         self._set_busy(False)
         self._grid.set_latest_section_visible(False)
+        self._coll.hide()
+        self._grid.show()
         self._grid.set_entries(self._decorate_entries(entries))
         self._grid.set_highlight(query)
         self._stack.setCurrentWidget(self._grid_row)
@@ -5204,8 +5601,9 @@ class SourceTab(MediaPageBase):
             return
         if self._search_query or not self._has_more or self._is_loading:
             return
-        bar = self._grid.verticalScrollBar()
-        if bar.maximum() - bar.value() > self._grid._NEAR_BOTTOM_THRESHOLD_PX:
+        view = self._coll if self._coll.isVisibleTo(self) else self._grid
+        bar = view.verticalScrollBar()
+        if bar.maximum() - bar.value() > view._NEAR_BOTTOM_THRESHOLD_PX:
             return
         self._load_next_page(use_cache=True)
 
@@ -5215,7 +5613,8 @@ class SourceTab(MediaPageBase):
         if self._is_loading or not self._has_more:
             return
         exc = split_tags((self._list_key or '')[4:].split(','))[1] if (self._list_key or '').startswith('tag:') else []
-        native_exclude = bool(exc) and self._source_key in _TAG_EXCLUDE_SOURCES
+        is_genre_source = self._source_key in _GENRE_SOURCES
+        native_exclude = bool(exc) and (self._source_key in _TAG_EXCLUDE_SOURCES or is_genre_source)
         if native_exclude:
             self._excl_ready = True
             self._excl_loading = False
@@ -5232,8 +5631,12 @@ class SourceTab(MediaPageBase):
         self._fetch_seq = getattr(self, '_fetch_seq', 0) + 1
         done = lambda result, k=key, s=self._fetch_seq: self._on_fetched(k, result, s)
         err = lambda message, k=key, s=self._fetch_seq: self._on_fetch_failed(k, message, s)
-        inc = split_tags(key[4:].split(','))[0] if key and key.startswith('tag:') else []
-        if inc:
+        inc, tag_exc = split_tags(key[4:].split(',')) if key and key.startswith('tag:') else ([], [])
+        if is_genre_source and key and key.startswith('tag:'):
+            names = join_tags(inc, tag_exc)
+            self._active_fetch_task_id = fetch_list_async(
+                self._source_key, 'genre:' + ','.join(names), next_page, on_done=done, on_error=err, use_cache=use_cache)
+        elif inc:
             self._active_fetch_task_id = fetch_tag_async(
                 self._source_key, ','.join(inc), next_page, on_done=done, on_error=err,
                 use_cache=use_cache, exclude=','.join(exc) if native_exclude else None)
@@ -5353,6 +5756,8 @@ class SourceTab(MediaPageBase):
         if not _qt_is_valid(self):
             return
         self._tag_pool = [str(n) for n in names or ()]
+        if not self._tag_pool:
+            self._tag_pool = list(_GENRE_SOURCES.get(self._source_key, ()))
         if self._tag_open_pending and self._tag_pool and self._tag_bar.isVisible():
             self._open_tag_menu()
         self._tag_open_pending = False
@@ -5387,7 +5792,7 @@ class SourceTab(MediaPageBase):
 
     def search_tags(self, tags: list) -> None:
         self._leave_details()
-        if self._source_key not in REPACK_LIST_MENUS:
+        if self._source_key not in _TAG_SOURCES and self._source_key not in _GENRE_SOURCES:
             self._set_status(tr('repacks.tag_unavailable'))
             return
         if not tags:
@@ -5401,16 +5806,17 @@ class SourceTab(MediaPageBase):
         self._set_status(tr('repacks.tag_looking_up'))
         want_inc, want_exc = split_tags(tags)
         self._want_exc = want_exc
-        resolve_tags_async(self._source_key, want_inc + want_exc,
+        resolve_tags_async(self._source_key, join_tags(want_inc, want_exc),
                            on_done=lambda result, s=seq: self._on_tags_resolved(s, result),
                            on_error=lambda message, s=seq: self._on_tags_lookup_failed(s, message))
 
     def _on_tags_resolved(self, seq: int, result) -> None:
         if seq != self._tag_seq or not _qt_is_valid(self):
             return
-        found = [str(t) for t in (result or {}).get('tags') or ()]
-        missing = [str(t) for t in (result or {}).get('missing') or ()]
-        suggestions = dict((result or {}).get('suggestions') or {})
+        result = result or {}
+        found = [str(t) for t in result.get('tags') or ()]
+        missing = [str(t) for t in result.get('missing') or ()]
+        suggestions = dict(result.get('suggestions') or {})
         if not found:
             self._set_busy(False)
             names = ', '.join(f'"{m}"' for m in missing) or '?'
@@ -5418,7 +5824,14 @@ class SourceTab(MediaPageBase):
             self._set_status(tr('repacks.tag_not_found', names=names) + hint)
             self._show_suggestions(missing, suggestions)
             return
-        inc, exc = partition_resolved(found, getattr(self, '_want_exc', []))
+        if 'inc' in result or 'exc' in result:
+            inc = [str(t) for t in result.get('inc') or ()]
+            exc = [str(t) for t in result.get('exc') or ()]
+        else:
+            inc, exc = partition_resolved(found, getattr(self, '_want_exc', []))
+        if exc:
+            banned = {norm_tag(t) for t in exc}
+            inc = [t for t in inc if norm_tag(t) not in banned]
         self.show_list('tag:' + ','.join(join_tags(inc, exc)))
         if missing:
             self._tag_note.setText(tr('repacks.tag_ignored', tags=', '.join(missing)))
@@ -5568,6 +5981,9 @@ class SourceTab(MediaPageBase):
         self._sync_tag_bar()
         self._drop_prefetch_queue()
         self._grid.clear()
+        self._coll.clear()
+        self._coll.setVisible(list_key == 'collections')
+        self._grid.setVisible(list_key != 'collections')
         self._grid.set_latest_section_visible(self._list_key is None)
         self._apply_latest()
         self._leave_details()
@@ -5593,6 +6009,10 @@ class SourceTab(MediaPageBase):
             QTimer.singleShot(0, lambda: self._load_next_page(use_cache=True) if _qt_is_valid(self) else None)
             return
         decorated = self._decorate_entries(entries)
+        if self._list_key == 'collections':
+            self._coll.add(decorated)
+            QTimer.singleShot(150, self._on_near_bottom)
+            return
         added = sum(1 for e in decorated if e.url not in self._grid._keys)
         self._grid.append_entries_ready(decorated, on_done=lambda: QTimer.singleShot(150, self._on_near_bottom) if _qt_is_valid(self) else None)
         logger.info('Repack page %d: +%d entries, has_more=%s', result.page, added, result.has_more)
@@ -5633,6 +6053,15 @@ class SourceTab(MediaPageBase):
         super()._switch_stack_animated(widget)
 
     def _show_details(self, entry: RepackEntry) -> None:
+        slug = (getattr(entry, 'extra', None) or {}).get('collection')
+        if slug:
+            self.show_list('collection:' + slug)
+            p = self.parent()
+            while p is not None and not hasattr(p, '_update_list_buttons'):
+                p = p.parent()
+            if p is not None:
+                p._update_list_buttons(self._source_key)
+            return
         self._auto_click_download = getattr(entry, 'url', None) == getattr(self, '_pending_auto_download_url', None)
         self._prefetch_dwell.stop()
         self._hover_entry = None
@@ -5644,24 +6073,8 @@ class SourceTab(MediaPageBase):
     def _on_grid_hover(self, entry) -> None:
         self._prefetch_dwell.stop()
         self._hover_entry = entry
-        self._tip_entry = entry
-        self._tip_dwell.stop()
-        if self._tip is not None:
-            self._tip.hide()
-        if entry is not None:
-            self._tip_dwell.start()
         if entry is not None:
             self._prefetch_dwell.start()
-
-    def _show_grid_tip(self) -> None:
-        if self._tip_entry is None or not self._grid.viewport().underMouse():
-            return
-        if self._tip is None:
-            self._tip = ToolTip('', self.window())
-            self._tip.setDuration(-1)
-        self._tip.setText(_entry_title(self._tip_entry))
-        self._tip.move(QCursor.pos() + QPoint(10, 14))
-        self._tip.show()
 
     def _prefetch_hovered_details(self) -> None:
         entry, self._hover_entry = self._hover_entry, None
@@ -6802,6 +7215,8 @@ class RepacksPage(QWidget):
         bookmark_store().changed.connect(self._sync_bookmark_badge)
         self._add_source_tab('fitgirl', 'FitGirl Repacks')
         self._add_source_tab('gog', 'GOG Revived')
+        self._add_source_tab('gogsquid', 'GOG Archive')
+        self._add_source_tab('gamebounty', 'GameBounty')
         self._rebuild_tab_selector()
         register_theme_refresh(self, self._refresh_pivot_icons)
         register_theme_refresh(self, self._refresh_badge_style)
@@ -6896,10 +7311,23 @@ class RepacksPage(QWidget):
             btn.clicked.connect(lambda _c=False, k=source_key, g=group_id: self._open_list_menu(k, g))
             row.addWidget(btn)
             buttons[group_id] = (btn, group_label, {lk for lk, _ in entries}, names)
+        if source_key == 'gamebounty':
+            from src.core.repacks.sources import gamebounty as _gb
+            sw = SwitchButton(self)
+            sw.setOnText(tr('repacks.adult_only', default='Adult only'))
+            sw.setOffText(tr('repacks.adult_only', default='Adult only'))
+            sw.checkedChanged.connect(lambda on, k=source_key: self._on_adult_toggled(k, _gb, on))
+            row.addWidget(sw)
         self._list_buttons[source_key] = buttons
         self._list_reset_btns[source_key] = reset
         bar.setVisible(False)
         return bar
+
+    def _on_adult_toggled(self, source_key: str, module, on: bool) -> None:
+        module.settings['adult'] = bool(on)
+        tab = self._tabs.get(source_key)
+        if tab is not None:
+            tab.refresh()
 
     def _open_list_menu(self, source_key: str, group_id: str) -> None:
         btn, _label, _keys, names = self._list_buttons[source_key][group_id]

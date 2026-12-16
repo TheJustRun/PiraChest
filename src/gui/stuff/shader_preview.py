@@ -15,7 +15,7 @@ from PySide6.QtOpenGL import (
 from PySide6.QtWidgets import QApplication
 
 from src.core.config import paths, settings
-from src.core.theme import opengl_available, preset_meta
+from src.core.theme import gl_surface_format, opengl_available, preset_meta
 
 logger = logging.getLogger(__name__)
 
@@ -50,10 +50,7 @@ def _cache_path(meta) -> str | None:
 class _Renderer:
 
     def __init__(self):
-        fmt = QSurfaceFormat()
-        fmt.setRenderableType(QSurfaceFormat.RenderableType.OpenGL)
-        fmt.setVersion(3, 3)
-        fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+        fmt = gl_surface_format(alpha=False)
         self.context = QOpenGLContext()
         self.context.setFormat(fmt)
         if not self.context.create():
@@ -66,8 +63,9 @@ class _Renderer:
         self.programs: dict = {}
         self.textures: dict = {}
         profile = QOpenGLVersionProfile()
-        profile.setVersion(3, 3)
-        profile.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+        fmt = self.context.format()
+        profile.setVersion(fmt.majorVersion(), fmt.minorVersion())
+        profile.setProfile(fmt.profile())
         self.gl = QOpenGLVersionFunctionsFactory.get(profile, self.context)
         if self.gl is None:
             raise RuntimeError('OpenGL 3.3 is unavailable')

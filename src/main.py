@@ -109,7 +109,8 @@ def main() -> int:
 
     from PySide6.QtCore import Qt, QTimer
     from PySide6.QtWidgets import QApplication
-    QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
+    if not sys.platform.startswith('linux'):
+        QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
 
     from src.gui.main_window import MainWindow, create_application

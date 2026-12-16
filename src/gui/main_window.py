@@ -165,6 +165,7 @@ from src.core.config import (
     settings,
 )
 from src.core.theme import (
+    gl_surface_format,
     opengl_available,
     dialog_gradient,
     activate_theme,
@@ -429,7 +430,7 @@ _GL_TEXTURE_MAG_FILTER = 0x2800
 _GL_TEXTURE_MIN_FILTER = 0x2801
 _GL_LINEAR = 0x2601
 
-_VERTEX_SHADER = """#version 330 core
+_VERTEX_SHADER = """#version 330
 layout(location = 0) in vec2 qt_Vertex;
 layout(location = 1) in vec2 qt_UV;
 uniform mat4 qt_Matrix;
@@ -441,7 +442,7 @@ void main() {
 }
 """
 
-_BLIT_FRAG = """#version 330 core
+_BLIT_FRAG = """#version 330
 in vec2 qt_TexCoord0;
 out vec4 fragColor;
 uniform sampler2D src;
@@ -452,7 +453,7 @@ void main() {
 }
 """
 
-_SOLID_FRAG = """#version 330 core
+_SOLID_FRAG = """#version 330
 out vec4 fragColor;
 uniform vec4 color;
 void main() {
@@ -460,7 +461,7 @@ void main() {
 }
 """
 
-_MEDIA_BLUR_FRAG = """#version 330 core
+_MEDIA_BLUR_FRAG = """#version 330
 in vec2 qt_TexCoord0;
 out vec4 fragColor;
 uniform sampler2D src;
@@ -505,9 +506,9 @@ _LOCATION_RE = re.compile(r'layout\s*\(\s*location\s*=\s*\d+\s*\)\s*(?=in\b|out\
 
 def _translate_fragment(source: str) -> str:
     if _VERSION_RE.search(source):
-        source = _VERSION_RE.sub('#version 330 core', source, count=1)
+        source = _VERSION_RE.sub('#version 330', source, count=1)
     else:
-        source = '#version 330 core\n' + source
+        source = '#version 330\n' + source
 
     def _expand(match: re.Match) -> str:
         body = re.sub(r'//[^\n]*', '', match.group(1))
@@ -719,16 +720,14 @@ class _GLBackground(QOpenGLWidget):
 
     def __init__(self, parent=None, *, alpha: bool = True, samples: int | None = None) -> None:
         super().__init__(parent)
-        fmt = QSurfaceFormat()
-        fmt.setRenderableType(QSurfaceFormat.RenderableType.OpenGL)
-        fmt.setVersion(3, 3)
-        fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
-        fmt.setAlphaBufferSize(8 if alpha else 0)
         aa = _shader_aa_samples() if samples is None else samples
-        if aa:
-            fmt.setSamples(aa)
+        # Shared alpha buffers and multisampling are not always available on
+        # Mesa/GLX; the opaque path avoids an unmatchable FBConfig and still
+        # composites fine.
+        if sys.platform.startswith('linux'):
+            alpha, aa = False, 0
+        self.setFormat(gl_surface_format(alpha=alpha, samples=aa))
         self._samples = aa
-        self.setFormat(fmt)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -741,8 +740,9 @@ class _GLBackground(QOpenGLWidget):
         if self._gl is not None:
             return True
         profile = QOpenGLVersionProfile()
-        profile.setVersion(3, 3)
-        profile.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+        fmt = self.format()
+        profile.setVersion(fmt.majorVersion(), fmt.minorVersion())
+        profile.setProfile(fmt.profile())
         try:
             functions = QOpenGLVersionFunctionsFactory.get(profile, self.context())
             if functions is None:
@@ -2566,6 +2566,27 @@ class _GlobalToolTipFilter(QObject):
         except Exception:
             logger.debug('Could not position Linux tooltip', exc_info=True)
 
+    def show_at_cursor(self, text: str, widget: QWidget) -> None:
+        if not text or not _qt_is_valid(widget):
+            self._dismiss()
+            return
+        window = widget.window()
+        if window is None:
+            return
+        self._timer.stop()
+        self._widget = widget
+        tip = self._ensure_tip(window, text)
+        if host.LINUX:
+            origin = window.mapToGlobal(QPoint(0, 0))
+            cursor = QCursor.pos() + QPoint(10, 14)
+            x = max(4, min(cursor.x() - origin.x(), window.width() - tip.width() - 4))
+            y = max(4, min(cursor.y() - origin.y(), window.height() - tip.height() - 4))
+            tip.move(x, y)
+            tip.raise_()
+        else:
+            tip.move(QCursor.pos() + QPoint(10, 14))
+        tip.show()
+
     def _show(self) -> None:
         widget = self._widget
         if widget is None:
@@ -2619,6 +2640,16 @@ def install_global_tool_tip(app) -> None:
     ToolTipFilter.showToolTip = lambda self: None
     _global_tool_tip = _GlobalToolTipFilter(app)
     app.installEventFilter(_global_tool_tip)
+
+
+def show_global_tooltip(text: str, widget: QWidget) -> None:
+    if _global_tool_tip is not None:
+        _global_tool_tip.show_at_cursor(text, widget)
+
+
+def hide_global_tooltip() -> None:
+    if _global_tool_tip is not None:
+        _global_tool_tip._dismiss()
 
 
 class VPNDisclaimerDialog(MessageBoxBase):
@@ -7577,6 +7608,9 @@ def create_application(argv: list | None=None):
     surface_format.setSwapBehavior(QSurfaceFormat.SwapBehavior.DoubleBuffer)
 
     surface_format.setSamples(0)
+    if sys.platform.startswith('linux'):
+        surface_format.setVersion(3, 3)
+        surface_format.setProfile(QSurfaceFormat.OpenGLContextProfile.NoProfile)
     QSurfaceFormat.setDefaultFormat(surface_format)
     if not os.environ.get('QT_SCALE_FACTOR'):
         try:

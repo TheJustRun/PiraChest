@@ -61,7 +61,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from PySide6.QtWidgets import QToolTip
+
 from qfluentwidgets import Action, FluentIcon, RoundMenu
 
 from .main_window import GlobalHotkey, _TRIGGER, _activate_app, _global_safe, send_toggle
@@ -599,12 +599,14 @@ class _ResultDelegate(QStyledItemDelegate):
                 if rect.adjusted(-2, -2, 2, 2).contains(event.pos()):
                     try:
                         from .repacks_page import _badge_text
+                        from .main_window import show_global_tooltip, hide_global_tooltip
 
-                        QToolTip.showText(event.globalPos(), _badge_text(key)[0], view)
+                        show_global_tooltip(_badge_text(key)[0], view)
                         return True
                     except Exception:
                         break
-            QToolTip.hideText()
+            from .main_window import hide_global_tooltip
+            hide_global_tooltip()
             return False
         return super().helpEvent(event, view, option, index)
 

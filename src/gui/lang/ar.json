@@ -2218,6 +2218,23 @@
     "music.plays_many": "استماعًا",
     "music.plays_hundred": "استماع",
     "music.two_songs": "أغنيتان",
-    "music.few_songs": "{n} أغانٍ"
+    "music.few_songs": "{n} أغانٍ",
+    "comics.search_placeholder": "البحث عن القصص المصورة…",
+    "comics.no_results": "لم يتم العثور على قصص مصورة",
+    "comics.load_failed": "تعذر تحميل القصص المصورة.",
+    "comics.load_failed_title": "فشل البحث عن القصص المصورة",
+    "comics.not_found": "القصة المصورة غير موجودة",
+    "comics.failed_to_load": "تعذر تحميل تفاصيل القصة المصورة",
+    "comics.choose_source": "اختر مصدر التنزيل",
+    "comics.pick_source_hint": "اختر من أين تريد تنزيل هذه القصة المصورة.",
+    "comics.no_download_sources": "لم يتم العثور على روابط تنزيل لهذه القصة المصورة.",
+    "comics.torrent_files_failed_title": "تعذر قراءة التورنت",
+    "comics.genre_tip": "عرض القصص المصورة الموسومة \"{tag}\"",
+    "comics.genre_add": "إضافة الأنواع",
+    "comics.genre_hint": "اكتب الأنواع بعد \"tag:\" مثل tag:batman, vertigo ثم اضغط Enter.",
+    "comics.genre_showing_all": "عرض القصص المصورة التي تحمل كل هذه الأنواع",
+    "comics.genre_showing": "عرض القصص المصورة الموسومة",
+    "comics.genre_hiding": "إخفاء القصص المصورة الموسومة",
+    "comics.genre_back": "العودة إلى التصفح"
   }
 }

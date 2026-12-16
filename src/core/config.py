@@ -273,6 +273,7 @@ DOWNLOAD_DIR_SUBFOLDERS: dict[str, str] = {
     'download_dir_youtube': 'youtube',
     'download_dir_manga': 'manga',
     'download_dir_books': 'books',
+    'download_dir_comics': 'comics',
     'download_dir_tbhb': 'tbhb',
 }
 
@@ -327,6 +328,7 @@ class Settings:
     download_dir_youtube: str = _dir_field('download_dir_youtube')
     download_dir_manga: str = _dir_field('download_dir_manga')
     download_dir_books: str = _dir_field('download_dir_books')
+    download_dir_comics: str = _dir_field('download_dir_comics')
     download_dir_tbhb: str = _dir_field('download_dir_tbhb')
     speed_limit: int = 0
     upload_speed_limit: int = 0
@@ -451,11 +453,14 @@ class Settings:
     console_structure: bool = True
     tabvis_repacks_fitgirl_enabled: bool = True
     tabvis_repacks_gog_enabled: bool = True
+    tabvis_repacks_gamebounty_enabled: bool = True
+    tabvis_repacks_gogsquid_enabled: bool = True
     tabvis_tv_movies_enabled: bool = True
     tabvis_tv_series_enabled: bool = True
     tabvis_tv_anime_enabled: bool = True
     tabvis_tv_channels_enabled: bool = True
     tabvis_books_manga_enabled: bool = True
+    tabvis_books_comics_enabled: bool = True
     auto_install_games: bool = False
     experimental_acknowledged: bool = False
     last_install_dir: str = ''
@@ -1239,9 +1244,9 @@ def apply_settings_backup(snapshot: dict) -> int:
 settings = load_settings()
 
 TAB_VISIBILITY_SCOPES = {
-    'repacks': ('fitgirl', 'gog'),
+    'repacks': ('fitgirl', 'gog', 'gogsquid', 'gamebounty'),
     'tv': ('movies', 'series', 'anime', 'channels'),
-    'books': ('books', 'manga'),
+    'books': ('books', 'manga', 'comics'),
 }
 TAB_VISIBILITY_MIN_ONE_SCOPES = {'repacks'}
 

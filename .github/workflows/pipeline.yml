@@ -39,7 +39,14 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA" --jq '.parents | length')" -gt 1 ]; then
+          PARENTS="$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA" --jq '.parents | length' 2>/dev/null || echo 1)"
+          PRS="$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" --jq 'length' 2>/dev/null || echo 0)"
+          if [ "${PRS:-0}" -gt 0 ] || { [ "${PARENTS:-1}" -gt 1 ] && grep -qE '^Merge pull request #[0-9]+' <<< "$MSG"; }; then
+            echo "Commit is a pull request merge; skipping the release build."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${PARENTS:-1}" -gt 1 ]; then
             MSG="$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=$SHA&per_page=30" \
               --jq '[.[] | select((.parents | length) == 1)][0].commit.message // ""')"
           fi

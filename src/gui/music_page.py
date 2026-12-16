@@ -11,7 +11,6 @@ from PySide6.QtCore import QByteArray, QEasingCurve, QEvent, QObject, QPoint, QP
 from PySide6.QtGui import QCursor, QStaticText
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QToolTip
-from qfluentwidgets import ToolTip as _FluentTip
 from shiboken6 import isValid as _alive
 from src.core.models import MusicItem as Song
 from .stuff.image_view import TiltMixin, open_image
@@ -491,28 +490,22 @@ def _draw_explicit(p: QPainter, x: float, cy: float, base: QColor) -> QRect:
 def _explicit_tip() -> str:
     return tr('music.explicit')
 
-_tipw = None
 _tip_owner = None
 _tip_pending = ('', None)
 _tip_timer = None
 _tip_filter = None
+_tip_shown = False
 
 
 def _place_tip():
+    global _tip_shown
     text, owner = _tip_pending
     if not text or owner is None or not _alive(owner) or not owner.underMouse():
         return
-    global _tipw
-    if _tipw is None:
-        _tipw = _FluentTip('', owner.window())
-        _tipw.setDuration(-1)
-    elif _tipw.parent() is not owner.window():
-        _tipw.setParent(owner.window())
     QToolTip.hideText()
-    _tipw.setText(text)
-    _tipw.adjustSize()
-    _tipw.move(QCursor.pos() + QPoint(10, 14))
-    _tipw.show()
+    from .main_window import show_global_tooltip
+    show_global_tooltip(text, owner)
+    _tip_shown = True
 
 
 def _show_tip(text, pos, widget, delay=500):
@@ -523,12 +516,12 @@ def _show_tip(text, pos, widget, delay=500):
         _tip_timer = QTimer()
         _tip_timer.setSingleShot(True)
         _tip_timer.timeout.connect(_place_tip)
-    if _tip_pending == (text, widget) and (_tip_timer.isActive() or (_tipw is not None and _tipw.isVisible())):
+    if _tip_pending == (text, widget) and (_tip_timer.isActive() or _tip_shown):
         return
     _tip_owner, _tip_pending = widget, (text, widget)
     QToolTip.hideText()
-    if _tipw is not None:
-        _tipw.hide()
+    _hide_tip()
+    _tip_pending = (text, widget)
     if delay:
         _tip_timer.start(delay)
     else:
@@ -536,12 +529,16 @@ def _show_tip(text, pos, widget, delay=500):
 
 
 def _hide_tip():
-    global _tip_pending
+    global _tip_pending, _tip_shown
     _tip_pending = ('', None)
+    _tip_shown = False
     if _tip_timer is not None:
         _tip_timer.stop()
-    if _tipw is not None:
-        _tipw.hide()
+    try:
+        from .main_window import hide_global_tooltip
+        hide_global_tooltip()
+    except Exception:
+        QToolTip.hideText()
 
 
 _NAV = {}

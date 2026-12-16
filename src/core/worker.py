@@ -602,6 +602,12 @@ def _resolve_repack_source(source_key: str):
         elif source_key == "gog":
             from src.core.repacks.sources.gog import GogRevivedSource
             source = GogRevivedSource()
+        elif source_key == "gamebounty":
+            from src.core.repacks.sources.gamebounty import GameBountySource
+            source = GameBountySource()
+        elif source_key == "gogsquid":
+            from src.core.repacks.sources.gogsquid import GogArchiveSource
+            source = GogArchiveSource()
         else:
             return None
         _repack_source_instances[source_key] = source
@@ -665,7 +671,43 @@ def _do_all_tag_names(source_key, is_cancelled=None):
 def _do_resolve_tags(source_key, names, is_cancelled=None):
     source = _resolve_repack_source(source_key)
     fn = getattr(source, "resolve_tags", None)
-    return _with_cancel(is_cancelled, lambda: fn(list(names))) if fn else {"tags": list(names), "missing": [], "suggestions": {}}
+    if not fn:
+        return {"tags": list(names), "missing": [], "suggestions": {}}
+    inc_raw, exc_raw = [], []
+    for raw in names or ():
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        if text.startswith("-"):
+            cleaned = text[1:].strip()
+            if cleaned:
+                exc_raw.append(cleaned)
+        else:
+            inc_raw.append(text)
+
+    def _merge(parts):
+        tags: list = []
+        missing: list = []
+        suggestions: dict = {}
+        for part in parts:
+            for name in part.get("tags") or ():
+                if name not in tags:
+                    tags.append(name)
+            for name in part.get("missing") or ():
+                if name not in missing:
+                    missing.append(name)
+            for key, value in (part.get("suggestions") or {}).items():
+                suggestions.setdefault(key, list(value))
+        return {"tags": tags, "missing": missing, "suggestions": suggestions}
+
+    result = _with_cancel(is_cancelled, lambda: {
+        "inc": fn(inc_raw),
+        "exc": fn(exc_raw) if exc_raw else {"tags": [], "missing": [], "suggestions": {}},
+    })
+    merged = _merge([result["inc"], result["exc"]])
+    merged["inc"] = list(result["inc"].get("tags") or ())
+    merged["exc"] = list(result["exc"].get("tags") or ())
+    return merged
 
 
 def _do_fetch_repack_tag(source_key, tag, page, use_cache=True, exclude=None, is_cancelled=None):
@@ -768,7 +810,7 @@ def _blocking_teardown(wait_s: float) -> None:
         logger.warning("cache flush failed", exc_info=True)
     for key in list(_repack_source_instances):
         try:
-            mod = "gog" if key == "gog" else "fitgirl"
+            mod = key if key in ("gog", "gamebounty", "gogsquid") else "fitgirl"
             exec_mod = __import__(f"src.core.repacks.sources.{mod}", fromlist=["shutdown_executor"])
             exec_mod.shutdown_executor(wait=True)
         except Exception:

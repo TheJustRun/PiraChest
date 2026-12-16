@@ -1035,7 +1035,8 @@ _PERSISTED = frozenset(DownloadItem.__dataclass_fields__) - frozenset(_TRANSIENT
 
 class _HttpSignals(QObject):
     started = Signal(str, str, str)
-    progress = Signal(str, int, int, float)
+    # qlonglong: plain Qt int is 32-bit and overflows on multi-GB downloads.
+    progress = Signal(str, 'qlonglong', 'qlonglong', float)
     finished = Signal(str)
     failed = Signal(str, str)
 
@@ -1672,7 +1673,7 @@ class DownloadManager(QObject):
             info_hash=info_hash, save_dir=os.path.abspath(save_dir) if save_dir else "", torrent_port=_clamp_port(port),
         )
 
-    def add_http(self, url: str, title: str = "", file_name: str = "", source: str = "Direct", category: str = "direct", checksum: str = "") -> str:
+    def add_http(self, url: str, title: str = "", file_name: str = "", source: str = "Direct", category: str = "direct", checksum: str = "", save_dir: str = "") -> str:
         url = url.strip()
         digest = parse_checksum(checksum)
         bad = ("" if url.lower().startswith(("http://", "https://")) and _host(url) else _tr("err.http_only")) \
@@ -1681,7 +1682,7 @@ class DownloadManager(QObject):
             return dup
         tail = "" if bad else unquote(os.path.basename(urlsplit(url).path))
         return self._new(backend="http", url=url, game_name=title or to_safe_name(tail), file_name=to_safe_name(file_name) if file_name else "",
-                         source=source, category=category, checksum=digest,
+                         source=source, category=category, checksum=digest, save_dir=os.path.abspath(save_dir) if save_dir else "",
                          state=DLState.error if bad else DLState.queued, error=bad)
 
     def _dup(self, **match: Any) -> Optional[str]:
