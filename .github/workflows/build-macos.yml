@@ -47,7 +47,6 @@ jobs:
             floor: "15.0"
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
-    continue-on-error: true
     env:
       MACOSX_DEPLOYMENT_TARGET: ${{ matrix.target }}
     steps:

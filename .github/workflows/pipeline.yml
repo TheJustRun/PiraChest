@@ -6,11 +6,6 @@ on:
     paths-ignore:
       - README.md
   workflow_dispatch:
-    inputs:
-      force_release:
-        description: "Rebuild and re-cut the release for the current VERSION even if it already exists"
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -62,8 +57,6 @@ jobs:
     needs: gate
     if: needs.gate.outputs.skip != 'true'
     uses: ./.github/workflows/build.yml
-    with:
-      force: ${{ inputs.force_release || false }}
     secrets: inherit
 
   readme:
@@ -100,7 +93,7 @@ jobs:
 
   discord:
     name: Discord
-    needs: [ build, readme, gitlab, sourceforge, chocolatey ]
+    needs: [ build, readme, chocolatey ]
     if: ${{ !cancelled() && needs.build.outputs.is_new == 'true' }}
     uses: ./.github/workflows/discord.yml
     with:

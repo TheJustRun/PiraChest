@@ -2,18 +2,13 @@ name: Build PiraChest
 
 on:
   workflow_call:
-    inputs:
-      force:
-        description: "Re-cut the release even when it already exists"
-        type: boolean
-        default: false
     outputs:
       tag:
         description: "Git tag of this version"
         value: ${{ jobs.version.outputs.tag }}
       is_new:
-        description: "'true' when a new GitHub release was created"
-        value: ${{ jobs.version.outputs.is_new }}
+        description: "'true' when a new GitHub release was published"
+        value: ${{ jobs.release.outputs.published }}
       canary:
         description: "'1' for canary builds"
         value: ${{ jobs.version.outputs.canary }}
@@ -51,7 +46,6 @@ jobs:
       - id: ver
         env:
           GH_TOKEN: ${{ github.token }}
-          FORCE_RELEASE: ${{ inputs.force }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import re
@@ -97,10 +91,10 @@ jobs:
           print(f'app_name={"PiraChest Canary" if canary else "PiraChest"}')
           PY
           TAG=$(sed -n 's/^tag=//p' "$GITHUB_OUTPUT" | tail -n1)
-          if [ "$FORCE_RELEASE" = "true" ]; then
-            echo "Forcing a re-cut of $TAG."
-            echo "is_new=true" >> "$GITHUB_OUTPUT"
-          elif gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+          # A leftover draft does not count: it is finished by the release job.
+          DRAFT=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null || true)
+          if [ "$DRAFT" = "false" ]; then
+            echo "$TAG is already published. Releases are immutable: bump VERSION to release again."
             echo "is_new=false" >> "$GITHUB_OUTPUT"
           else
             echo "is_new=true" >> "$GITHUB_OUTPUT"
@@ -108,6 +102,8 @@ jobs:
 
   libmpv:
     name: libmpv
+    needs: version
+    if: needs.version.outputs.is_new == 'true' || github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/build-libmpv.yml
     with:
       upload_artifacts: false
@@ -115,7 +111,7 @@ jobs:
   build-windows:
     name: Windows
     needs: [ version, libmpv ]
-    if: ${{ !cancelled() && needs.version.result == 'success' }}
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.libmpv.result != 'skipped' }}
     uses: ./.github/workflows/build-windows.yml
     with:
       base_build: ${{ needs.version.outputs.base_build }}
@@ -129,7 +125,7 @@ jobs:
   build-linux:
     name: Linux
     needs: [ version, libmpv ]
-    if: ${{ !cancelled() && needs.version.result == 'success' }}
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.libmpv.result != 'skipped' }}
     uses: ./.github/workflows/build-linux.yml
     with:
       base_build: ${{ needs.version.outputs.base_build }}
@@ -143,7 +139,7 @@ jobs:
   build-macos:
     name: macOS
     needs: [ version, libmpv ]
-    if: ${{ !cancelled() && needs.version.result == 'success' }}
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.libmpv.result != 'skipped' }}
     uses: ./.github/workflows/build-macos.yml
     with:
       base_build: ${{ needs.version.outputs.base_build }}
@@ -157,7 +153,7 @@ jobs:
   manifest:
     name: Update manifest
     needs: [ version, build-windows, build-linux, build-macos ]
-    if: ${{ !cancelled() && needs.version.result == 'success' }}
+    if: ${{ !cancelled() && needs.build-windows.result == 'success' && needs.build-linux.result == 'success' && needs.build-macos.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -182,10 +178,6 @@ jobs:
       - name: Build update-manifest.json
         run: |
           mkdir -p artifacts
-          if ! find artifacts -type f | grep -q .; then
-            echo "::error::No platform build produced artifacts (every build job failed). Fix the build jobs above."
-            exit 1
-          fi
           python - <<'PY'
           import hashlib
           import json
@@ -244,9 +236,11 @@ jobs:
   release:
     name: GitHub Release
     needs: [ version, build-windows, build-linux, build-macos, manifest ]
-    if: ${{ !cancelled() && needs.version.outputs.is_new == 'true' }}
+    if: ${{ !cancelled() && needs.version.outputs.is_new == 'true' && needs.manifest.result == 'success' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    outputs:
+      published: ${{ steps.release.outputs.published }}
     permissions:
       contents: write
       pull-requests: read
@@ -278,9 +272,23 @@ jobs:
           name: update-manifest
           path: release-files
 
+      # A published release can never be changed, so refuse to publish a partial one.
+      - name: Check every expected file is present
+        env:
+          PREFIX: ${{ needs.version.outputs.slug }}-${{ needs.version.outputs.base_build }}
+        run: |
+          missing=0
+          for f in Windows-x64-Setup.exe Windows-x64.zip \
+                   macOS-arm64.dmg macOS-arm64.zip macOS-x64.dmg macOS-x64.zip \
+                   Linux-x64.deb Linux-x64.AppImage Linux-x64.tar.gz \
+                   Linux-arm64.deb Linux-arm64.AppImage Linux-arm64.tar.gz; do
+            [ -s "release-files/$PREFIX-$f" ] || { echo "::error::Missing $PREFIX-$f"; missing=1; }
+          done
+          [ -s release-files/update-manifest.json ] || { echo "::error::Missing update-manifest.json"; missing=1; }
+          exit "$missing"
+
       - name: Combined checksums
         run: |
-          ls release-files | grep -q . || { echo "::error::No build artifacts."; exit 1; }
           mv release-files/glibc-*.txt . 2>/dev/null || true
           mv release-files/minos-*.txt . 2>/dev/null || true
           cd release-files
@@ -321,7 +329,7 @@ jobs:
           }
           DISTROSX64=$(distros "$GLIBCX64" x64)
           DISTROSARM=$(distros "$GLIBCARM" arm64)
-          PREV=$(gh api "repos/$REPO/releases?per_page=1" --jq '.[0].tag_name // empty')
+          PREV=$(gh release list --repo "$REPO" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName // empty')
           NOTES_SHA="${{ github.sha }}"
           PARENTS=$(gh api "repos/$REPO/commits/$NOTES_SHA" --jq '.parents | length')
           if [ "$PARENTS" -gt 1 ]; then
@@ -420,18 +428,45 @@ jobs:
           [ -n "$GLIBCX64$GLIBCARM" ] || sed -i '/^| \*\*Linux\*\* | x64 with glibc/d' notes.md
           ls release-files/*-Windows-x64.* >/dev/null 2>&1 || sed -i '/Windows 10 (version/d' notes.md
 
+      # Immutable releases: create a draft, attach every asset, then publish.
       - id: release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.version.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          name: "${{ needs.version.outputs.app_name }} ${{ needs.version.outputs.display }}"
-          body_path: notes.md
-          generate_release_notes: false
-          prerelease: ${{ needs.version.outputs.canary == '1' }}
-          make_latest: ${{ needs.version.outputs.canary != '1' }}
-          fail_on_unmatched_files: true
-          files: release-files/*
+        name: Publish immutable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+          TITLE: ${{ needs.version.outputs.app_name }} ${{ needs.version.outputs.display }}
+          CANARY: ${{ needs.version.outputs.canary }}
+        run: |
+          set -euo pipefail
+          if [ "$CANARY" = "1" ]; then
+            KIND=(--prerelease=true); LATEST=(--latest=false)
+          else
+            KIND=(--prerelease=false); LATEST=(--latest)
+          fi
+          META=(--title "$TITLE" --notes-file notes.md --target "$GITHUB_SHA" "${KIND[@]}")
+
+          DRAFT=$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2>/dev/null || true)
+          case "$DRAFT" in
+            "")    gh release create "$TAG" --draft "${META[@]}" ;;
+            true)  gh release edit "$TAG" "${META[@]}" ;;
+            *)     echo "::error::$TAG is already published and immutable. Bump VERSION."; exit 1 ;;
+          esac
+
+          gh release upload "$TAG" release-files/* --clobber
+
+          # Drop anything left on a reused draft, then compare names and sizes.
+          find release-files -maxdepth 1 -type f -printf '%f\t%s\n' | sort > local.tsv
+          remote() { gh release view "$TAG" --json assets --jq '.assets[] | "\(.name)\t\(.size)"' | sort; }
+          remote | cut -f1 | while read -r name; do
+            [ -f "release-files/$name" ] || gh release delete-asset "$TAG" "$name" --yes
+          done
+          remote > remote.tsv
+          diff local.tsv remote.tsv || { echo "::error::Draft assets differ from the built files; not publishing."; exit 1; }
+
+          gh release edit "$TAG" --draft=false "${LATEST[@]}"
+          echo "published=true" >> "$GITHUB_OUTPUT"
+          echo "url=$(gh release view "$TAG" --json url --jq '.url')" >> "$GITHUB_OUTPUT"
 
       - name: Summary
         run: |

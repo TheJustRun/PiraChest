@@ -44,7 +44,6 @@ jobs:
             glibc: "2.39"
             machine: aarch64
     runs-on: ${{ matrix.runner }}
-    continue-on-error: true
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5

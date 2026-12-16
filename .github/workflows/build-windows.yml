@@ -32,7 +32,6 @@ jobs:
   build-windows:
     name: PyInstaller (Windows x64, onedir)
     runs-on: windows-latest
-    continue-on-error: true
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
