@@ -197,10 +197,14 @@ async def find_streams(imdb_id: str, media_type: str, season: Optional[int] = No
     if has_imdb:
         base = (getattr(settings, "tv_stream_addon_base", "") or "https://torrentio.strem.fun").rstrip("/")
         providers.append(_stremio_addon(base, imdb_id, media_type, season, episode, "torrentio"))
-        providers.extend(
-            _stremio_addon(base_url, imdb_id, media_type, season, episode, "addon")
-            for base_url in _extra_addon_bases(base)
+        addon_bases = dict.fromkeys(
+            base_url
+            for raw in (getattr(settings, "tv_stream_addons", ""),
+                        getattr(settings, "tv_nuvio_addons", ""))
+            for base_url in _extra_addon_bases(base, raw)
         )
+        providers.extend(_stremio_addon(base_url, imdb_id, media_type, season, episode, "addon")
+                         for base_url in addon_bases)
         providers.append(_apibay(imdb_id, media_type, season, episode))
     if getattr(settings, "tv_external_enabled", True) and tmdb_id:
         from . import external as external_backend
@@ -265,8 +269,9 @@ async def _find_streams_quick(providers: list, timeout: float = 10.0) -> list[St
                                                   -stream_score(s)))
 
 
-def _extra_addon_bases(primary: str = "") -> list[str]:
-    raw = getattr(settings, "tv_stream_addons", "") or ""
+def _extra_addon_bases(primary: str = "", raw: Optional[str] = None) -> list[str]:
+    raw = getattr(settings, "tv_stream_addons", "") if raw is None else raw
+    raw = raw or ""
     bases: list[str] = []
     for part in re.split(r"[\s,;]+", raw):
         base = part.strip().rstrip("/")

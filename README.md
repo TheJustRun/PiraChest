@@ -99,7 +99,7 @@ Browse manga and books from available sources. Manga is considerably more develo
 
 Browse and watch movies, TV shows, series, anime, and TV channels with metadata and details. Playback uses libmpv, with an option to open TV content in an external player, and Watch Later is supported. TV series details include logos and hero artwork.
 
-Vyla is built in for movie and show streams. PiraChest downloads a private Node.js runtime and the SDK dependencies on first use, with an auto-update option enabled by default, so there is no separate SDK to install. DASH downloads use FFmpeg, which is installed automatically in the background if missing. PiraChest also has torrent support, you can select between direct or torrent sources.
+Vyla is built in for movie and show streams. PiraChest downloads a private Node.js runtime and the SDK dependencies on first use, with an auto-update option enabled by default, so there is no separate SDK to install. DASH downloads use FFmpeg, which is installed automatically in the background if missing. PiraChest also has torrent support, you can select between direct or torrent sources. Custom Stremio-compatible addon URLs can be managed under **Settings → Plugins**, with separate lists for Stremio and Nuvio. Nuvio entries must provide the Stremio stream addon API; Nuvio-specific plugin APIs are not supported.
 
 ### YouTube
 

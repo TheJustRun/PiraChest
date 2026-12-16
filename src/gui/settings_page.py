@@ -4342,6 +4342,7 @@ class SettingsPage(QWidget):
         ('sailseek', 'settings.tab_sailseek', 'SailSeek'),
         ('downloads', 'settings.tab_downloads', 'Downloads'),
         ('network', 'settings.tab_network', 'Network'),
+        ('plugins', 'settings.tab_plugins', 'Plugins'),
         ('integrations', 'settings.tab_integrations', 'Integrations'),
         ('shortcuts', 'settings.tab_shortcuts', 'Shortcuts'),
         ('advanced', 'settings.tab_advanced', 'Advanced'),
@@ -4371,6 +4372,7 @@ class SettingsPage(QWidget):
         'sailseek': ('_build_sailseek',),
         'downloads': ('_build_downloads',),
         'network': ('_build_privacy',),
+        'plugins': ('_build_plugins',),
         'integrations': ('_build_integrations', '_build_debrid'),
         'shortcuts': ('_build_shortcuts',),
         'advanced': ('_build_advanced', '_build_experimental'),
@@ -4384,6 +4386,7 @@ class SettingsPage(QWidget):
                          '_chk_youtube', '_chk_tv', '_chk_tbhb'), 'sections'),
         **dict.fromkeys(('_chk_close_to_tray', '_chk_external_client', '_chk_launch_startup', '_debrid_token_edit', '_debrid_save_btn',
                          '_debrid_test_btn', '_debrid_provider_combo'), 'integrations'),
+        **dict.fromkeys(('_edit_stream_addons', '_edit_nuvio_addons'), 'plugins'),
         **dict.fromkeys(('_chk_admin_mode', '_chk_show_console', '_chk_log_to_file',
                          '_chk_auto_install'), 'advanced'),
         '_chk_sailseek': 'sailseek',
@@ -4404,6 +4407,7 @@ class SettingsPage(QWidget):
         'settings.group_shortcuts': ('shortcuts', '_shortcuts_group'),
         'settings.group_sailseek': ('sailseek', '_sailseek_group'),
         'settings.group_integrations': ('integrations', '_integrations_group'),
+        'settings.group_plugins': ('plugins', '_plugins_group'),
         'settings.group_debrid': ('integrations', '_debrid_group'),
         'settings.group_advanced': ('advanced', '_adv_group'),
         'settings.group_experimental': ('advanced', '_experimental_group'),
@@ -4966,12 +4970,16 @@ class SettingsPage(QWidget):
         self._sync_theme_lock_state()
 
     def _fill_sections(self) -> None:
-        self._quiet(self._edit_stream_addons, self._edit_stream_addons.setText,
-                    getattr(settings, 'tv_stream_addons', '') or '')
         reorder = getattr(self, '_section_reorder', None)
         if reorder is not None:
             reorder.arrange(nav_order())
         self._home_reorder.arrange(home_row_order())
+
+    def _fill_plugins(self) -> None:
+        self._quiet(self._edit_stream_addons, self._edit_stream_addons.setText,
+                    getattr(settings, 'tv_stream_addons', '') or '')
+        self._quiet(self._edit_nuvio_addons, self._edit_nuvio_addons.setText,
+                    getattr(settings, 'tv_nuvio_addons', '') or '')
 
     def _fill_sailseek(self) -> None:
         for key, switch in self._sailseek_source_switches.items():
@@ -6400,21 +6408,6 @@ class SettingsPage(QWidget):
 
         yield
 
-        self._edit_stream_addons = LineEdit()
-        self._edit_stream_addons.setMinimumWidth(300)
-        self._edit_stream_addons.setClearButtonEnabled(True)
-        self._bind(self._edit_stream_addons.setPlaceholderText, 'settings.tv_stream_addons_ph')
-        self._edit_stream_addons.editingFinished.connect(self._on_stream_addons_changed)
-        self._addons_save_timer = QTimer(self)
-        self._addons_save_timer.setSingleShot(True)
-        self._addons_save_timer.setInterval(600)
-        self._addons_save_timer.timeout.connect(self._on_stream_addons_changed)
-        self._edit_stream_addons.textChanged.connect(lambda _text: self._addons_save_timer.start())
-        self._tv_row(FluentIcon.GLOBE, 'settings.tv_stream_addons_title', 'Extra Stremio addons',
-                     None, '', self._edit_stream_addons)
-
-        yield
-
         self._tv_row(FluentIcon.STOP_WATCH, 'settings.tv_net_title', 'Peer wait and buffer', None, '',
                      _inline_row(
                          self._tv_spin('tv_stream_connect_timeout', 15, 300, ('settings.tv_wait_prefix', 'Wait '), ('settings.unit_s', ' s')),
@@ -6783,6 +6776,47 @@ class SettingsPage(QWidget):
             'settings.repair_associations_content', None,
             self._assoc_status_lbl, self._btn_repair_associations)
         self._refresh_associations_status()
+        yield
+
+    def _build_plugins(self):
+        group = self._plugins_group = self._group('settings.group_plugins', 'Streaming plugins')
+        self._add_group(group)
+        yield
+
+        self._edit_stream_addons = LineEdit()
+        self._edit_stream_addons.setMinimumWidth(300)
+        self._edit_stream_addons.setClearButtonEnabled(True)
+        self._bind(self._edit_stream_addons.setPlaceholderText, 'settings.tv_stream_addons_ph')
+        self._edit_stream_addons.editingFinished.connect(self._on_stream_addons_changed)
+        self._addons_save_timer = QTimer(self)
+        self._addons_save_timer.setSingleShot(True)
+        self._addons_save_timer.setInterval(600)
+        self._addons_save_timer.timeout.connect(self._on_stream_addons_changed)
+        self._edit_stream_addons.textChanged.connect(lambda _text: self._addons_save_timer.start())
+        self._plain_card(
+            group, 'settings.tv_stream_addons', FluentIcon.GLOBE,
+            'settings.tv_stream_addons_title', 'Stremio addon URLs',
+            'settings.tv_stream_addons_content',
+            'Stremio-compatible addon base URLs or manifest URLs, separated by commas or spaces.',
+            self._edit_stream_addons)
+        yield
+
+        self._edit_nuvio_addons = LineEdit()
+        self._edit_nuvio_addons.setMinimumWidth(300)
+        self._edit_nuvio_addons.setClearButtonEnabled(True)
+        self._bind(self._edit_nuvio_addons.setPlaceholderText, 'settings.tv_nuvio_addons_ph')
+        self._edit_nuvio_addons.editingFinished.connect(self._on_nuvio_addons_changed)
+        self._nuvio_addons_save_timer = QTimer(self)
+        self._nuvio_addons_save_timer.setSingleShot(True)
+        self._nuvio_addons_save_timer.setInterval(600)
+        self._nuvio_addons_save_timer.timeout.connect(self._on_nuvio_addons_changed)
+        self._edit_nuvio_addons.textChanged.connect(lambda _text: self._nuvio_addons_save_timer.start())
+        self._plain_card(
+            group, 'settings.tv_nuvio_addons', FluentIcon.GLOBE,
+            'settings.tv_nuvio_addons_title', 'Nuvio addon URLs',
+            'settings.tv_nuvio_addons_content',
+            'These must expose the Stremio-compatible stream addon API; Nuvio-only plugin APIs are not supported.',
+            self._edit_nuvio_addons)
         yield
 
 
@@ -7913,6 +7947,11 @@ class SettingsPage(QWidget):
         value = self._edit_stream_addons.text().strip()
         if value != (getattr(settings, 'tv_stream_addons', '') or ''):
             self._apply_setting('tv_stream_addons', value)
+
+    def _on_nuvio_addons_changed(self) -> None:
+        value = self._edit_nuvio_addons.text().strip()
+        if value != (getattr(settings, 'tv_nuvio_addons', '') or ''):
+            self._apply_setting('tv_nuvio_addons', value)
 
 
     def _set_update_status(self, text: str) -> None:

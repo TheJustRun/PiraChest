@@ -377,6 +377,7 @@ class Settings:
     tv_stream_enabled: bool = True
     tv_stream_addon_base: str = 'https://torrentio.strem.fun'
     tv_stream_addons: str = ''
+    tv_nuvio_addons: str = ''
     tv_auto_pick: bool = False
     tv_pick_quality: str = 'auto'
     tv_pick_provider: str = 'auto'

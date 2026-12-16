@@ -113,6 +113,7 @@ jobs:
   build-windows:
     name: Windows
     needs: [ version, libmpv ]
+    if: ${{ !cancelled() && needs.version.result == 'success' }}
     uses: ./.github/workflows/build-windows.yml
     with:
       base_build: ${{ needs.version.outputs.base_build }}
@@ -126,6 +127,7 @@ jobs:
   build-linux:
     name: Linux
     needs: [ version, libmpv ]
+    if: ${{ !cancelled() && needs.version.result == 'success' }}
     uses: ./.github/workflows/build-linux.yml
     with:
       base_build: ${{ needs.version.outputs.base_build }}
@@ -139,6 +141,7 @@ jobs:
   build-macos:
     name: macOS
     needs: [ version, libmpv ]
+    if: ${{ !cancelled() && needs.version.result == 'success' }}
     uses: ./.github/workflows/build-macos.yml
     with:
       base_build: ${{ needs.version.outputs.base_build }}
