@@ -3933,7 +3933,7 @@ class RepackDetailsView(DetailsViewMixin, QWidget):
 
     @property
     def _META_LABELS(self):
-        return (('repack_size', tr('repacks.repack_size')), ('original_size', tr('repacks.original_size')), ('company', tr('repacks.company')), ('languages', tr('repacks.languages')), ('rating', tr('repacks.rating')), ('released', tr('steam.released_label', 'Released')), ('metacritic', tr('steam.metacritic_label', 'Metacritic')))
+        return (('repack_size', tr('repacks.repack_size')), ('original_size', tr('repacks.original_size')), ('developer', tr('repacks.developer', 'Developer')), ('publisher', tr('repacks.publisher', 'Publisher')), ('platforms', tr('repacks.platforms', 'Platforms')), ('company', tr('repacks.company')), ('languages', tr('repacks.languages')), ('rating', tr('repacks.rating')), ('released', tr('steam.released_label', 'Released')), ('metacritic', tr('steam.metacritic_label', 'Metacritic')))
 
     def __init__(self, manager: DownloadManager, source_key: str | None=None, parent=None):
         super().__init__(parent)
@@ -4685,6 +4685,9 @@ class RepackDetailsView(DetailsViewMixin, QWidget):
             extra_sections.extend(moved_groups)
         self._raw_intro_text = intro_text
         self._apply_desc_text()
+        game_features_text = extra.get('game_features')
+        if game_features_text:
+            extra_sections.append((tr('repacks.game_features', 'Features'), game_features_text))
         system_requirements_text = extra.get('system_requirements')
         if system_requirements_text:
             extra_sections.append((tr('repacks.system_requirements'), system_requirements_text))

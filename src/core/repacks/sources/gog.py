@@ -32,6 +32,7 @@ _GOG_API_TTL_SECONDS = 24 * 60 * 60
 _INDEX_TTL_SECONDS = 6 * 60 * 60
 _REQUEST_TIMEOUT = 7
 _MAX_WORKERS = 4
+_SCREENSHOT_LIMIT = 6
 
 _executor = ThreadPoolExecutor(max_workers=_MAX_WORKERS, thread_name_prefix='gog-fetch')
 
@@ -68,6 +69,87 @@ _TAG_RE = re.compile('<[^>]+>')
 _WS_RE = re.compile(r'\s+')
 _RATING_RE = re.compile(r'(\d\.\d)\s*/\s*5\s*\(\s*([\d,]+)\s*Reviews?\s*\)')
 _SYSREQ_RE = re.compile(r'What are the system requirements[^?]*\?\s*(.+?)\s*(?:Show more|Show less|Critics reviews|$)', re.DOTALL)
+_DESC_TAGS = {'p', 'br', 'strong', 'b', 'em', 'i', 'u', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4',
+              'img', 'a', 'blockquote'}
+
+
+def _description_fields(raw) -> tuple[str, str]:
+    """Return a GOG store description as (clean HTML, readable plain text)."""
+    raw = str(raw or '').strip()
+    if not raw:
+        return '', ''
+    from bs4 import BeautifulSoup, Comment
+    soup = BeautifulSoup(raw, 'html.parser')
+    for node in soup.find_all(string=lambda s: isinstance(s, Comment)):
+        node.extract()
+    for node in soup.find_all(['script', 'style', 'iframe', 'svg', 'video', 'audio', 'source', 'noscript']):
+        node.decompose()
+    for tag in list(soup.find_all(True)):
+        if tag.name not in _DESC_TAGS:
+            tag.unwrap()
+            continue
+        attrs = {}
+        if tag.name == 'img':
+            src = str(tag.get('src') or tag.get('data-src') or '').strip()
+            if src.startswith('//'):
+                src = 'https:' + src
+            if not src.startswith(('http://', 'https://')):
+                tag.decompose()
+                continue
+            attrs['src'] = src
+            attrs['style'] = 'max-width:100%'
+        elif tag.name == 'a':
+            href = str(tag.get('href') or '').strip()
+            if href.startswith(('http://', 'https://')):
+                attrs['href'] = href
+        tag.attrs = attrs
+    for node in list(soup.find_all(['p', 'h1', 'h2', 'h3', 'h4', 'li'])):
+        if not node.find('img') and not node.get_text(strip=True).replace('\xa0', '').strip():
+            node.decompose()
+    html = soup.decode_contents().strip()
+    if not html:
+        return '', ''
+    plain = BeautifulSoup(html, 'html.parser')
+    for br in plain.find_all('br'):
+        br.replace_with('\n')
+    for li in plain.find_all('li'):
+        li.insert(0, '\n- ')
+    for block in plain.find_all(['p', 'ul', 'ol', 'h1', 'h2', 'h3', 'h4', 'blockquote']):
+        block.insert_before('\n\n')
+        block.insert_after('\n\n')
+    text = plain.get_text().replace('\xa0', ' ')
+    text = re.sub(r'[ \t]+', ' ', text)
+    text = re.sub(r' *\n *', '\n', text)
+    return html, re.sub(r'\n{3,}', '\n\n', text).strip()
+
+
+def _api_system_requirements(data: dict) -> str:
+    embedded = (data or {}).get('_embedded') or {}
+    blocks = []
+    for system in embedded.get('supportedOperatingSystems') or []:
+        if not isinstance(system, dict):
+            continue
+        os_info = system.get('operatingSystem') or {}
+        os_name = str(os_info.get('versions') or os_info.get('name') or '').strip().title()
+        groups = []
+        for group in system.get('systemRequirements') or []:
+            if not isinstance(group, dict):
+                continue
+            kind = str(group.get('type') or '').strip().title()
+            reqs = []
+            for req in group.get('requirements') or []:
+                if not isinstance(req, dict):
+                    continue
+                label = str(req.get('name') or '').strip().rstrip(':')
+                value = str(req.get('description') or '').strip()
+                if value:
+                    reqs.append(f"- {label + ': ' if label else ''}{value}")
+            if reqs:
+                groups.append(((kind + ':\n') if kind else '') + '\n'.join(reqs))
+        if groups:
+            body = '\n\n'.join(groups)
+            blocks.append(f'{os_name}:\n{body}' if os_name else body)
+    return '\n\n'.join(blocks)
 
 
 class GogRevivedSource(RepackSource):
@@ -206,7 +288,7 @@ class GogRevivedSource(RepackSource):
         body = re.sub(r'\s*Minimum:', 'Minimum:', body)
         return body or None
 
-    def _extract_api_fields(self, data: dict) -> dict:
+    def _extract_api_fields(self, data: dict, full: bool = False) -> dict:
         out: dict = {}
         try:
             links = data.get('_links') or {}
@@ -217,15 +299,17 @@ class GogRevivedSource(RepackSource):
                 value = (container or {}).get(key)
                 return value.get('href') if isinstance(value, dict) else None
 
-            description = data.get('description')
-            if isinstance(description, str):
-                description = re.sub('<[^>]+>', ' ', description)
-                description = re.sub('\\s+', ' ', description).strip()
-            out['description'] = description
             out['cover_url'] = _href(links, 'boxArtImage')
             out['logo_url'] = _href(links, 'logo')
             out['background_url'] = _href(links, 'backgroundImage')
             out['icon_url'] = _href(links, 'icon')
+            out['title'] = product.get('title')
+            if not full:
+                return out
+
+            desc_html, desc_text = _description_fields(data.get('description') or data.get('overview') or '')
+            out['description_html'] = desc_html
+            out['description'] = desc_text
 
             urls = []
             for shot in embedded.get('screenshots') or []:
@@ -233,8 +317,51 @@ class GogRevivedSource(RepackSource):
                 url = self_link.get('href')
                 if url:
                     urls.append(url.replace('{formatter}', 'product_card_v2_mobile_slider_639'))
-            out['screenshot_urls'] = urls
-            out['title'] = product.get('title')
+            out['screenshot_urls'] = list(dict.fromkeys(urls))[:_SCREENSHOT_LIMIT]
+
+            def _names(key: str) -> list[str]:
+                names = []
+                for item in embedded.get(key) or []:
+                    if isinstance(item, dict):
+                        name = str(item.get('name') or '').strip()
+                        if name:
+                            names.append(name)
+                return list(dict.fromkeys(names))
+
+            developers = _names('developers')
+            publishers = _names('publishers')
+            out['developer'] = ', '.join(developers)
+            out['publisher'] = ', '.join(publishers)
+            if developers and publishers and developers == publishers:
+                out['company'] = ', '.join(developers)
+            else:
+                out['company'] = ' / '.join(part for part in (', '.join(developers), ', '.join(publishers)) if part)
+
+            tags = _names('tags')
+            properties = _names('properties')
+            out['genres'] = ', '.join(list(dict.fromkeys(tags + properties))[:16])
+
+            languages: dict[str, set[str]] = {}
+            for item in embedded.get('localizations') or []:
+                localized = (item or {}).get('_embedded') or {}
+                language = localized.get('language') or {}
+                name = str(language.get('name') or '').strip()
+                if not name:
+                    continue
+                scope = str((localized.get('localizationScope') or {}).get('type') or '').strip()
+                languages.setdefault(name, set())
+                if scope:
+                    languages[name].add(scope)
+            out['languages'] = ', '.join(
+                f'{name} (audio)' if 'audio' in scopes else name
+                for name, scopes in languages.items()
+            )
+
+            release = str(product.get('globalReleaseDate') or product.get('gogReleaseDate') or '')
+            if re.match(r'\d{4}-\d{2}-\d{2}', release):
+                out['released'] = release[:10]
+            out['game_features'] = _names('features')
+            out['system_requirements'] = _api_system_requirements(data)
         except Exception as exc:
             logger.warning('Failed to parse GOG API payload: %s', exc)
         return out
@@ -321,7 +448,7 @@ class GogRevivedSource(RepackSource):
         if not slug:
             _m = re.search(r'/games/([^/]+)/?$', entry.url or '')
             slug = _m.group(1) if _m else ''
-        cache_key = f'details2:{slug or entry.url}'
+        cache_key = f'details3:{slug or entry.url}'
         if use_cache:
             cached = load_details(self.key, cache_key, ttl_seconds=self._ttl_seconds)
             if cached is not None:
@@ -343,9 +470,10 @@ class GogRevivedSource(RepackSource):
         except Exception:
             store, store_transient = {}, True
         transient = transient or api_transient or store_transient
-        enriched = self._extract_api_fields(api_data) if api_data else {}
+        enriched = self._extract_api_fields(api_data, full=True) if api_data else {}
         rating = store.get('rating')
-        system_requirements = store.get('system_requirements')
+        system_requirements = enriched.get('system_requirements') or store.get('system_requirements')
+        game_features = enriched.get('game_features') or []
 
         platforms = game.get('platforms') or {}
         platform_names = [name.capitalize() for name, supported in platforms.items() if supported]
@@ -356,9 +484,17 @@ class GogRevivedSource(RepackSource):
             'current_version': game.get('currentVersion'),
             'has_torrent': bool(game.get('magnet')),
             'rating': rating,
+            'developer': enriched.get('developer'),
+            'publisher': enriched.get('publisher'),
+            'genres': enriched.get('genres'),
+            'languages': enriched.get('languages'),
+            'released': enriched.get('released'),
+            'game_features': '\n'.join(f'- {feature}' for feature in game_features),
             'system_requirements': system_requirements,
         }
         extra = {k: v for k, v in extra.items() if v not in (None, '', False)}
+        if enriched.get('description_html'):
+            extra['description_html'] = enriched['description_html']
         if enriched.get('screenshot_urls'):
             extra['screenshot_urls'] = enriched['screenshot_urls']
 

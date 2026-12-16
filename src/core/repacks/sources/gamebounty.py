@@ -37,6 +37,7 @@ _COLL = re.compile(r'<a class="fade-up block no-underline" href="/collections/([
 _H2 = re.compile(r'<h2[^>]*>(.*?)</h2>', re.S)
 _COUNT = re.compile(r'>(\d+)(?:<!-- -->)? (?:<!-- -->)?games<')
 _SHOT = re.compile(r'https://shared[^"\'\s<>]+?\.1920x1080\.jpg[^"\'\s<>]*')
+_SCREENSHOT_LIMIT = 6
 
 
 def _cover(src: str) -> str:
@@ -497,7 +498,7 @@ class GameBountySource(RepackSource):
         return self.fetch_page(1, use_cache).entries[:12]
 
     def fetch_details(self, entry: RepackEntry, use_cache: bool = True) -> RepackDetails:
-        key = f'details:v4:{entry.url}'
+        key = f'details:v5:{entry.url}'
         if use_cache:
             c = load_details(self.key, key, ttl_seconds=self._ttl)
             if c is not None:
@@ -511,7 +512,7 @@ class GameBountySource(RepackSource):
         build = _find(r'Version (Build \d+|[\w.]+)', t)
         size = _find(r'Size \(compressed\) (\d[\d.]*\s?[KMGT]B)', t) or entry.extra.get('size', '')
         genres = [_text(g) for g in dict.fromkeys(re.findall(r'href="/genre/[^"]+"[^>]*>(.*?)</a>', doc, re.S))]
-        shots = list(dict.fromkeys(_h.unescape(u) for u in _SHOT.findall(doc)))
+        shots = list(dict.fromkeys(_h.unescape(u) for u in _SHOT.findall(doc)))[:_SCREENSHOT_LIMIT]
         og = _find(r'property="og:image" content="([^"]+)"', doc)
         extra = {
             'current_version': build, 'repack_size': size,

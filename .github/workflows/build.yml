@@ -109,6 +109,8 @@ jobs:
   libmpv:
     name: libmpv
     uses: ./.github/workflows/build-libmpv.yml
+    with:
+      upload_artifacts: false
 
   build-windows:
     name: Windows
@@ -161,7 +163,21 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: "*-package"
           path: artifacts
+          merge-multiple: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "*-glibc"
+          path: artifacts
+          merge-multiple: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "*-minos"
+          path: artifacts
+          merge-multiple: true
 
       - name: Build update-manifest.json
         run: |
@@ -241,8 +257,26 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
+          pattern: "*-package"
           path: release-files
           merge-multiple: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "*-glibc"
+          path: release-files
+          merge-multiple: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "*-minos"
+          path: release-files
+          merge-multiple: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: update-manifest
+          path: release-files
 
       - name: Combined checksums
         run: |
