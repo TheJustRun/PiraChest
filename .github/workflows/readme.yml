@@ -80,6 +80,8 @@ jobs:
           <!-- latest:end -->
           EOF
           sed -i 's/^          //' block.md
+          gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' \
+            | grep -q -- '-macOS-arm64\.dmg$' || sed -i '/macOS-arm64/d' block.md
 
           python3 - <<'PY'
           import re, pathlib

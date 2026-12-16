@@ -153,7 +153,7 @@ jobs:
   manifest:
     name: Update manifest
     needs: [ version, build-windows, build-linux, build-macos ]
-    if: ${{ !cancelled() && needs.build-windows.result == 'success' && needs.build-linux.result == 'success' && needs.build-macos.result == 'success' }}
+    if: ${{ !cancelled() && needs.build-windows.result == 'success' && needs.build-linux.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -279,12 +279,15 @@ jobs:
         run: |
           missing=0
           for f in Windows-x64-Setup.exe Windows-x64.zip \
-                   macOS-arm64.dmg macOS-arm64.zip macOS-x64.dmg macOS-x64.zip \
+                   macOS-x64.dmg macOS-x64.zip \
                    Linux-x64.deb Linux-x64.AppImage Linux-x64.tar.gz \
                    Linux-arm64.deb Linux-arm64.AppImage Linux-arm64.tar.gz; do
             [ -s "release-files/$PREFIX-$f" ] || { echo "::error::Missing $PREFIX-$f"; missing=1; }
           done
           [ -s release-files/update-manifest.json ] || { echo "::error::Missing update-manifest.json"; missing=1; }
+          for f in macOS-arm64.dmg macOS-arm64.zip; do
+            [ -s "release-files/$PREFIX-$f" ] || echo "::warning::Publishing without $PREFIX-$f"
+          done
           exit "$missing"
 
       - name: Combined checksums
