@@ -231,7 +231,7 @@ jobs:
           name: update-manifest
           path: artifacts/update-manifest.json
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 14
 
   release:
     name: GitHub Release

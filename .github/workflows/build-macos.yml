@@ -36,7 +36,7 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            runner: macos-15
+            runner: ${{ vars.MAC_ARM64_RUNNER || 'macos-15' }}
             target: "14.0"
             machine: arm64
             floor: "14.0"
@@ -157,12 +157,12 @@ jobs:
           path: package/*
           compression-level: 0
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 14
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: macos-${{ matrix.arch }}-minos
           path: minos-${{ matrix.arch }}.txt
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 14
 

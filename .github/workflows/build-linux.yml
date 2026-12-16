@@ -161,7 +161,7 @@ jobs:
           printf '#!/bin/sh\nexec "$(dirname "$(readlink -f "$0")")/app/%s" "$@"\n' "$app" > "$appdir/AppRun"
           chmod +x "$appdir/AppRun"
           curl -fsSL --retry 3 -o appimagetool \
-            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.machine }}.AppImage"
+            "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-${{ matrix.machine }}.AppImage"
           chmod +x appimagetool
           ARCH=${{ matrix.machine }} ./appimagetool --appimage-extract-and-run --no-appstream \
             "$appdir" "package/$slug-$base-Linux-${{ matrix.arch }}.AppImage"
@@ -177,7 +177,7 @@ jobs:
           path: package/*
           compression-level: 0
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 14
 
       - name: Record glibc floor for the release notes
         run: echo "${{ matrix.glibc }}" > "glibc-${{ matrix.arch }}.txt"
@@ -187,5 +187,5 @@ jobs:
           name: linux-${{ matrix.arch }}-glibc
           path: glibc-${{ matrix.arch }}.txt
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 14
 

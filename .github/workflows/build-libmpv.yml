@@ -26,10 +26,37 @@ env:
   HASH_FILES: .github/workflows/build-libmpv.yml, .github/scripts/build-libmpv-deps.sh
 
 jobs:
+  # Runs on Linux so a release with cached libmpv never waits for a Mac runner.
+  check:
+    name: Check libmpv cache (macOS)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      mac: ${{ steps.arm64.outputs.cache-hit == 'true' && steps.x64.outputs.cache-hit == 'true' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github
+
+      - id: arm64
+        uses: actions/cache/restore@v4
+        with:
+          path: src/vendor/mpv/mac-arm64
+          key: libmpv-mac-arm64-${{ hashFiles('.github/workflows/build-libmpv.yml', '.github/scripts/build-libmpv-deps.sh') }}
+          # The weekly run downloads the cache so GitHub does not evict it as unused.
+          lookup-only: ${{ github.event_name != 'schedule' }}
+
+      - id: x64
+        uses: actions/cache/restore@v4
+        with:
+          path: src/vendor/mpv/mac-x64
+          key: libmpv-mac-x64-${{ hashFiles('.github/workflows/build-libmpv.yml', '.github/scripts/build-libmpv-deps.sh') }}
+          # The weekly run downloads the cache so GitHub does not evict it as unused.
+          lookup-only: ${{ github.event_name != 'schedule' }}
+
   windows:
     name: libmpv (Windows x64)
     runs-on: windows-latest
-    continue-on-error: true
     timeout-minutes: 90
     env:
       PREFIX: /opt/min
@@ -123,7 +150,6 @@ jobs:
           - { id: x64,   runner: ubuntu-22.04 }
           - { id: arm64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
-    continue-on-error: true
     timeout-minutes: 90
     env:
       PREFIX: /opt/min
@@ -197,6 +223,8 @@ jobs:
 
   macos:
     name: libmpv (macOS ${{ matrix.id }})
+    needs: check
+    if: inputs.upload_artifacts || needs.check.outputs.mac != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -204,7 +232,6 @@ jobs:
           - { id: arm64, runner: macos-15,       target: "14.0" }
           - { id: x64,   runner: macos-15-intel, target: "15.0" }
     runs-on: ${{ matrix.runner }}
-    continue-on-error: true
     timeout-minutes: 90
     env:
       PREFIX: /opt/min
