@@ -26,37 +26,10 @@ env:
   HASH_FILES: .github/workflows/build-libmpv.yml, .github/scripts/build-libmpv-deps.sh
 
 jobs:
-  # Runs on Linux so a release with cached libmpv never waits for a Mac runner.
-  check:
-    name: Check libmpv cache (macOS)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    outputs:
-      mac: ${{ steps.arm64.outputs.cache-hit == 'true' && steps.x64.outputs.cache-hit == 'true' }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          sparse-checkout: .github
-
-      - id: arm64
-        uses: actions/cache/restore@v4
-        with:
-          path: src/vendor/mpv/mac-arm64
-          key: libmpv-mac-arm64-${{ hashFiles('.github/workflows/build-libmpv.yml', '.github/scripts/build-libmpv-deps.sh') }}
-          # The weekly run downloads the cache so GitHub does not evict it as unused.
-          lookup-only: ${{ github.event_name != 'schedule' }}
-
-      - id: x64
-        uses: actions/cache/restore@v4
-        with:
-          path: src/vendor/mpv/mac-x64
-          key: libmpv-mac-x64-${{ hashFiles('.github/workflows/build-libmpv.yml', '.github/scripts/build-libmpv-deps.sh') }}
-          # The weekly run downloads the cache so GitHub does not evict it as unused.
-          lookup-only: ${{ github.event_name != 'schedule' }}
-
   windows:
     name: libmpv (Windows x64)
     runs-on: windows-latest
+    continue-on-error: true
     timeout-minutes: 90
     env:
       PREFIX: /opt/min
@@ -93,14 +66,14 @@ jobs:
           export PKG_CONFIG_PATH=/opt/min/lib/pkgconfig:/ucrt64/lib/pkgconfig
 
           FF_STATIC="$(printf '%s' "$FF" | sed 's/--enable-shared --disable-static/--disable-shared --enable-static/; s/--enable-lto//')"
-          git clone --depth 1 -b n8.0 https://github.com/FFmpeg/FFmpeg ff
+          for i in 1 2 3; do git clone --depth 1 -b n8.0 https://github.com/FFmpeg/FFmpeg ff && break; rm -rf ff; sleep 15; done
           ( cd ff
             ./configure $FF_STATIC --pkg-config-flags=--static --extra-cflags="$CFLAGS" --extra-ldflags="$LDFLAGS" \
               --enable-schannel --enable-d3d11va --enable-dxva2 \
               --enable-hwaccel=h264_d3d11va,h264_d3d11va2,hevc_d3d11va,hevc_d3d11va2,vp9_d3d11va,vp9_d3d11va2,av1_d3d11va,av1_d3d11va2
             make -j$(nproc) install )
 
-          git clone --depth 1 -b v0.41.0 https://github.com/mpv-player/mpv
+          for i in 1 2 3; do git clone --depth 1 -b v0.41.0 https://github.com/mpv-player/mpv && break; rm -rf mpv; sleep 15; done
           ( cd mpv
             PKG_CONFIG_PATH=/opt/min/lib/pkgconfig:/ucrt64/lib/pkgconfig LDFLAGS="$LDFLAGS -static" meson setup build $MPV --prefer-static -Dc_winlibs=-lkernel32,-luser32,-lgdi32,-lwinspool,-lshell32,-lole32,-loleaut32,-luuid,-lcomdlg32,-ladvapi32,-lstdc++ \
               -Dwin32-threads=enabled -Dd3d-hwaccel=enabled -Dwasapi=enabled
@@ -150,6 +123,7 @@ jobs:
           - { id: x64,   runner: ubuntu-22.04 }
           - { id: arm64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
+    continue-on-error: true
     timeout-minutes: 90
     env:
       PREFIX: /opt/min
@@ -176,21 +150,21 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y nasm pkg-config zlib1g-dev libass-dev liblcms2-dev libssl-dev libva-dev libdrm-dev libgl-dev libegl-dev libpulse-dev libasound2-dev patchelf hwdata
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y nasm pkg-config zlib1g-dev libass-dev liblcms2-dev libssl-dev libva-dev libdrm-dev libgl-dev libegl-dev libpulse-dev libasound2-dev patchelf hwdata
           python -m pip install meson ninja jinja2
           sudo mkdir -p /opt/min && sudo chown $USER /opt/min
           bash .github/scripts/build-libmpv-deps.sh
           export PKG_CONFIG_PATH=/opt/min/lib/pkgconfig
 
-          git clone --depth 1 -b n8.0 https://github.com/FFmpeg/FFmpeg ff
+          for i in 1 2 3; do git clone --depth 1 -b n8.0 https://github.com/FFmpeg/FFmpeg ff && break; rm -rf ff; sleep 15; done
           ( cd ff
             ./configure $FF --extra-cflags="$CFLAGS" --extra-ldflags="$LDFLAGS" \
               --enable-openssl --enable-version3 --enable-vaapi \
               --enable-hwaccel=h264_vaapi,hevc_vaapi,vp9_vaapi,av1_vaapi
             make -j$(nproc) install )
 
-          git clone --depth 1 -b v0.41.0 https://github.com/mpv-player/mpv
+          for i in 1 2 3; do git clone --depth 1 -b v0.41.0 https://github.com/mpv-player/mpv && break; rm -rf mpv; sleep 15; done
           ( cd mpv
             PKG_CONFIG_PATH=/opt/min/lib/pkgconfig meson setup build $MPV \
               -Degl=enabled -Ddrm=enabled -Dvaapi=enabled -Dvaapi-drm=enabled -Dpulse=enabled -Dalsa=enabled
@@ -223,8 +197,7 @@ jobs:
 
   macos:
     name: libmpv (macOS ${{ matrix.id }})
-    needs: check
-    if: inputs.upload_artifacts || needs.check.outputs.mac != 'true'
+    if: false # macOS off: runner shortage
     strategy:
       fail-fast: false
       matrix:
@@ -232,6 +205,7 @@ jobs:
           - { id: arm64, runner: macos-15,       target: "14.0" }
           - { id: x64,   runner: macos-15-intel, target: "15.0" }
     runs-on: ${{ matrix.runner }}
+    continue-on-error: true
     timeout-minutes: 90
     env:
       PREFIX: /opt/min

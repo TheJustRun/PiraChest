@@ -71,8 +71,6 @@ jobs:
           | Platform | Architecture | Download |
           | --- | --- | --- |
           | **Windows** | x64 | [Installer (.exe)]($BASE-Windows-x64-Setup.exe) · [Portable (.zip)]($BASE-Windows-x64.zip) |
-          | **macOS** | Apple Silicon (arm64) | [Disk image (.dmg)]($BASE-macOS-arm64.dmg) · [Archive (.zip)]($BASE-macOS-arm64.zip) |
-          | **macOS** | Intel (x64) | [Disk image (.dmg)]($BASE-macOS-x64.dmg) · [Archive (.zip)]($BASE-macOS-x64.zip) |
           | **Linux** | x64 | [Package (.deb)]($BASE-Linux-x64.deb) · [Archive (.tar.gz)]($BASE-Linux-x64.tar.gz) |
           | **Linux** | arm64 | [Package (.deb)]($BASE-Linux-arm64.deb) · [Archive (.tar.gz)]($BASE-Linux-arm64.tar.gz) |
 
@@ -80,8 +78,6 @@ jobs:
           <!-- latest:end -->
           EOF
           sed -i 's/^          //' block.md
-          gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' \
-            | grep -q -- '-macOS-arm64\.dmg$' || sed -i '/macOS-arm64/d' block.md
 
           python3 - <<'PY'
           import re, pathlib

@@ -46,6 +46,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
+          cache: pip
 
       - name: Write version file
         shell: pwsh
@@ -142,5 +143,5 @@ jobs:
           path: package/*
           compression-level: 0
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 

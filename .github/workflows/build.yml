@@ -139,7 +139,7 @@ jobs:
   build-macos:
     name: macOS
     needs: [ version, libmpv ]
-    if: ${{ !cancelled() && needs.version.result == 'success' && needs.libmpv.result != 'skipped' }}
+    if: false # macOS off: runner shortage
     uses: ./.github/workflows/build-macos.yml
     with:
       base_build: ${{ needs.version.outputs.base_build }}
@@ -231,7 +231,7 @@ jobs:
           name: update-manifest
           path: artifacts/update-manifest.json
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
   release:
     name: GitHub Release
@@ -279,15 +279,11 @@ jobs:
         run: |
           missing=0
           for f in Windows-x64-Setup.exe Windows-x64.zip \
-                   macOS-x64.dmg macOS-x64.zip \
                    Linux-x64.deb Linux-x64.AppImage Linux-x64.tar.gz \
                    Linux-arm64.deb Linux-arm64.AppImage Linux-arm64.tar.gz; do
             [ -s "release-files/$PREFIX-$f" ] || { echo "::error::Missing $PREFIX-$f"; missing=1; }
           done
           [ -s release-files/update-manifest.json ] || { echo "::error::Missing update-manifest.json"; missing=1; }
-          for f in macOS-arm64.dmg macOS-arm64.zip; do
-            [ -s "release-files/$PREFIX-$f" ] || echo "::warning::Publishing without $PREFIX-$f"
-          done
           exit "$missing"
 
       - name: Combined checksums
@@ -388,12 +384,6 @@ jobs:
           - **Installer:** run the setup executable and choose an install location in the setup wizard. It installs for the current user, registers itself in Windows Settings for easy removal, and adds Start Menu and desktop shortcuts with no admin prompt and no forced file associations.
           - **Portable:** extract the ZIP and run `@@APP@@.exe`.
 
-          **macOS**
-
-          - **Disk image:** open the DMG and drag `@@APP@@.app` onto the Applications shortcut.
-          - **Archive:** extract the ZIP and move `@@APP@@.app` to your Applications folder.
-          - The builds are ad-hoc signed, not notarized. On first launch, if macOS blocks the app, right-click it and choose **Open**, or allow it in **System Settings → Privacy & Security**.
-
           **Linux**
 
           - **Debian/Ubuntu:** install with `sudo apt install ./@@BASE@@-Linux-x64.deb`, then launch `pirachest` from your app menu.
@@ -456,7 +446,7 @@ jobs:
             *)     echo "::error::$TAG is already published and immutable. Bump VERSION."; exit 1 ;;
           esac
 
-          gh release upload "$TAG" release-files/* --clobber
+          for i in 1 2 3; do gh release upload "$TAG" release-files/* --clobber && break; sleep 30; done
 
           # Drop anything left on a reused draft, then compare names and sizes.
           find release-files -maxdepth 1 -type f -printf '%f\t%s\n' | sort > local.tsv
