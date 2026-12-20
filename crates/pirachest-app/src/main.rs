@@ -1,5 +1,9 @@
 //! PiraChest — Rust rebuild. Desktop shell built with egui/eframe.
 
+// Release builds are GUI-subsystem executables so Windows does not open a console window
+// alongside the app. Debug builds keep the console for logging.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 fn load_icon() -> Option<egui::IconData> {
     for bytes in [
         &include_bytes!("../../../assets/photos/icon.ico")[..],
