@@ -1,0 +1,3 @@
+SettingCardGroup > QLabel { background-color: rgba(12,22,38, 0.93); border-radius: 6px; padding: 4px 10px; }
+NavigationInterface, NavigationPanel { background-color: rgba(8,14,26, 0.92); }
+Pivot, SegmentedWidget { background-color: rgba(8,14,26, 0.92); border-radius: 8px; }

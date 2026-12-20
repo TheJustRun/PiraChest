@@ -1,0 +1,19 @@
+[package]
+name = "pirachest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description.workspace = true
+
+[[bin]]
+name = "pirachest"
+path = "src/main.rs"
+
+[dependencies]
+pirachest-core = { path = "../pirachest-core" }
+serde_json.workspace = true
+eframe = "0.38"
+egui = "0.38"
+rfd = "0.18"
+image = { version = "0.25", default-features = false, features = ["png", "ico", "jpeg"] }

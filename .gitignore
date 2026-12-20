@@ -1,4 +1,4 @@
-.venv/
+﻿.venv/
 __pycache__/
 *.pyc
 *.pyo
@@ -9,5 +9,7 @@ build/
 src/vendor/
 src/__init__.py
 /data
-README.md
-README.md
+
+# Rust rebuild
+/target/
+/pirachest-upstream/

@@ -1,0 +1,43 @@
+{
+  "id": "aurora_sky",
+  "label": "Aurora",
+  "order": 13,
+  "base_dark": true,
+  "locked_accent": true,
+  "palette": {
+    "page_bg": "#08101C",
+    "card_bg": "rgba(12,22,38, 0.93)",
+    "primary_text": "#EAF4F6",
+    "muted": "#B8CBD6",
+    "accent": "#4FE3B0",
+    "state_queued": "#B8CBD6",
+    "state_downloading": "#3B9DF3",
+    "state_verifying": "#E08838",
+    "state_seeding": "#3FC27A",
+    "state_error": "#F26D78",
+    "card_hover": "rgba(22,40,62, 0.96)",
+    "card_border": "rgba(130, 220, 210, 0.16)",
+    "nav_bg": "rgba(8,14,26, 0.92)",
+    "section_card_bg": "rgba(12,22,38, 0.93)",
+    "input_bg": "rgba(22,40,62, 0.96)",
+    "input_border_focus": "@accent_text",
+    "nav_selected_bg": "mix(@card_bg,@accent,.22)",
+    "nav_selected_text": "@accent_text",
+    "nav_selected_icon": "@accent_text",
+    "dialog_bg": "#08101C",
+    "dialog_accent_text": "@accent_text",
+    "detail_subtitle": "@accent_text",
+    "list_bg": "rgba(12,22,38, 0.93)",
+    "detail_box_bg": "rgba(12,22,38, 0.93)",
+    "btn_bg": "rgba(22,40,62, 0.96)",
+    "btn_hover": "rgba(22,40,62, 0.96)",
+    "surface_tint": "rgba(12,22,38, 0.93)",
+    "surface_tint_strong": "rgba(22,40,62, 0.96)"
+  },
+  "background": {
+    "type": "shader",
+    "file": "background.frag",
+    "fps": 60,
+    "scale": 0.75
+  }
+}

@@ -1,0 +1,1428 @@
+{
+ "Nintendo DS": {
+  "console": "Nintendo DS",
+  "variants": [
+   "Retail",
+   "Encrypted",
+   "Decrypted",
+   "Download Play",
+   "DSiWare",
+   "DSVision",
+   "Demos",
+   "Kiosk",
+   "BIOS",
+   "Homebrew",
+   "Aftermarket"
+  ],
+  "default_variant": "Decrypted"
+ },
+ "Nintendo DSi": {
+  "console": "Nintendo DSi",
+  "variants": [
+   "Retail",
+   "Encrypted",
+   "Decrypted",
+   "Digital CDN",
+   "BIOS"
+  ],
+  "default_variant": "Decrypted"
+ },
+ "Nintendo 3DS": {
+  "console": "Nintendo 3DS",
+  "variants": [
+   "Retail",
+   "Digital CDN",
+   "Encrypted",
+   "Decrypted",
+   "DLC",
+   "Updates"
+  ],
+  "default_variant": "Decrypted"
+ },
+ "New Nintendo 3DS": {
+  "console": "New Nintendo 3DS",
+  "variants": [
+   "Retail",
+   "Digital CDN",
+   "Decrypted"
+  ],
+  "default_variant": "Retail"
+ },
+ "Nintendo Entertainment System": {
+  "console": "Nintendo Entertainment System",
+  "variants": [
+   "Retail",
+   "Headered",
+   "Headerless",
+   "Aftermarket",
+   "Homebrew",
+   "Unlicensed",
+   "Hack",
+   "BIOS"
+  ],
+  "default_variant": "Retail"
+ },
+ "Super Nintendo Entertainment System": {
+  "console": "Super Nintendo Entertainment System",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Unlicensed",
+   "Hack",
+   "BIOS",
+   "Demo"
+  ],
+  "default_variant": "Retail"
+ },
+ "Nintendo Super Famicom": {
+  "console": "Nintendo Super Famicom",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Unlicensed",
+   "Hack",
+   "BIOS",
+   "Demo"
+  ],
+  "default_variant": "Retail"
+ },
+ "Nintendo Family Computer": {
+  "console": "Nintendo Family Computer",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Unlicensed",
+   "Hack",
+   "BIOS"
+  ],
+  "default_variant": "Retail"
+ },
+ "Nintendo Family Computer Disk System": {
+  "console": "Nintendo Family Computer Disk System",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Hack",
+   "Homebrew"
+  ],
+  "default_variant": "Retail"
+ },
+ "Nintendo 64": {
+  "console": "Nintendo 64",
+  "variants": [
+   "Retail",
+   "Bigendian",
+   "Byteswapped",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS",
+   "Demo",
+   "Prototype"
+  ],
+  "default_variant": "Bigendian"
+ },
+ "Nintendo 64DD": {
+  "console": "Nintendo 64DD",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Prototype"
+  ],
+  "default_variant": "Retail"
+ },
+ "Nintendo Game Boy": {
+  "console": "Nintendo Game Boy",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Unlicensed",
+   "Hack",
+   "BIOS"
+  ],
+  "default_variant": "Retail"
+ },
+ "Nintendo Game Boy Color": {
+  "console": "Nintendo Game Boy Color",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Unlicensed",
+   "Hack",
+   "BIOS"
+  ],
+  "default_variant": "Retail"
+ },
+ "Nintendo Game Boy Advance": {
+  "console": "Nintendo Game Boy Advance",
+  "variants": [
+   "Retail",
+   "e-Reader",
+   "Video",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS",
+   "Demo",
+   "Prototype"
+  ],
+  "default_variant": "Retail"
+ },
+ "Nintendo Game Boy Micro": {
+  "console": "Nintendo Game Boy Micro",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack"
+  ],
+  "default_variant": "Retail"
+ },
+ "Nintendo Virtual Boy": {
+  "console": "Nintendo Virtual Boy",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Prototype"
+  ],
+  "default_variant": "Retail"
+ },
+ "Nintendo GameCube": {
+  "console": "Nintendo GameCube",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "Demo Disc"
+  ],
+  "default_variant": "Retail"
+ },
+ "Nintendo Wii": {
+  "console": "Nintendo Wii",
+  "variants": [
+   "Retail",
+   "Digital CDN",
+   "WAD",
+   "DLC",
+   "Homebrew",
+   "Aftermarket",
+   "Demo Disc"
+  ],
+  "default_variant": "Retail"
+ },
+ "Nintendo Wii U": {
+  "console": "Nintendo Wii U",
+  "variants": [
+   "Retail",
+   "Digital CDN",
+   "DLC",
+   "Homebrew",
+   "Aftermarket"
+  ],
+  "default_variant": "Retail"
+ },
+ "Pokemon Mini": {
+  "console": "Pokemon Mini",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Demo"
+  ],
+  "default_variant": "Retail"
+ },
+ "Satellaview": {
+  "console": "Satellaview",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "St-Games",
+   "BS-Manuals"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sufami Turbo": {
+  "console": "Sufami Turbo",
+  "variants": [
+   "Retail",
+   "Aftermarket"
+  ],
+  "default_variant": "Retail"
+ },
+ "Nintendo Game & Watch": {
+  "console": "Nintendo Game & Watch",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "Ique": {
+  "console": "Ique",
+  "variants": [
+   "Retail",
+   "Digital CDN",
+   "Decrypted"
+  ],
+  "default_variant": "Decrypted"
+ },
+ "Famicom Terebikko": {
+  "console": "Famicom Terebikko",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sony PlayStation": {
+  "console": "Sony PlayStation",
+  "variants": [
+   "Retail",
+   "BIOS",
+   "Demo Discs",
+   "Magazine Discs",
+   "Prototype",
+   "Beta",
+   "Hack"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sony PlayStation 2": {
+  "console": "Sony PlayStation 2",
+  "variants": [
+   "Retail DVD",
+   "CD",
+   "BIOS",
+   "Demo",
+   "Prototype",
+   "Hack"
+  ],
+  "default_variant": "Retail DVD"
+ },
+ "Sony PlayStation 3": {
+  "console": "Sony PlayStation 3",
+  "variants": [
+   "Retail",
+   "Digital CDN",
+   "DLC",
+   "Themes",
+   "Avatars",
+   "Updates",
+   "Prototype"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sony PlayStation Portable": {
+  "console": "Sony PlayStation Portable",
+  "variants": [
+   "Retail",
+   "Digital CDN",
+   "Encrypted",
+   "Decrypted",
+   "Minis",
+   "DLC",
+   "Updates",
+   "UMD Video",
+   "UMD Music",
+   "Prototype"
+  ],
+  "default_variant": "Decrypted"
+ },
+ "Sony PlayStation Vita": {
+  "console": "Sony PlayStation Vita",
+  "variants": [
+   "Retail",
+   "Digital CDN",
+   "DLC",
+   "Updates",
+   "Decrypted",
+   "Non-PDRM",
+   "Prototype"
+  ],
+  "default_variant": "Decrypted"
+ },
+ "Microsoft Xbox": {
+  "console": "Microsoft Xbox",
+  "variants": [
+   "Retail",
+   "BIOS",
+   "Dashboard",
+   "DLC",
+   "Updates",
+   "Development Kit",
+   "Prototype"
+  ],
+  "default_variant": "Retail"
+ },
+ "Microsoft Xbox 360": {
+  "console": "Microsoft Xbox 360",
+  "variants": [
+   "Retail",
+   "Digital CDN",
+   "DLC",
+   "Updates",
+   "Dashboard",
+   "Development Kit",
+   "Prototype"
+  ],
+  "default_variant": "Retail"
+ },
+ "Microsoft Xbox One": {
+  "console": "Microsoft Xbox One",
+  "variants": [
+   "Retail",
+   "Digital CDN",
+   "DLC",
+   "Updates"
+  ],
+  "default_variant": "Retail"
+ },
+ "Microsoft Xbox Series X and Series S": {
+  "console": "Microsoft Xbox Series X and Series S",
+  "variants": [
+   "Retail",
+   "Digital CDN",
+   "DLC"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sega Genesis": {
+  "console": "Sega Genesis",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "Unlicensed",
+   "BIOS",
+   "Demo",
+   "Prototype"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sega Master System": {
+  "console": "Sega Master System",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "Unlicensed",
+   "BIOS",
+   "Demo",
+   "Prototype"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sega Game Gear": {
+  "console": "Sega Game Gear",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS",
+   "Demo",
+   "Prototype"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sega Saturn": {
+  "console": "Sega Saturn",
+  "variants": [
+   "Retail",
+   "CD",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "Demo Disc",
+   "Prototype"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sega 32X": {
+  "console": "Sega 32X",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "Prototype"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sega Mega-CD": {
+  "console": "Sega Mega-CD",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "Demo",
+   "Prototype"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sega Mega-CD 32X": {
+  "console": "Sega Mega-CD 32X",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Hack",
+   "Prototype"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sega Dreamcast": {
+  "console": "Sega Dreamcast",
+  "variants": [
+   "GD-ROM",
+   "MIL-CD",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS",
+   "Demo",
+   "Prototype"
+  ],
+  "default_variant": "GD-ROM"
+ },
+ "Sega NAOMI Arcade System": {
+  "console": "Sega NAOMI Arcade System",
+  "variants": [
+   "Retail",
+   "Bootleg",
+   "Hack",
+   "Development Kit"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sega NAOMI 2 Arcade System": {
+  "console": "Sega NAOMI 2 Arcade System",
+  "variants": [
+   "Retail",
+   "Bootleg",
+   "Hack",
+   "Development Kit"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sega Lindbergh Arcade System": {
+  "console": "Sega Lindbergh Arcade System",
+  "variants": [
+   "Retail",
+   "Hack",
+   "Development Kit"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sega RingEdge Arcade System": {
+  "console": "Sega RingEdge Arcade System",
+  "variants": [
+   "Retail",
+   "Hack",
+   "Development Kit"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sega Triforce Arcade System": {
+  "console": "Sega Triforce Arcade System",
+  "variants": [
+   "Retail",
+   "Hack"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sega SG-1000": {
+  "console": "Sega SG-1000",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Hack",
+   "Homebrew",
+   "BIOS"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sega SG-1000 and SC-3000": {
+  "console": "Sega SG-1000 and SC-3000",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Hack",
+   "Homebrew",
+   "BIOS"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sega Pico": {
+  "console": "Sega Pico",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Hack"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sega Beena": {
+  "console": "Sega Beena",
+  "variants": [
+   "Retail",
+   "Aftermarket"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sega Chihiro Arcade System": {
+  "console": "Sega Chihiro Arcade System",
+  "variants": [
+   "Retail",
+   "Hack",
+   "Development Kit"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sega": {
+  "console": "Sega",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "Demo",
+   "Prototype",
+   "Bootleg",
+   "BIOS"
+  ],
+  "default_variant": "Retail"
+ },
+ "Atari 2600": {
+  "console": "Atari 2600",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Unlicensed",
+   "Hack",
+   "Demo",
+   "Prototype"
+  ],
+  "default_variant": "Retail"
+ },
+ "Atari 5200": {
+  "console": "Atari 5200",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "Demo"
+  ],
+  "default_variant": "Retail"
+ },
+ "Atari 7800": {
+  "console": "Atari 7800",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "Demo",
+   "Prototype"
+  ],
+  "default_variant": "Retail"
+ },
+ "Atari Jaguar": {
+  "console": "Atari Jaguar",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "Prototype"
+  ],
+  "default_variant": "Retail"
+ },
+ "Atari Jaguar CD": {
+  "console": "Atari Jaguar CD",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew"
+  ],
+  "default_variant": "Retail"
+ },
+ "Atari Lynx": {
+  "console": "Atari Lynx",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "Demo",
+   "Prototype"
+  ],
+  "default_variant": "Retail"
+ },
+ "Atari 8-bit Family": {
+  "console": "Atari 8-bit Family",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS",
+   "Demo"
+  ],
+  "default_variant": "Retail"
+ },
+ "Atari ST": {
+  "console": "Atari ST",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS",
+   "Demo"
+  ],
+  "default_variant": "Retail"
+ },
+ "Atari": {
+  "console": "Atari",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "Demo",
+   "Prototype",
+   "Unlicensed"
+  ],
+  "default_variant": "Retail"
+ },
+ "Commodore Amiga": {
+  "console": "Commodore Amiga",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "Demo",
+   "Demoscene",
+   "CD32",
+   "CDTV",
+   "CD"
+  ],
+  "default_variant": "Retail"
+ },
+ "Commodore Amiga CD32": {
+  "console": "Commodore Amiga CD32",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack"
+  ],
+  "default_variant": "Retail"
+ },
+ "Commodore Amiga CDTV": {
+  "console": "Commodore Amiga CDTV",
+  "variants": [
+   "Retail",
+   "Aftermarket"
+  ],
+  "default_variant": "Retail"
+ },
+ "Commodore 64": {
+  "console": "Commodore 64",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "Demo",
+   "Demoscene",
+   "C64 Music",
+   "Padded",
+   "Headerless"
+  ],
+  "default_variant": "Retail"
+ },
+ "Commodore VIC-20": {
+  "console": "Commodore VIC-20",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack"
+  ],
+  "default_variant": "Retail"
+ },
+ "Commodore Plus/4": {
+  "console": "Commodore Plus/4",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack"
+  ],
+  "default_variant": "Retail"
+ },
+ "Commodore Pet": {
+  "console": "Commodore Pet",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack"
+  ],
+  "default_variant": "Retail"
+ },
+ "Amstrad CPC": {
+  "console": "Amstrad CPC",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "Demo",
+   "Demoscene"
+  ],
+  "default_variant": "Retail"
+ },
+ "NEC PC Engine and TurboGrafx-16": {
+  "console": "NEC PC Engine and TurboGrafx-16",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS"
+  ],
+  "default_variant": "Retail"
+ },
+ "NEC PC Engine CD and TurboGrafx-CD": {
+  "console": "NEC PC Engine CD and TurboGrafx-CD",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack"
+  ],
+  "default_variant": "Retail"
+ },
+ "NEC PC-FX": {
+  "console": "NEC PC-FX",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS"
+  ],
+  "default_variant": "Retail"
+ },
+ "NEC PC-FX AV": {
+  "console": "NEC PC-FX AV",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "NEC PC-8801": {
+  "console": "NEC PC-8801",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS",
+   "Demo"
+  ],
+  "default_variant": "Retail"
+ },
+ "NEC PC-9801": {
+  "console": "NEC PC-9801",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS",
+   "Demo"
+  ],
+  "default_variant": "Retail"
+ },
+ "NEC PC-E": {
+  "console": "NEC PC-E",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS"
+  ],
+  "default_variant": "Retail"
+ },
+ "SNK Neo Geo": {
+  "console": "SNK Neo Geo",
+  "variants": [
+   "Retail",
+   "Bootleg",
+   "Hack",
+   "Homebrew"
+  ],
+  "default_variant": "Retail"
+ },
+ "SNK Neo Geo CD": {
+  "console": "SNK Neo Geo CD",
+  "variants": [
+   "Retail",
+   "Bootleg",
+   "Hack"
+  ],
+  "default_variant": "Retail"
+ },
+ "SNK Neo Geo Pocket": {
+  "console": "SNK Neo Geo Pocket",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS"
+  ],
+  "default_variant": "Retail"
+ },
+ "SNK Neo Geo Pocket Color": {
+  "console": "SNK Neo Geo Pocket Color",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS"
+  ],
+  "default_variant": "Retail"
+ },
+ "Bandai WonderSwan": {
+  "console": "Bandai WonderSwan",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS"
+  ],
+  "default_variant": "Retail"
+ },
+ "Bandai WonderSwan Color": {
+  "console": "Bandai WonderSwan Color",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS"
+  ],
+  "default_variant": "Retail"
+ },
+ "Bandai Pippin": {
+  "console": "Bandai Pippin",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "DOS (PC)": {
+  "console": "DOS (PC)",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "Shareware",
+   "Freeware",
+   "Demo",
+   "Demo Discs"
+  ],
+  "default_variant": "Retail"
+ },
+ "PC": {
+  "console": "PC",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack"
+  ],
+  "default_variant": "Retail"
+ },
+ "Windows (PC)": {
+  "console": "Windows (PC)",
+  "variants": [
+   "Retail",
+   "Shareware",
+   "Freeware",
+   "Demo",
+   "Aftermarket",
+   "Homebrew"
+  ],
+  "default_variant": "Retail"
+ },
+ "MSX": {
+  "console": "MSX",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS",
+   "Demo"
+  ],
+  "default_variant": "Retail"
+ },
+ "MSX2": {
+  "console": "MSX2",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS",
+   "Demo"
+  ],
+  "default_variant": "Retail"
+ },
+ "MSX Turbo-R": {
+  "console": "MSX Turbo-R",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS"
+  ],
+  "default_variant": "Retail"
+ },
+ "MAME": {
+  "console": "MAME",
+  "variants": [
+   "ROM Set",
+   "BIOS",
+   "CHD",
+   "Samples",
+   "Device ROMs",
+   "Hack"
+  ],
+  "default_variant": "ROM Set"
+ },
+ "Arcade": {
+  "console": "Arcade",
+  "variants": [
+   "ROM Set",
+   "BIOS",
+   "Bootleg",
+   "Hack",
+   "Prototype"
+  ],
+  "default_variant": "ROM Set"
+ },
+ "Panasonic 3DO": {
+  "console": "Panasonic 3DO",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Hack",
+   "Demo"
+  ],
+  "default_variant": "Retail"
+ },
+ "Philips CD-i": {
+  "console": "Philips CD-i",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Hack",
+   "Bootleg"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sharp X68000": {
+  "console": "Sharp X68000",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sharp X1": {
+  "console": "Sharp X1",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS",
+   "Demo"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sharp MZ": {
+  "console": "Sharp MZ",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS",
+   "Demo"
+  ],
+  "default_variant": "Retail"
+ },
+ "Watara Supervision": {
+  "console": "Watara Supervision",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack"
+  ],
+  "default_variant": "Retail"
+ },
+ "Panic Playdate": {
+  "console": "Panic Playdate",
+  "variants": [
+   "Retail",
+   "Encrypted",
+   "Decrypted",
+   "Itch.io",
+   "Homebrew"
+  ],
+  "default_variant": "Retail"
+ },
+ "Nokia N-Gage": {
+  "console": "Nokia N-Gage",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew"
+  ],
+  "default_variant": "Retail"
+ },
+ "Zeebo": {
+  "console": "Zeebo",
+  "variants": [
+   "Retail",
+   "DLC",
+   "Updates"
+  ],
+  "default_variant": "Retail"
+ },
+ "Arduboy": {
+  "console": "Arduboy",
+  "variants": [
+   "Retail",
+   "Homebrew",
+   "Hack"
+  ],
+  "default_variant": "Homebrew"
+ },
+ "ColecoVision": {
+  "console": "ColecoVision",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "Unlicensed",
+   "BIOS",
+   "Demo"
+  ],
+  "default_variant": "Retail"
+ },
+ "Intellivision": {
+  "console": "Intellivision",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "Demo"
+  ],
+  "default_variant": "Retail"
+ },
+ "Vectrex": {
+  "console": "Vectrex",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "Demo"
+  ],
+  "default_variant": "Retail"
+ },
+ "TI-99/4A": {
+  "console": "TI-99/4A",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "Demo"
+  ],
+  "default_variant": "Retail"
+ },
+ "Tandy / TRS-80": {
+  "console": "Tandy / TRS-80",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS",
+   "Demo"
+  ],
+  "default_variant": "Retail"
+ },
+ "Sinclair": {
+  "console": "Sinclair",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "Demo",
+   "Demoscene",
+   "T-Zero"
+  ],
+  "default_variant": "Retail"
+ },
+ "Apple II": {
+  "console": "Apple II",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "Demo",
+   "Demoscene",
+   "BIOS"
+  ],
+  "default_variant": "Retail"
+ },
+ "Casio Loopy": {
+  "console": "Casio Loopy",
+  "variants": [
+   "Retail",
+   "Bigendian",
+   "Littleendian",
+   "Aftermarket",
+   "Homebrew",
+   "Hack",
+   "BIOS"
+  ],
+  "default_variant": "Retail"
+ },
+ "Game Wave Family Entertainment System": {
+  "console": "Game Wave Family Entertainment System",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "PDA / Handheld": {
+  "console": "PDA / Handheld",
+  "variants": [
+   "Retail",
+   "Aftermarket",
+   "Homebrew"
+  ],
+  "default_variant": "Retail"
+ },
+ "Pocket PC": {
+  "console": "Pocket PC",
+  "variants": [
+   "Retail",
+   "Aftermarket"
+  ],
+  "default_variant": "Retail"
+ },
+ "amiibo": {
+  "console": "amiibo",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "Multi Format": {
+  "console": "Multi Format",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "Obscure Gamers": {
+  "console": "Obscure Gamers",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "Project Egg": {
+  "console": "Project Egg",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "Acorn": {
+  "console": "Acorn",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "CCE": {
+  "console": "CCE",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "MGT": {
+  "console": "MGT",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "Ouya": {
+  "console": "Ouya",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "Robotron": {
+  "console": "Robotron",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "Nintendo Misc": {
+  "console": "Nintendo Misc",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "Nintendo SDKs": {
+  "console": "Nintendo SDKs",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "Nintendo Wallpapers": {
+  "console": "Nintendo Wallpapers",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "Nintendo Kiosk Video": {
+  "console": "Nintendo Kiosk Video",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "Super Mario Maker Courses": {
+  "console": "Super Mario Maker Courses",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "Audio CD": {
+  "console": "Audio CD",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "CD-ROM": {
+  "console": "CD-ROM",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "Photo CD": {
+  "console": "Photo CD",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "DVD Video": {
+  "console": "DVD Video",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "Blu-ray Video": {
+  "console": "Blu-ray Video",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "DVD-ROM": {
+  "console": "DVD-ROM",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "Video Game OSTs": {
+  "console": "Video Game OSTs",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "Video Game Scans": {
+  "console": "Video Game Scans",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "Video Game Magazine Scans": {
+  "console": "Video Game Magazine Scans",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ },
+ "Multi": {
+  "console": "Multi",
+  "variants": [
+   "Retail"
+  ],
+  "default_variant": "Retail"
+ }
+}

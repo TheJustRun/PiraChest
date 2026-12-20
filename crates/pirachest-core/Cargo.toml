@@ -1,0 +1,21 @@
+[package]
+name = "pirachest-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+regex.workspace = true
+once_cell.workspace = true
+walkdir.workspace = true
+rusqlite.workspace = true
+reqwest.workspace = true
+zip.workspace = true
+lofty.workspace = true
+rodio.workspace = true

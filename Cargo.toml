@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = ["crates/pirachest-core", "crates/pirachest-app"]
+
+[workspace.package]
+version = "1.1.3"
+edition = "2021"
+license = "PolyForm-Noncommercial-1.0.0"
+repository = "https://github.com/TheJustRun/PiraChest"
+description = "Rust rebuild of PiraChest (upstream v1.1.3-stable-chads)"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+regex = "1"
+once_cell = "1"
+walkdir = "2"
+rusqlite = { version = "0.44", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+lofty = "0.22"
+rodio = "0.20"
+
+[profile.dev]
+opt-level = 0
+
+# Dependencies are always optimised, even in dev builds: egui is unusably slow otherwise.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+codegen-units = 4
+strip = true
