@@ -134,6 +134,12 @@ impl ContinueStore {
                 return false;
             }
         }
+        let mut ts = now_millis() as f64 / 1000.0;
+        let max_prev = self.items.iter().map(|e| e.updated_at).fold(f64::NEG_INFINITY, f64::max);
+        if ts <= max_prev {
+            // Preserve strict newest-first ordering when two records happen in the same millisecond.
+            ts = max_prev + 0.001;
+        }
         let entry = ContinueItem {
             id,
             kind: item.kind,
@@ -144,7 +150,7 @@ impl ContinueStore {
             position_ms: position,
             duration_ms: duration,
             payload: if item.payload.is_null() { Value::Object(Default::default()) } else { item.payload },
-            updated_at: now_millis() as f64 / 1000.0,
+            updated_at: ts,
         };
         let entry_id = entry.id.clone();
         self.upsert(entry);

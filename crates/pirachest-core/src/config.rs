@@ -42,9 +42,20 @@ impl Paths {
             .ok()
             .filter(|v| !v.trim().is_empty())
             .map(|v| expand_home(v.trim()))
-            .unwrap_or_else(|| match std::env::current_dir() {
-                Ok(cwd) => cwd.join("data"),
-                Err(_) => PathBuf::from("data"),
+            .unwrap_or_else(|| {
+                let cwd_data = std::env::current_dir()
+                    .map(|d| d.join("data"))
+                    .unwrap_or_else(|_| PathBuf::from("data"));
+                if cfg!(windows) || cwd_data.exists() {
+                    cwd_data
+                } else {
+                    std::env::var_os("XDG_DATA_HOME")
+                        .filter(|v| !v.is_empty())
+                        .map(PathBuf::from)
+                        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+                        .map(|d| d.join("pirachest-rs"))
+                        .unwrap_or(cwd_data)
+                }
             });
         Self { app_data_dir: root }
     }
@@ -151,10 +162,15 @@ pub fn normalize_path(path: &Path) -> String {
     use std::path::Component;
     let mut parts: Vec<String> = Vec::new();
     let mut prefix = String::new();
+    let sep = if path.to_string_lossy().contains('\\') || cfg!(windows) {
+        "\\"
+    } else {
+        "/"
+    };
     for comp in path.components() {
         match comp {
             Component::Prefix(p) => prefix = p.as_os_str().to_string_lossy().into_owned(),
-            Component::RootDir => prefix.push('\\'),
+            Component::RootDir => prefix.push_str(sep),
             Component::CurDir => {}
             Component::ParentDir => {
                 if parts.last().map(|s| s != "..").unwrap_or(false) {
@@ -167,9 +183,9 @@ pub fn normalize_path(path: &Path) -> String {
         }
     }
     if prefix.is_empty() {
-        if parts.is_empty() { ".".into() } else { parts.join("\\") }
+        if parts.is_empty() { ".".into() } else { parts.join(sep) }
     } else {
-        format!("{prefix}{}", parts.join("\\"))
+        format!("{prefix}{}", parts.join(sep))
     }
 }
 
