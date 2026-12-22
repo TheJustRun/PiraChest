@@ -1,6 +1,7 @@
 ![PiraChest Banner](https://github.com/user-attachments/assets/9ec37694-bbe5-410c-80bb-191f57f63eb1)
 
-<p align="center">
+<p align="center">  
+  <a href="https://crowdin.com/project/pirachest"><img src="https://cdn.jsdelivr.net/gh/JMcrafter26/badges@main/src/assets/translate/crowdin/cozy.svg" alt="Crowdin"></a>
   <a href="https://justrun.is-a.dev/pirachest/"><img src="https://cdn.jsdelivr.net/gh/JMcrafter26/badges@main/src/assets/documentation/website/cozy.svg" alt="Website"></a>
   <a href="https://discord.gg/kkPbmpgMTF"><img src="https://cdn.jsdelivr.net/gh/JMcrafter26/badges@main/src/assets/social/discord-plural/cozy.svg" alt="Discord"></a>
 </p>
