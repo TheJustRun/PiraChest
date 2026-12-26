@@ -1,0 +1,3 @@
+files:
+  - source: src/gui/lang/en.json
+    translation: /src/gui/lang/%two_letters_code%.json
