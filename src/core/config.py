@@ -352,6 +352,17 @@ class Settings:
     music_disc_popular: bool = False
     music_disc_popular_artists: bool = False
     music_synced_lyrics: bool = True
+    music_bar_show_cover: bool = True
+    music_bar_show_info: bool = True
+    music_bar_show_shuffle: bool = True
+    music_bar_show_repeat: bool = True
+    music_bar_show_seek: bool = True
+    music_bar_show_add: bool = True
+    music_bar_show_queue: bool = True
+    music_bar_show_mini: bool = True
+    music_bar_show_volume: bool = True
+    music_bar_show_speed: bool = True
+    music_bar_show_cast: bool = True
     occasions_enabled: bool = True
     occasions_ambient: bool = True
     hide_vpn_disclaimer: bool = False
@@ -361,6 +372,9 @@ class Settings:
     steam_enrichment_enabled: bool = False
     steam_banner: bool = False
     steam_logo: bool = False
+    gog_logo: bool = True
+    gogsquid_logo: bool = True
+    gamebounty_logo: bool = True
     steam_description: bool = False
     steam_proxy_url: str = ''
     repack_show_titles: bool = False
@@ -370,13 +384,18 @@ class Settings:
     books_enabled: bool = False
     books_languages: str = ''
     books_formats: str = ''
-    annas_base_url: str = 'https://annas-archive.is'
-    annas_mirrors: str = ''
-    annas_libgen_mirrors: str = ''
+    libgen_base_url: str = ''
+    libgen_mirrors: str = ''
     tv_enabled: bool = False
     tv_stream_enabled: bool = True
     tv_stream_addon_base: str = 'https://torrentio.strem.fun'
     tv_stream_addons: str = ''
+    navidrome_url: str = ''
+    navidrome_user: str = ''
+    navidrome_password: str = ''
+    jellyfin_url: str = ''
+    jellyfin_user: str = ''
+    jellyfin_api_key: str = ''
     tv_nuvio_addons: str = ''
     tv_auto_pick: bool = False
     tv_pick_quality: str = 'auto'
@@ -425,6 +444,7 @@ class Settings:
     accent_color: str = APP_ACCENT_COLOR
     close_to_tray: bool = False
     external_torrent_client: bool = False
+    phone_link_enabled: bool = False
     admin_mode: bool = False
     launch_at_startup: bool = False
     show_console: bool = False
@@ -808,7 +828,10 @@ _RESTORE_ENV = 'PIRACHEST_RESTORE_PENDING'
 _APP_BACKUP_FORMAT = 'pirachest-app-backup'
 _APP_BACKUP_VERSION = 1
 _BACKUP_LOCAL_ONLY = frozenset({
+    'phone_link_enabled',
     'experimental_acknowledged',
+    'navidrome_password',
+    'jellyfin_api_key',
 })
 
 BACKUP_CATEGORIES: tuple[tuple[str, bool], ...] = (
@@ -1360,7 +1383,7 @@ def _assoc_notify_shell() -> None:
         import ctypes
         ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x0000, None, None)
     except Exception:
-        pass
+        logger.debug('Ignored exception', exc_info=True)
 
 def associations_available() -> bool:
     return sys.platform == 'win32'

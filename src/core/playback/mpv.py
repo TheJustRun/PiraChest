@@ -419,15 +419,15 @@ class MpvPlayer(QObject):
             'cache-secs': '10',
             'demuxer-max-bytes': '4MiB',
             'demuxer-max-back-bytes': '1MiB',
-            'demuxer-readahead-secs': '10',
+            'demuxer-readahead-secs': '3',
             'ad-lavc-threads': '1',
-            'audio-buffer': '0.4',
+            'audio-buffer': '0.2',
             'sid': 'no',
             'gpu-shader-cache': 'no',
             'icc-cache': 'no',
             'network-timeout': '15',
             'stream-lavf-o': 'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5',
-            'cache-pause-wait': '2',
+            'cache-pause-wait': '0.05',
             'keep-open': 'no',
             'sub-auto': 'no',
             'screenshot-directory': 'no',
@@ -441,10 +441,12 @@ class MpvPlayer(QObject):
             'sub-create-cc-track': 'no',
             'taskbar-progress': 'no',
             'force-window': 'no',
-            'stream-buffer-size': '64KiB',
+            'stream-buffer-size': '512KiB',
         }
         if self._video:
             opts.update({'profile': 'fast', 'vo': 'libmpv', 'gpu-api': 'opengl',
+                         'demuxer-lavf-probesize': '1000000', 'demuxer-lavf-analyzeduration': '1',
+                         'demuxer-readahead-secs': '2',
                          'hwdec': 'auto-safe' if sys.platform == 'darwin' else 'd3d11va-copy,nvdec-copy,auto-copy', 'video-sync': 'audio',
                          'interpolation': 'no', 'scale': 'catmull_rom', 'dscale': 'mitchell',
                          'cscale': 'bilinear', 'dither-depth': 'auto', 'deband': 'no',
@@ -758,17 +760,20 @@ class MpvPlayer(QObject):
             self._set_prop('start', f'{start_ms / 1000.0:.3f}')
         else:
             self._set_prop('start', '0')
-        self._apply_filters(True)
+        if (abs(self._pitch) > 0.01 or self._level_on
+                or any(abs(g) > 0.05 for g in (getattr(self, '_eq', None) or ()))
+                or self._keeps_rubberband()):
+            self._apply_filters(True)
         self._cmd('loadfile', url, 'replace')
         self.play()
 
     def _tune_cache(self, url: str, live: bool) -> None:
         if live:
-            fwd, back, secs = ('8MiB' if self._video else '2MiB'), '1MiB', '8'
+            fwd, back, secs = ('8MiB' if self._video else '2MiB'), '1MiB', '4'
         elif '://' not in url or url.startswith('file://'):
-            fwd, back, secs = ('16MiB' if self._video else '2MiB'), ('4MiB' if self._video else '0'), '10'
+            fwd, back, secs = ('16MiB' if self._video else '2MiB'), ('4MiB' if self._video else '0'), '4'
         else:
-            fwd, back, secs = ('32MiB' if self._video else '6MiB'), ('8MiB' if self._video else '1MiB'), '20'
+            fwd, back, secs = ('16MiB' if self._video else '6MiB'), ('4MiB' if self._video else '1MiB'), '4'
         if self._silent:
             fwd, back = '2MiB', '0'
         self._set_prop('demuxer-max-bytes', fwd)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -46,11 +47,12 @@ _MACHINE = platform.machine().lower()
 _ARM = _MACHINE in ("arm64", "aarch64")
 _ASSET_BASE = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/"
 if sys.platform == "win32":
-    _YTDLP_ASSET = "yt-dlp_arm64.exe" if _ARM else "yt-dlp.exe"
-elif sys.platform == "darwin":
-    _YTDLP_ASSET = "yt-dlp_macos"
+    _YTDLP_ZIP = "yt-dlp_win_arm64.zip" if _ARM else "yt-dlp_win.zip"
+    _YTDLP_EXE = "yt-dlp_arm64.exe" if _ARM else "yt-dlp.exe"
 else:
-    _YTDLP_ASSET = "yt-dlp_linux_aarch64" if _ARM else "yt-dlp_linux"
+    _YTDLP_EXE = "yt-dlp_macos" if sys.platform == "darwin" else "yt-dlp_linux_aarch64" if _ARM else "yt-dlp_linux"
+    _YTDLP_ZIP = _YTDLP_EXE + ".zip"
+_ytdlp_install_lock = threading.Lock()
 if sys.platform == "win32":
     _FFMPEG_ASSET = "win32"
 elif sys.platform == "darwin":
@@ -69,7 +71,30 @@ def _dir() -> str:
 
 
 def _tool(name: str) -> str:
+    if name == "yt-dlp":
+        return _ytdlp_path()
     return os.path.join(_dir(), name + _EXE)
+
+
+def _ytdlp_installs() -> list[str]:
+    try:
+        names = os.listdir(_dir())
+    except OSError:
+        return []
+    found = sorted((n for n in names if re.fullmatch(r"ytdlp-\d+", n)), key=lambda n: int(n[6:]))
+    return [os.path.join(_dir(), n) for n in found]
+
+
+def _legacy_ytdlp() -> str:
+    return os.path.join(_dir(), "yt-dlp" + _EXE)
+
+
+def _ytdlp_path() -> str:
+    for folder in reversed(_ytdlp_installs()):
+        exe = os.path.join(folder, _YTDLP_EXE)
+        if os.path.isfile(exe):
+            return exe
+    return _legacy_ytdlp()
 
 
 def has_ytdlp() -> bool:
@@ -377,7 +402,8 @@ def _fetch_audio(url: str, key: str, args: list[str], js: bool, use_cache: bool,
     return info
 
 
-_FAST_ARGS = ["--extractor-args", "youtube:player_client=tv_embedded,visionos"]
+_FAST_ARGS = ["--extractor-args", "youtube:player_client=default,-tv_samsung;skip=hls,dash,translated_subs;player_skip=configs",
+              "--extractor-retries", "0"]
 
 
 def fetch_fast(url: str, is_cancelled: Optional[Callable[[], bool]] = None) -> dict:
@@ -549,19 +575,90 @@ def download_audio(
         _release_base(out_base)
 
 
-def update_ytdlp_if_stale(days: int = 7) -> bool:
-    dest = _tool("yt-dlp")
-    if not os.path.isfile(dest):
-        return False
+def _latest_ytdlp_hash() -> str:
+    session = new_session(1)
     try:
-        age = time.time() - os.path.getmtime(dest)
-    except OSError:
-        return False
-    if age < max(1, int(days)) * 86400:
-        return False
+        r = session.get(_ASSET_BASE + "SHA2-256SUMS", timeout=30)
+        r.raise_for_status()
+        for line in r.text.splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[1] == _YTDLP_ZIP:
+                return parts[0].lower()
+    finally:
+        session.close()
+    raise YtError(f"No checksum published for {_YTDLP_ZIP}")
+
+
+def _install_ytdlp(on_progress: Callable[[int, int], None], is_cancelled: Optional[Callable[[], bool]], digest: str = "") -> None:
+    archive = os.path.join(_dir(), "_ytdlp.zip")
+    staging = os.path.join(_dir(), "_ytdlp_new")
     try:
-        _install(_ASSET_BASE + _YTDLP_ASSET, dest, lambda _n, _t: None, None)
-        return True
+        digest = digest or _latest_ytdlp_hash()
+        _install(_ASSET_BASE + _YTDLP_ZIP, archive, on_progress, is_cancelled)
+        sha = hashlib.sha256()
+        with open(archive, "rb") as fh:
+            for block in iter(lambda: fh.read(1 << 20), b""):
+                sha.update(block)
+        if sha.hexdigest() != digest:
+            raise YtError("yt-dlp download failed its checksum")
+        shutil.rmtree(staging, ignore_errors=True)
+        with zipfile.ZipFile(archive) as zf:
+            zf.extractall(staging)
+        exe = os.path.join(staging, _YTDLP_EXE)
+        if os.name != "nt":
+            os.chmod(exe, 0o755)
+        deadline = time.monotonic() + 180
+        code, _, err = _run([exe, "--version"], lambda: time.monotonic() > deadline or bool(is_cancelled and is_cancelled()))
+        if code != 0:
+            raise _fail(err, "The new yt-dlp does not run")
+        with open(os.path.join(staging, "sha256"), "w", encoding="ascii") as fh:
+            fh.write(digest)
+        final = os.path.join(_dir(), f"ytdlp-{time.time_ns()}")
+        for attempt in range(5):
+            try:
+                os.rename(staging, final)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(1)
+    except YtError:
+        raise
+    except Exception as exc:
+        raise YtError(f"yt-dlp install failed: {exc}") from exc
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+        with suppress(OSError):
+            os.remove(archive)
+    for old in _ytdlp_installs()[:-2]:
+        shutil.rmtree(old, ignore_errors=True)
+
+
+def update_ytdlp_if_stale(days: int = 1) -> bool:
+    if not has_ytdlp():
+        return False
+    stamp = os.path.join(_dir(), "ytdlp.checked")
+    if _ytdlp_installs():
+        with suppress(OSError):
+            if time.time() - os.path.getmtime(stamp) < (days * 86400 if days else 3600):
+                return False
+    try:
+        with _ytdlp_install_lock:
+            digest = _latest_ytdlp_hash()
+            installs = _ytdlp_installs()
+            current = ""
+            if installs:
+                with suppress(OSError), open(os.path.join(installs[-1], "sha256"), encoding="ascii") as fh:
+                    current = fh.read().strip()
+            updated = digest != current
+            if updated:
+                _install_ytdlp(lambda _n, _t: None, None, digest)
+            else:
+                with suppress(OSError):
+                    os.remove(_legacy_ytdlp())
+            with open(stamp, "w", encoding="ascii"):
+                pass
+        return updated
     except Exception as exc:
         logger.warning("yt-dlp auto-update failed: %s", exc)
         return False
@@ -721,6 +818,8 @@ def _install_ffmpeg(on_progress: Callable[[int, int], None], is_cancelled: Optio
 
 
 def _purge_tools(name: str) -> None:
+    if name == "yt-dlp":
+        return
     files = ("ffmpeg", "ffprobe") if name == "ffmpeg" else (name,)
     for tool in files:
         for suffix in ("", ".download"):
@@ -764,10 +863,16 @@ def _qjs_asset() -> str:
     return f"qjs-linux-{'aarch64' if machine in ('arm64', 'aarch64') else 'x86_64'}"
 
 
+def _install_ytdlp_locked(on_progress, is_cancelled) -> None:
+    with _ytdlp_install_lock:
+        if not has_ytdlp():
+            _install_ytdlp(on_progress, is_cancelled)
+
+
 def download_yt_tools(on_progress: Callable[[str, int, int], None], is_cancelled: Optional[Callable[[], bool]] = None) -> None:
     os.makedirs(_dir(), exist_ok=True)
     steps = (
-        (has_ytdlp, "yt-dlp", lambda cb: _install(_ASSET_BASE + _YTDLP_ASSET, _tool("yt-dlp"), cb, is_cancelled)),
+        (has_ytdlp, "yt-dlp", lambda cb: _install_ytdlp_locked(cb, is_cancelled)),
         (has_runtime, "quickjs", lambda cb: _install("https://github.com/quickjs-ng/quickjs/releases/latest/download/" + _qjs_asset(), _tool("qjs"), cb, is_cancelled)),
         (has_ffmpeg, "ffmpeg", lambda cb: _install_ffmpeg(cb, is_cancelled)),
     )

@@ -8,7 +8,7 @@ from contextlib import suppress
 from PySide6.QtCore import Qt, QEvent, QElapsedTimer, QEasingCurve, QPointF, QRect, QRectF, QSize, QSizeF, QTimer, QObject, Signal, QVariantAnimation, QAbstractAnimation
 from PySide6.QtGui import QColor, QFont, QCursor, QFontMetrics, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
 from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton, QWidget
-from qfluentwidgets import InfoBar, InfoBarPosition, isDarkTheme
+from qfluentwidgets import InfoBar, InfoBarPosition
 from shiboken6 import isValid
 from src.core.artwork import FIT, image_file, images
 from src.core.playback import MpvError, MpvFrameSink
@@ -18,7 +18,6 @@ from src.core.translations import tr
 _AA = QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform
 _EXTS = ('.jpg', '.jpeg', '.png', '.webp')
 _ZERO = QPointF(0, 0)
-_PAD = 28
 
 
 _TH = [None, {}]
@@ -357,8 +356,8 @@ class ImageViewer(TiltMixin, QWidget):
         self._drag = None
         self._z0 = self._z1 = (1.0, QPointF(_ZERO))
         self._bar = QRectF()
-        self._art = self._shadow = None
-        self._stg = self._bgd = None
+        self._art = self._tprev = None
+        self._bgd = None
         self._solid = False
         self._label = ''
         self._f_bar = QFont(self.font())
@@ -397,7 +396,6 @@ class ImageViewer(TiltMixin, QWidget):
         register_theme_refresh(self, self._retheme)
 
     def _retheme(self) -> None:
-        self._shadow = self._stg = None
         self.update()
         for b in (self._close, self._out, self._in, self._fit, self._dl):
             b.update()
@@ -412,7 +410,7 @@ class ImageViewer(TiltMixin, QWidget):
         return a
 
     def _stage(self) -> QRectF:
-        return QRectF(self.rect()).adjusted(48, 64, -48, -96)
+        return QRectF(self.rect()).adjusted(48, 84, -48, -96)
 
     def _fit_rect(self) -> QRectF:
         s = self._stage()
@@ -512,7 +510,7 @@ class ImageViewer(TiltMixin, QWidget):
 
     def _end(self) -> None:
         self.hide()
-        self._bgd = self._stg = None
+        self._bgd = None
         self._solid = False
         self.finished.emit(0)
         self.deleteLater()
@@ -571,13 +569,13 @@ class ImageViewer(TiltMixin, QWidget):
 
     def hideEvent(self, e) -> None:
         self._tilt_hide()
-        self._art = self._shadow = self._stg = None
+        self._art = self._tprev = None
         images.release(self)
         super().hideEvent(e)
 
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
-        self._close.move(self.width() - 56, 20)
+        self._close.move(self.width() - 56, 44)
         x, y = (self.width() - 216) // 2, self.height() - 64
         self._bar = QRectF(x - 8, y - 8, 232, 52)
         for b, dx in ((self._out, 0), (self._in, 100), (self._fit, 140), (self._dl, 180)):
@@ -591,7 +589,11 @@ class ImageViewer(TiltMixin, QWidget):
         return False
 
     def _tilt_update(self) -> None:
-        self.update(self._target_rect().toAlignedRect().adjusted(-2, -2, 2, 2))
+        r = self._target_rect()
+        b = r if self._tilt_at_rest() else r.united(_tilt_xf(r, self._tcur[0], self._tcur[1], self._TILT_K).mapRect(r))
+        u = b if self._tprev is None else b.united(self._tprev)
+        self._tprev = b
+        self.update(u.toAlignedRect().adjusted(-2, -2, 2, 2))
 
     def _fit_art(self, rect: QRectF, r: float) -> QPixmap:
         dpr = self.devicePixelRatioF()
@@ -604,28 +606,6 @@ class ImageViewer(TiltMixin, QWidget):
                 src.setDevicePixelRatio(dpr)
             self._art = (key, _rounded(src, rect.width(), rect.height(), r, dpr))
         return self._art[1]
-
-    def _fit_shadow(self, rect: QRectF, r: float) -> QPixmap:
-        dpr, dark = self.devicePixelRatioF(), isDarkTheme()
-        w, h = rect.width(), rect.height()
-        key = (w, h, r, dpr, dark)
-        if self._shadow is None or self._shadow[0] != key:
-            k = 14
-            tw, th = w + 2 * _PAD, h + 2 * _PAD
-            small = QImage(int(tw // k) + 2, int(th // k) + 2, QImage.Format.Format_ARGB32_Premultiplied)
-            small.fill(Qt.GlobalColor.transparent)
-            fx, fy = tw / small.width(), th / small.height()
-            q = QPainter(small)
-            q.setRenderHints(_AA)
-            q.setPen(Qt.PenStyle.NoPen)
-            q.setBrush(QColor(0, 0, 0, 200 if dark else 120))
-            q.drawRoundedRect(QRectF(_PAD / fx, (_PAD + 14) / fy, w / fx, h / fy), r / fx, r / fy)
-            q.end()
-            big = QPixmap.fromImage(small.scaled(round(tw * dpr), round(th * dpr), Qt.AspectRatioMode.IgnoreAspectRatio,
-                                                 Qt.TransformationMode.SmoothTransformation))
-            big.setDevicePixelRatio(dpr)
-            self._shadow = (key, big)
-        return self._shadow[1]
 
     def _set_solid(self, on: bool) -> None:
         on = bool(on) and self._bgd is not None
@@ -658,27 +638,7 @@ class ImageViewer(TiltMixin, QWidget):
         if self._bgd.size() != want and not want.isEmpty():
             self._bgd = self._bgd.scaled(want, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation)
             self._bgd.setDevicePixelRatio(d)
-            self._stg = None
         return self._bgd
-
-    def _stage_pm(self, rect: QRectF, r: float):
-        d = self.devicePixelRatioF()
-        key = (rect.x(), rect.y(), rect.width(), rect.height(), r, d)
-        if self._stg is None or self._stg[0] != key:
-            sh = self._fit_shadow(rect, r)
-            tl = rect.topLeft() - QPointF(_PAD, _PAD)
-            w, h = sh.width() / d, sh.height() / d
-            pm = QPixmap(sh.size())
-            pm.setDevicePixelRatio(d)
-            base = QColor(_c('page_bg'))
-            base.setAlpha(255)
-            pm.fill(base)
-            q = QPainter(pm)
-            q.drawPixmap(QRectF(0, 0, w, h), self._bgd, QRectF(tl.x() * d, tl.y() * d, w * d, h * d))
-            q.drawPixmap(QPointF(0, 0), sh)
-            q.end()
-            self._stg = (key, pm, tl)
-        return self._stg[1], self._stg[2]
 
     def _paint_chrome(self, p: QPainter, dirty) -> None:
         if dirty.intersects(self._bar.toAlignedRect()):
@@ -691,7 +651,7 @@ class ImageViewer(TiltMixin, QWidget):
             p.setFont(self._f_bar)
             p.drawText(QRectF(self._bar.x() + 44, self._bar.y(), 64, self._bar.height()), Qt.AlignmentFlag.AlignCenter, self._label)
         if self._title:
-            area = QRectF(28, 18, self.width() - 110, 40)
+            area = QRectF(28, 44, self.width() - 110, 36)
             if dirty.intersects(area.toAlignedRect()):
                 p.setFont(self._f_title)
                 p.setPen(_c('primary_text'))
@@ -706,14 +666,10 @@ class ImageViewer(TiltMixin, QWidget):
         if not zoomed:
             rect = QRectF(round(rect.x() * d) / d, round(rect.y() * d) / d, round(rect.width() * d) / d, round(rect.height() * d) / d)
         if self._solid:
-            bg = self._backdrop()
+            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+            p.drawPixmap(0, 0, self._backdrop())
+            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
             if pm is not None and not zoomed:
-                sp, tl = self._stage_pm(rect, r)
-                if not QRectF(tl, QSizeF(sp.width() / d, sp.height() / d)).contains(QRectF(dirty)):
-                    p.drawPixmap(0, 0, bg)
-                p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-                p.drawPixmap(tl, sp)
-                p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
                 art = self._fit_art(rect, r)
                 if self._tilt_at_rest():
                     p.drawPixmap(rect.topLeft(), art)
@@ -724,7 +680,6 @@ class ImageViewer(TiltMixin, QWidget):
                 self._paint_chrome(p, dirty)
                 p.end()
                 return
-            p.drawPixmap(0, 0, bg)
         else:
             p.fillRect(dirty, _c('page_bg', int(self._DIM * t)))
         p.setOpacity(t)
@@ -733,9 +688,14 @@ class ImageViewer(TiltMixin, QWidget):
         if pm is None:
             p.fillPath(path, _c('poster_fallback_bg'))
         elif zoomed:
-            clip = QPainterPath()
-            clip.addRoundedRect(self._stage(), r, r)
-            path = path.intersected(clip)
+            st = self._stage()
+            if rect.contains(st):
+                path = QPainterPath()
+                path.addRoundedRect(st, r, r)
+            else:
+                clip = QPainterPath()
+                clip.addRoundedRect(st, r, r)
+                path = path.intersected(clip)
             p.setClipPath(path)
             p.drawPixmap(rect, pm, QRectF(pm.rect()))
             p.setClipping(False)
@@ -746,8 +706,7 @@ class ImageViewer(TiltMixin, QWidget):
                 p.translate(c)
                 p.scale(s, s)
                 p.translate(-c.x(), -c.y())
-            shadow, art = self._fit_shadow(rect, r), self._fit_art(rect, r)
-            p.drawPixmap(rect.topLeft() - QPointF(_PAD, _PAD), shadow)
+            art = self._fit_art(rect, r)
             if not self._tilt_at_rest():
                 p.setTransform(_tilt_xf(rect, self._tcur[0], self._tcur[1], self._TILT_K), True)
             p.drawPixmap(rect.topLeft(), art)

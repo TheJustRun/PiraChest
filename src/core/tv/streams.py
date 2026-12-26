@@ -194,6 +194,8 @@ async def find_streams(imdb_id: str, media_type: str, season: Optional[int] = No
     providers: list = []
     if title and getattr(settings, "tv_tbhb_enabled", True):
         providers.append(_tbhb(title, year, media_type, season, episode))
+    if title:
+        providers.append(_jellyfin_videos(title, media_type, year))
     if has_imdb:
         base = (getattr(settings, "tv_stream_addon_base", "") or "https://torrentio.strem.fun").rstrip("/")
         providers.append(_stremio_addon(base, imdb_id, media_type, season, episode, "torrentio"))
@@ -309,6 +311,35 @@ async def _stremio_addon(base: str, imdb_id: str, media_type: str, season: Optio
     host = urllib.parse.urlsplit(base).netloc or base
     return _parse_stremio(payload if isinstance(payload, dict) else {}, source_name=source_name,
                           default_indexer=host if source_name == "addon" else "")
+
+
+async def _jellyfin_videos(title: str, media_type: str, year: str) -> list[StreamSource]:
+    from src.core import servers
+
+    if media_type != "movie" or not any(kind == "jellyfin" for kind, _ in servers.configured()):
+        return []
+    items = await asyncio.to_thread(servers.search_videos, title, 10)
+    want = _norm_title(title)
+    want_year = _year4(year)
+    sources: list[StreamSource] = []
+    for item in items:
+        meta = item.metadata or {}
+        kind = str(meta.get("kind") or "").lower()
+        if kind != "movie":
+            continue
+        if want and _norm_title(item.title) != want:
+            continue
+        item_year = meta.get("year")
+        if want_year and item_year and str(item_year) != want_year:
+            continue
+        url = str(meta.get("stream_url") or "")
+        if not url:
+            continue
+        sources.append(StreamSource(
+            source="jellyfin", name=item.title, url=url,
+            headers=dict(meta.get("headers") or {}), indexer="Jellyfin",
+        ))
+    return sources
 
 
 def _parse_stremio(payload: dict, source_name: str = "torrentio",

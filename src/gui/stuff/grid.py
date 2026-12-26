@@ -212,7 +212,7 @@ GRID, LIST = 'grid', 'list'
 
 def play_sfx(name: str) -> None:
     try:
-        from ..settings_page import get_sound_manager
+        from ..pages.settings_page import get_sound_manager
         get_sound_manager().play(name)
     except Exception:
         pass
@@ -228,7 +228,8 @@ _ENTER_MS = 220
 _FADE_MS = 140
 _PRESS_LIFT = 5
 _RADIUS = 6
-_BAR_W = 6
+_BAR_W = 10
+_BAR_HANDLE = 6
 _CAPTION_H = 36
 _CAPTION_GAP = 8
 _WHEEL_PX = 120
@@ -368,9 +369,9 @@ class _SlimBar(QScrollBar):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(self._shade[self._hover or self._drag_off is not None])
-        w, h = self.width(), self.height()
-        rect = QRectF(0, pos, w, handle) if self._vert() else QRectF(pos, 0, handle, h)
-        r = (w if self._vert() else h) / 2
+        rect = (QRectF(0, pos, _BAR_HANDLE, handle) if self._vert()
+                else QRectF(pos, 0, handle, _BAR_HANDLE))
+        r = _BAR_HANDLE / 2
         p.drawRoundedRect(rect, r, r)
 
     def _coord(self, event) -> int:
@@ -1029,6 +1030,9 @@ class _PosterView(Wave, QAbstractScrollArea):
     def showEvent(self, event) -> None:
         self._dpr = self.devicePixelRatioF()
         super().showEvent(event)
+        if self._entries:
+            self._sync(True)
+            self.viewport().update()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

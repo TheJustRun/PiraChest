@@ -9,6 +9,7 @@ winrt-Windows.Media==4!10.0.28000.2705; sys_platform == "win32"
 winrt-Windows.Media.Playback==4!10.0.28000.2705; sys_platform == "win32"
 winrt-Windows.Storage.Streams==4!10.0.28000.2705; sys_platform == "win32"
 
+qrcode==8.2
 httpx==0.28.1
 requests==2.34.2
 certifi

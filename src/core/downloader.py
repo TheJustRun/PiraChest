@@ -640,6 +640,8 @@ class _Segment:
 
 def new_session(connections: int, headers: Optional[dict] = None) -> Any:
     import requests
+    from src.core.net import ensure_requests_guard
+    ensure_requests_guard()
     from requests.adapters import HTTPAdapter
 
     class _Adapter(HTTPAdapter):
@@ -713,6 +715,8 @@ def _probe_once(session: Any, url: str, timeout: float) -> Probe:
 
 def probe(session: Any, url: str, timeout: float = 20.0) -> Probe:
     import requests
+    from src.core.net import ensure_requests_guard
+    ensure_requests_guard()
     _check_url(url)
     for attempt in range(3):
         try:
@@ -879,13 +883,21 @@ class SegmentedDownload:
             speed = instant if speed == 0 else speed * 0.6 + instant * 0.4
             last_t, last_n = now, n
             if self._on_progress:
-                self._on_progress(n, self.total, speed)
+                self._safe_progress(n, self.total, speed)
             if now - saved >= 2.0:
                 saved = now
                 self._save_record()
         if self._on_progress:
             n = self._bytes()
-            self._on_progress(n, self.total or n, 0.0)
+            self._safe_progress(n, self.total or n, 0.0)
+
+    def _safe_progress(self, n: int, total: int, speed: float) -> None:
+        try:
+            self._on_progress(n, total, speed)
+        except Exception:
+            # A dead/tearing-down UI callback must never kill the supervisor
+            # thread and leave the worker threads without a monitor.
+            logger.debug("segmented download progress callback failed", exc_info=True)
 
     def _steal(self) -> Optional[_Segment]:
         with self._lock:
@@ -923,6 +935,8 @@ class SegmentedDownload:
 
     def _fetch(self, seg: _Segment, f) -> None:
         import requests
+        from src.core.net import ensure_requests_guard
+        ensure_requests_guard()
         stream = seg.end < 0
         attempt = 0
         while stream or seg.pos <= seg.end:
@@ -1598,7 +1612,7 @@ class DownloadManager(QObject):
         try:
             (self._owner.pop(handle, None) or self._ses).remove_torrent(handle, lt.session.delete_files if files else 0)
         except Exception:
-            pass
+            logger.debug('Ignored exception', exc_info=True)
 
     def _release(self, iid: str, handle) -> None:
         self._closing.discard(iid)
@@ -1631,7 +1645,7 @@ class DownloadManager(QObject):
         try:
             handle.save_resume_data(lt.save_resume_flags_t.flush_disk_cache | lt.save_resume_flags_t.save_info_dict | lt.save_resume_flags_t.only_if_modified)
         except Exception:
-            pass
+            logger.debug('Ignored exception', exc_info=True)
 
 
     def _new(self, start: bool = True, **fields_: Any) -> str:
@@ -2210,7 +2224,7 @@ class DownloadManager(QObject):
             handle.set_max_uploads(-1)
             handle.set_priority(min(255, item.priority + (128 if item.category == "repacks" else 0)))
         except Exception:
-            pass
+            logger.debug('Ignored exception', exc_info=True)
 
     def _enforce_bind(self) -> None:
         alive = NET.bind_alive()
@@ -2832,6 +2846,8 @@ class DownloadManager(QObject):
 
     def _resolve_torrent(self, name: str) -> str:
         import requests
+        from src.core.net import ensure_requests_guard
+        ensure_requests_guard()
         if name.startswith("magnet:"):
             return name
         if os.path.isfile(name):
@@ -3050,7 +3066,7 @@ def _benchmark_process_rss() -> int | None:
         import psutil
         return int(psutil.Process().memory_info().rss)
     except Exception:
-        pass
+        logger.debug('Ignored exception', exc_info=True)
     if os.name != "nt":
         return None
     try:
@@ -3079,7 +3095,7 @@ def _benchmark_process_rss() -> int | None:
         if get_memory(ctypes.windll.kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
             return int(counters.WorkingSetSize)
     except Exception:
-        pass
+        logger.debug('Ignored exception', exc_info=True)
     return None
 
 

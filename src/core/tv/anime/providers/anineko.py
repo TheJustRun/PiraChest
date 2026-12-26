@@ -3,10 +3,9 @@ from typing import Any, Optional
 from urllib.parse import quote, urlparse
 
 from ..anime_backend import (
-    attr, build_titles, decode_entities, episode_meta, expected_count,
-    fetch_html, find_top_slugs, get_prequel_offset, select_series, strip_tags,
-    get_media, get_entry as get, set_entry as cache_set, is_fresh, SHOW_IDENTITY_TTL,
+    attr, decode_entities, fetch_html, find_top_slugs, strip_tags,
 )
+from . import provider_kit as kit
 
 BASE = "https://anineko.to"
 
@@ -137,83 +136,20 @@ async def scrape_episode_watch(series_slug: str, ep_slug: str, audio: str) -> li
 
 
 async def resolve_series(anilist_id: Any, ctx: Optional[dict] = None) -> dict:
-    ctx = ctx or {}
-    cache_key = f"np:anineko:{anilist_id}"
-    cached = get(cache_key)
-    if is_fresh(cached):
-        return cached["data"]
-
-    media = ctx.get("media") or await get_media(anilist_id)
-    titles = build_titles(media, ctx.get("anizip"))
-    candidates = await find_top_slugs(titles, search)
-    expected = expected_count(media, ctx.get("anizip"), ctx.get("jikanEps"))
-    try:
-        offset = await get_prequel_offset(anilist_id)
-    except Exception:
-        offset = 0
-
-    selected = await select_series(candidates, scrape_series, expected, (media or {}).get("status"), offset)
-    if not selected:
-        raise RuntimeError(f"AniNeko match not found for AniList {anilist_id}")
-
-    data = {"slug": selected["slug"], "title": selected["title"], "mode": selected["mode"], "offset": offset, "score": selected["score"]}
-    cache_set(cache_key, data, SHOW_IDENTITY_TTL)
-    return data
-
-
-def _build_episode_lists(anilist_id: Any, series: dict, provider_episodes: list[dict], ctx: dict) -> dict:
-    sub, dub = [], []
-    for src in provider_episodes:
-        number = src["number"] - series["offset"] if series["mode"] == "offset" else src["number"]
-        if number < 1:
-            continue
-        meta = episode_meta(number, ctx)
-        base = {
-            "number": number,
-            "title": meta["title"] or src.get("title") or f"Episode {number}",
-            "duration": meta["duration"],
-            "filler": meta["filler"],
-            "uncensored": meta["uncensored"],
-            "description": meta["description"],
-            "image": meta["image"],
-            "airDate": meta["airDate"],
-            "sourceNumber": src["number"],
-        }
-        if src["hasSub"]:
-            sub.append({"id": f"watch/anineko/{anilist_id}/sub/anineko-{number}", **base, "audio": "sub"})
-        if src["hasDub"]:
-            dub.append({"id": f"watch/anineko/{anilist_id}/dub/anineko-{number}", **base, "audio": "dub"})
-    return {"sub": sub, "dub": dub}
+    return await kit.resolve_series(
+        anilist_id, ctx, provider="anineko", label="AniNeko",
+        search=lambda titles: find_top_slugs(titles, search),
+        scrape_series=scrape_series,
+    )
 
 
 async def get_episodes(anilist_id: Any, ctx: Optional[dict] = None) -> dict:
-    ctx = ctx or {}
-    media = ctx.get("media") or await get_media(anilist_id)
-    local_ctx = {**ctx, "media": media}
-    series = await resolve_series(anilist_id, local_ctx)
-    episodes = await scrape_series(series["slug"])
-    return {
-        "meta": {
-            "id": series["slug"],
-            "title": series["title"],
-            "source": "anineko",
-            "matchScore": round(series["score"], 3),
-            "numbering": series["mode"],
-            "episodeOffset": series["offset"] if series["mode"] == "offset" else 0,
-        },
-        "episodes": _build_episode_lists(anilist_id, series, episodes, local_ctx),
-    }
+    return await kit.episodes_payload(anilist_id, ctx, provider="anineko", resolve=resolve_series, scrape_series=scrape_series)
 
 
 async def get_watch(anilist_id: Any, audio: str, ep_num: Any, ctx: Optional[dict] = None) -> dict:
     ctx = ctx or {}
     series = await resolve_series(anilist_id, ctx)
-    provider_ep = int(ep_num) + series["offset"] if series["mode"] == "offset" else int(ep_num)
+    provider_ep = kit.provider_episode(ep_num, series)
     streams = await scrape_episode_watch(series["slug"], f"ep-{provider_ep}", audio)
-    return {
-        "anilistId": int(anilist_id),
-        "episode": int(ep_num),
-        "providerEpisode": provider_ep,
-        "audio": audio,
-        "streams": streams,
-    }
+    return kit.watch_payload(anilist_id, ep_num, audio, provider_ep, streams)

@@ -4,11 +4,12 @@ import logging
 import math
 import os
 import time
+from collections import deque
 from contextlib import suppress
 from functools import lru_cache
 
 from PySide6.QtCore import QAbstractItemModel, QByteArray, QEvent, QModelIndex, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QFont, QFontMetrics, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QFont, QFontMetrics, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QKeySequence, QShortcut
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QScrollArea,
@@ -25,6 +26,7 @@ from src.core.downloader import (
 )
 from src.core.theme import apply_slot_icon_theme, apply_tool_button_theme, palette, scroll_area_qss, themed_icon, to_color, resolve_icon_color
 from src.core.translations import register_locale_refresh, tr
+from src.gui.design import after_paint as _after_paint, font as _font, mix as _mix, toast
 
 logger = logging.getLogger(__name__)
 
@@ -57,16 +59,6 @@ def _qc(value: str, alpha: float | None = None) -> QColor:
 
 def _pal(key: str, alpha: float | None = None) -> QColor:
     return _qc(palette()[key], alpha)
-
-
-def _mix(c1: QColor, c2: QColor, t: float) -> QColor:
-    t = max(0.0, min(1.0, t))
-    return QColor(
-        round(c1.red() * (1 - t) + c2.red() * t),
-        round(c1.green() * (1 - t) + c2.green() * t),
-        round(c1.blue() * (1 - t) + c2.blue() * t),
-        max(0, min(255, round(c1.alpha() * (1 - t) + c2.alpha() * t))),
-    )
 
 
 _FALLBACK = {
@@ -104,7 +96,7 @@ def _download_title(item) -> str:
 
             return display_title(name)
         except Exception:
-            pass
+            logger.debug('Ignored exception', exc_info=True)
     return name
 
 
@@ -112,13 +104,6 @@ def _is_hidden_component(item) -> bool:
     if item.state != DLState.completed:
         return False
     return str(getattr(item, "category", "") or "") == "youtube" and str(item.game_name or "").startswith("Required components")
-
-
-def _font(base: QFont, px: int, weight=QFont.Weight.Normal) -> QFont:
-    font = QFont(base)
-    font.setPixelSize(px)
-    font.setWeight(weight)
-    return font
 
 
 def _text(p: QPainter, rect: QRectF, text: str, font: QFont, color: QColor, align=_LEFT) -> None:
@@ -173,9 +158,11 @@ def _reveal(path: str, select: bool = False) -> None:
     host.reveal_path(path, select or os.path.isfile(path))
 
 
-def _toast(parent, kind: str, title: str, content: str = "", duration: int = 2500) -> None:
-    getattr(InfoBar, kind)(title=title, content=content, orient=Qt.Orientation.Horizontal, isClosable=True,
-                           position=InfoBarPosition.TOP_RIGHT, duration=duration, parent=parent)
+def _toast(parent, kind: str, title: str, content: str = '', duration: int = 2500) -> None:
+    toast(parent, kind, title, content, duration)
+
+
+
 
 
 def _torrent_paths(event) -> list[str]:
@@ -401,6 +388,7 @@ class DownloadItemWidget(QWidget):
         self._want: dict[str, bool] = {}
         self.setFixedHeight(_ROW_H)
         self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         base = self.font()
         self._f_title = _font(base, 14, QFont.Weight.DemiBold)
         self._f_meta = _font(base, 12)
@@ -605,6 +593,39 @@ class DownloadItemWidget(QWidget):
         self.update()
         super().leaveEvent(e)
 
+    def _available(self, name: str) -> bool:
+        return self._want.get(name, False) and self._buttons[name].isEnabled()
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key.Key_Delete and not e.isAutoRepeat():
+            name = "cancel" if self._want.get("cancel") else "remove"
+        elif e.key() == Qt.Key.Key_Space and not e.isAutoRepeat():
+            name = "pause" if self._want.get("pause") else "resume"
+        elif e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            return self.clicked.emit(self.item_id)
+        else:
+            return super().keyPressEvent(e)
+        if self._available(name):
+            self._buttons[name].click()
+
+    def build_menu(self) -> RoundMenu:
+        menu = RoundMenu(parent=self)
+        for name in ("pause", "resume", "retry", "open_file", "folder", "settings", "cancel", "remove"):
+            if self._available(name):
+                button = self._buttons[name]
+                action = Action(button.toolTip())
+                action.triggered.connect(lambda _=False, b=button: b.click())
+                menu.addAction(action)
+        menu.addSeparator()
+        copy = Action(tr("files.copy_name"))
+        title = self._v.get("title", "")
+        copy.triggered.connect(lambda _=False: QGuiApplication.clipboard().setText(title))
+        menu.addAction(copy)
+        return menu
+
+    def contextMenuEvent(self, e):
+        self.build_menu().exec(e.globalPos())
+
     def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton and e.position().x() < 30:
             self._down = True
@@ -654,6 +675,9 @@ class _ReorderList(QScrollArea):
         row.drag_finished.connect(self._end)
 
     def remove_row(self, row: DownloadItemWidget) -> None:
+        if row is self._drag:
+            self._drag = None
+            self._line.hide()
         if row in self._rows:
             self._rows.remove(row)
             self._lay.removeWidget(row)
@@ -872,10 +896,10 @@ class AddTorrentDialog(MessageBoxBase):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._chosen = ""
+        self._chosen: list[str] = []
         self.viewLayout.addWidget(SubtitleLabel(tr("download.add_torrent"), self))
         zone = _DropZone(self)
-        zone.files_dropped.connect(lambda paths: self._choose(paths[0]))
+        zone.files_dropped.connect(self._choose)
         zone.browse_requested.connect(self._browse)
         self.viewLayout.addWidget(zone)
         self.viewLayout.addSpacing(6)
@@ -894,21 +918,28 @@ class AddTorrentDialog(MessageBoxBase):
         self.yesButton.setText(tr("download.add"))
         self.cancelButton.setText(tr("download.cancel"))
         self.widget.setMinimumWidth(460)
+        clip = (QGuiApplication.clipboard().text() or "").strip()
+        if clip.lower().startswith(("magnet:", "http://", "https://")) and len(clip.split()) == 1:
+            if clip.lower().startswith("magnet:") or clip.lower().split("?")[0].split("#")[0].endswith(".torrent"):
+                self._link.setText(clip)
+                self._link.selectAll()
+        self._link.setFocus()
 
-    def _choose(self, path: str) -> None:
-        self._chosen = path
+    def _choose(self, paths: list) -> None:
+        self._chosen = list(paths)
         self._link.clear()
         self.accept()
 
     def _browse(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, tr("download.browse_torrent_file"), "", tr("download.torrent_file_filter"))
-        if path:
-            self._choose(path)
+        paths, _ = QFileDialog.getOpenFileNames(self, tr("download.browse_torrent_file"), "", tr("download.torrent_file_filter"))
+        if paths:
+            self._choose(paths)
 
     def accept(self) -> None:
         link = self._link.text().strip()
         if self._chosen:
-            self.torrent_file_chosen.emit(self._chosen)
+            for path in self._chosen:
+                self.torrent_file_chosen.emit(path)
         elif link.lower().startswith("magnet:") or (link.lower().startswith(("http://", "https://")) and link.lower().split("?")[0].split("#")[0].endswith(".torrent")):
             self.magnet_submitted.emit(link)
         elif link.lower().startswith(("http://", "https://")):
@@ -1241,6 +1272,26 @@ class _Table(QTreeWidget):
         self.setUpdatesEnabled(True)
 
 
+def _thin(points: list, width: float) -> list:
+    """Keep each 2px column's lowest and highest point, so spikes survive with far less to draw."""
+    if len(points) <= width:
+        return points
+    columns: dict[int, list] = {}
+    for i, pt in enumerate(points):
+        key = int(pt.x() // 2)
+        col = columns.get(key)
+        if col is None:
+            columns[key] = [i, i]
+        elif pt.y() < points[col[0]].y():
+            col[0] = i
+        elif pt.y() > points[col[1]].y():
+            col[1] = i
+    keep = {0, len(points) - 1}
+    for low, high in columns.values():
+        keep.update((low, high))
+    return [points[i] for i in sorted(keep)]
+
+
 class _Graph(QWidget):
     _GAP = 3.0
 
@@ -1302,6 +1353,7 @@ class _Graph(QWidget):
             for seg in segs:
                 if len(seg) < 2:
                     continue
+                seg = _thin(seg, plot.width())
                 line = QPainterPath(seg[0])
                 for pt in seg[1:]:
                     line.lineTo(pt)
@@ -1853,7 +1905,9 @@ class DownloadManagerPage(QWidget):
         self.setStyleSheet("background: transparent;")
         self.setAcceptDrops(True)
         self._manager = manager
-        self._filelist_thread = None
+        self._filelist_threads: set = set()
+        self._add_queue: deque = deque()
+        self._add_busy = False
         self._rows: dict[str, DownloadItemWidget] = {}
         self._selected = ""
         self._pending: set[str] = set()
@@ -1921,6 +1975,9 @@ class DownloadManagerPage(QWidget):
         root.addWidget(self._split, 1)
         self._apply_theme()
         qconfig.themeChanged.connect(self._on_theme)
+        escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        escape.activated.connect(self._panel.hide)
 
         manager.item_added.connect(self._on_added)
         manager.item_updated.connect(self._on_updated)
@@ -1957,7 +2014,7 @@ class DownloadManagerPage(QWidget):
         self._stats.retranslate()
         self._empty.retranslate()
         self._pending.update(self._rows)
-        QTimer.singleShot(0, self._flush_updates)
+        _after_paint(self._flush_updates)
 
 
     def _insert(self, item: DownloadItem) -> None:
@@ -2152,21 +2209,37 @@ class DownloadManagerPage(QWidget):
         from .repacks_page import _FileListFetchThread, send_to_external_torrent_client
         if send_to_external_torrent_client(source, parent=self.window()):
             return
-        if self._filelist_thread is not None and self._filelist_thread.isRunning():
-            _toast(self.window(), "warning", tr("download.loading_file_list"), duration=2000)
+        if self._add_busy:
+            if (source, source_label) not in self._add_queue:
+                self._add_queue.append((source, source_label))
+            _toast(self.window(), "info", tr("download.loading_file_list"), self._display_name(source), 2000)
             return
+        self._add_busy = True
         name = self._display_name(source)
         thread = _FileListFetchThread(self._manager, source, None)
-        thread.finished_ok.connect(lambda files: self._on_file_list(source, files, name, source_label))
-        thread.finished_err.connect(lambda err: (logger.error("File list failed: %s", err), self._queue(source, None, name, source_label)))
-        thread.finished.connect(self._on_thread_done)
-        self._filelist_thread = thread
+        thread.finished_ok.connect(lambda files: self._finish_add(lambda: self._on_file_list(source, files, name, source_label)))
+        thread.finished_err.connect(lambda err: (logger.error("File list failed: %s", err),
+                                                 self._finish_add(lambda: self._queue(source, None, name, source_label))))
+        thread.finished.connect(lambda t=thread: self._on_thread_done(t))
+        self._filelist_threads.add(thread)
         thread.start()
 
-    def _on_thread_done(self) -> None:
-        thread, self._filelist_thread = self._filelist_thread, None
-        if thread is not None:
-            thread.deleteLater()
+    def _finish_add(self, step) -> None:
+        try:
+            step()
+        finally:
+            self._add_busy = False
+            QTimer.singleShot(0, self._next_add)
+
+    def _next_add(self) -> None:
+        if self._add_queue and not self._add_busy:
+            self._start_selective_add(*self._add_queue.popleft())
+            if not self._add_busy:
+                QTimer.singleShot(0, self._next_add)
+
+    def _on_thread_done(self, thread) -> None:
+        self._filelist_threads.discard(thread)
+        thread.deleteLater()
 
     def _on_file_list(self, source: str, files: list, name: str, label: str | None) -> None:
         if not files:

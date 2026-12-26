@@ -232,12 +232,6 @@ def _normalize_token(token: str) -> str:
     token = re.sub(r"[^a-z0-9_]", "", token)
     return token
 
-def _normalize_token_v2(token: str) -> str:
-    token = token.lower().strip()
-    token = re.sub(r"[-\s]+", "_", token)
-    token = re.sub(r"[^a-z0-9_]", "", token)
-    return token
-
 _KNOWN_PROVIDERS_NORM: dict[str, str] = {
     "no_intro": "No-Intro",
     "redump": "Redump",
@@ -265,7 +259,7 @@ _KNOWN_PROVIDERS_NORM: dict[str, str] = {
 }
 
 def _extract_provider(raw: str) -> str:
-    token = _normalize_token_v2(raw)
+    token = _normalize_token(raw)
     if token in _KNOWN_PROVIDERS_NORM:
         return _KNOWN_PROVIDERS_NORM[token]
     for provider_key in _KNOWN_PROVIDERS_NORM:
@@ -401,7 +395,7 @@ def classify_torrent_name(torrent_name: str) -> Classification:
 
     _expanded: list[tuple[int, str]] = []
     for _orig_idx, _orig_part in enumerate(console_parts):
-        _sub = _normalize_token_v2(_orig_part)
+        _sub = _normalize_token(_orig_part)
         for _subtoken in _sub.split("_"):
             if _subtoken:
                 _expanded.append((_orig_idx, _subtoken))
@@ -478,7 +472,7 @@ def classify_torrent_name(torrent_name: str) -> Classification:
                 variant_parts=tuple(leftover_parts),
             )
 
-    combined = "_".join(_normalize_token_v2(p) for p in console_parts)
+    combined = "_".join(_normalize_token(p) for p in console_parts)
     return Classification(
         provider=provider,
         console=combined.replace("_", " ").title(),

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from typing import Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -18,16 +17,11 @@ from src.core.minerva import database as db
 from src.core.theme import accent_icon, legible_text, palette, register_theme_refresh, themed_icon
 from src.core.translations import register_locale_refresh, tr
 from src.core.worker import submit, wrap_callback
+from src.gui.design import clean_query as _clean_query
 
 logger = logging.getLogger(__name__)
 
 PAGE_SIZE = 30
-SEARCH_DEBOUNCE_MS = 350
-
-
-def _clean_query(text: str) -> str:
-    value = re.sub(r'\s+', ' ', str(text or '')).strip()
-    return value.strip('"\'.,;:!?()[]{}<>')
 
 
 def get_all_consoles() -> list[str]:
@@ -281,10 +275,6 @@ class MinervaPage(QWidget):
         self._card_pool: list[RomCardWidget] = []
         self._ui_ready = False
         self._pending_calls: list[tuple[str, tuple, dict]] = []
-        self._search_timer = QTimer(self)
-        self._search_timer.setSingleShot(True)
-        self._search_timer.setInterval(SEARCH_DEBOUNCE_MS)
-        self._search_timer.timeout.connect(self._on_search)
         self._status_timer = QTimer(self)
         self._status_timer.setSingleShot(True)
         self._status_timer.setInterval(6000)
@@ -335,7 +325,7 @@ class MinervaPage(QWidget):
         self._search_input.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._search_input.returnPressed.connect(self._on_search_now)
         self._search_input.searchSignal.connect(lambda *_: self._on_search_now())
-        self._search_input.textChanged.connect(lambda *_: self._search_timer.start())
+        self._search_input.clearSignal.connect(self._on_search_now)
         from src.gui.stuff.search_history import attach as attach_search_history
         attach_search_history(self._search_input, 'minerva', lambda _text: self._on_search_now())
         row1.addWidget(self._search_input, 3)
@@ -441,7 +431,6 @@ class MinervaPage(QWidget):
             self._shortcuts.append(sc)
 
         register_theme_refresh(self, self._apply_theme)
-        self._apply_locale()
         register_locale_refresh(self, self._apply_locale)
 
 
@@ -573,7 +562,6 @@ class MinervaPage(QWidget):
         self._on_filter_change()
 
     def _on_search_now(self) -> None:
-        self._search_timer.stop()
         self._on_search()
 
     def _on_source_change(self) -> None:
@@ -594,7 +582,6 @@ class MinervaPage(QWidget):
         self.sync_model()
 
     def _reset_filters(self) -> None:
-        self._search_timer.stop()
         for w in (self._search_input, self._source_filter, self._console_filter, self._variant_filter):
             w.blockSignals(True)
         self._search_input.clear()
@@ -689,7 +676,6 @@ class MinervaPage(QWidget):
         self._card_pool.clear()
 
     def hideEvent(self, event) -> None:
-        self._search_timer.stop()
         self._unload_cards()
         self._unloaded = True
         super().hideEvent(event)

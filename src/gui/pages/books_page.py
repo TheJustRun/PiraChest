@@ -20,7 +20,6 @@ from qfluentwidgets import (
 from qfluentwidgets import FlowLayout as QFlowLayout
 
 from src.core.artwork import images
-from src.core.books.books import annas as anna_manager
 from src.core.books.books.common import BookItem, DownloadCancelled, default_downloads_dir
 from src.core.books.comics import getcomics as comics_manager
 from src.core.books.manga import manager as manga_manager
@@ -31,6 +30,7 @@ from src.core.theme import (
     apply_pivot_theme, apply_tool_button_theme, fade_in, palette, register_theme_refresh,
     resolve_icon_color, themed_icon, to_color,
 )
+from src.gui.design import after_paint as _after_paint, clean_query as _clean_query
 from src.core.translations import register_locale_refresh, tr
 from src.core.worker import cancel, submit
 from .home_page import AccentColorMixin, DetailsViewMixin, MediaPageBase
@@ -40,19 +40,21 @@ from .repacks_page import (
     bind_enter, build_selective_entries_from_torrent, join_tags, make_tag_chip, make_tag_pill,
     partition_resolved, render_description_html, show_tag_menu, split_tags, toggled_tags,
 )
-from .stuff.grid import BusyRing, PosterGrid, ViewModeButton, attrs_subtitle
-from .stuff.image_view import TiltCover
+from ..stuff.grid import BusyRing, PosterGrid, ViewModeButton, attrs_subtitle
+from ..stuff.image_view import TiltCover
 from .tv_page import _suggest_genres
+
+# The Books tab and its Library Genesis backend are switched off; Manga and Comics are not affected.
+# Set to True to bring them back.
+BOOKS_ENABLED = False
+libgen_manager = None
+if BOOKS_ENABLED:
+    from src.core.books.books import libgen as libgen_manager
 
 logger = logging.getLogger(__name__)
 
 _TAG_QUERY_RE = re.compile(r'^\s*tags?\s*[:\uff1a]\s*(.*)$', re.IGNORECASE | re.DOTALL)
 _GENRE_QUERY_RE = re.compile(r'^\s*(?:tags?|genres?)\s*[:\uff1a]\s*(.*)$', re.IGNORECASE | re.DOTALL)
-
-
-def _clean_query(text: str) -> str:
-    value = re.sub(r'\s+', ' ', str(text or '')).strip()
-    return value.strip('"\'.,;:!?()[]{}<>')
 
 
 def _parse_tag_query(text: str):
@@ -429,7 +431,7 @@ class MangaDetailsView(DetailsViewMixin, QWidget):
         register_locale_refresh(self, self._apply_locale)
 
     def _deferred_apply_open_btn_style(self) -> None:
-        QTimer.singleShot(0, self._apply_open_btn_style)
+        _after_paint(self._apply_open_btn_style)
 
     def _apply_locale(self, *_) -> None:
         self._back_btn.setText(tr('books.back_to_grid'))
@@ -564,7 +566,7 @@ class MangaDetailsView(DetailsViewMixin, QWidget):
             self._tags_layout.addWidget(pill)
             self._tag_widgets.append(pill)
         if self._tag_widgets:
-            QTimer.singleShot(0, self._tags_layout.update)
+            _after_paint(self._tags_layout.update)
 
         self._render_chapters()
 
@@ -730,11 +732,6 @@ class MangaBrowserTab(MediaPageBase):
         self._details_cache: "OrderedDict[str, MangaEntry]" = OrderedDict()
         self._current_details_key: str | None = None
 
-        self._search_timer = QTimer(self)
-        self._search_timer.setSingleShot(True)
-        self._search_timer.setInterval(400)
-        self._search_timer.timeout.connect(self._on_search)
-
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(10)
@@ -753,7 +750,6 @@ class MangaBrowserTab(MediaPageBase):
         bind_enter(self._search_edit, self._on_search)
         self._search_edit.searchSignal.connect(self._on_search)
         self._search_edit.clearSignal.connect(self._on_search)
-        self._search_edit.textChanged.connect(self._on_search_text_changed)
         from src.gui.stuff.search_history import attach as attach_search_history
         attach_search_history(self._search_edit, 'books', lambda _text: self._on_search())
         header_row.addWidget(self._search_edit)
@@ -899,7 +895,6 @@ class MangaBrowserTab(MediaPageBase):
 
     def hideEvent(self, e) -> None:
         super().hideEvent(e)
-        self._search_timer.stop()
         self.cancel_random()
         if self._task_id is not None:
             cancel(self._task_id)
@@ -962,14 +957,7 @@ class MangaBrowserTab(MediaPageBase):
         self._sort.setCurrentIndex(max(0, self._sort.findData(target)))
         self._sort.blockSignals(False)
 
-    def _on_search_text_changed(self, text: str) -> None:
-        if _parse_tag_query(text) is not None:
-            self._search_timer.stop()
-            return
-        self._search_timer.start()
-
     def _on_search(self) -> None:
-        self._search_timer.stop()
         text = self._search_edit.text()
         tags = _parse_tag_query(text)
         if tags is not None:
@@ -1042,7 +1030,6 @@ class MangaBrowserTab(MediaPageBase):
         self._tag_ids = list(ids)
         self._tag_missing = list(missing)
         self._query = ''
-        self._search_timer.stop()
         self._search_edit.blockSignals(True)
         self._search_edit.setText('tag:' + ', '.join(join_tags(found, self._tag_excl)))
         self._search_edit.blockSignals(False)
@@ -1199,7 +1186,7 @@ class MangaBrowserTab(MediaPageBase):
             out = {t.lower() for t in self._tag_excl}
             entries = [e for e in entries if not out.intersection(t.strip().lower() for t in e.tags)]
             if result.entries and not entries and self._has_more:
-                QTimer.singleShot(0, self._on_near_bottom)
+                _after_paint(self._on_near_bottom)
         self._grid.add_entries(entries)
         self._set_status(tr('books.manga_no_results', default='No manga found') if page == 1 and not entries and not self._has_more else '')
 
@@ -1328,7 +1315,6 @@ class MangaBrowserTab(MediaPageBase):
         self._switch_stack_animated(self._grid)
 
     def shutdown(self) -> None:
-        self._search_timer.stop()
         self.cancel_random()
         if self._tag_ticket is not None:
             cancel(self._tag_ticket)
@@ -1340,7 +1326,7 @@ class MangaBrowserTab(MediaPageBase):
         self._grid.clear()
 
 
-SOURCES = {'anna': "Anna's Archive", 'getcomics': 'GetComics'}
+SOURCES = {'libgen': 'Library Genesis', 'getcomics': 'GetComics'}
 SORTS = [
     ('relevance', 'books.manga_sort_relevance'),
     ('newest', 'books.manga_sort_new'),
@@ -1452,6 +1438,8 @@ class BookDownloadBridge(QObject):
 
     def download(self, book: BookItem, source: dict | None = None, file_ids: list[int] | None = None,
                  save_dir: str = '') -> str:
+        if book.source != 'getcomics' and not BOOKS_ENABLED:
+            raise RuntimeError(tr('books.coming_soon_content'))
         existing = self._item_by_key.get(book.key)
         if existing:
             return existing
@@ -1477,7 +1465,7 @@ class BookDownloadBridge(QObject):
             item_id = self._download_manager.add_external(
                 game_name=book.title or 'Book', console='', source=SOURCES.get(book.source, book.source),
                 category='books')
-            resolver = anna_manager.download_book
+            resolver = libgen_manager.download_book
         job = _BookRunnable(self._signals, self, book, item_id, resolver)
         self._jobs[book.key] = job
         self._item_by_key[book.key] = item_id
@@ -1539,7 +1527,7 @@ class BookDownloadButton(PrimaryPushButton):
         if book and book.source == 'getcomics':
             available = bool(book.extra.get('download_sources'))
         else:
-            available = bool(book and (book.md5 or book.isbn or
+            available = bool(book and (book.md5 or
                                        str(book.download or '').startswith(('http', '/'))))
         busy = bool(book and self._bridge.is_active(book.key))
         self.setEnabled(available and not busy)
@@ -1551,7 +1539,7 @@ class BookDownloadButton(PrimaryPushButton):
             tip = tr('comics.no_download_sources', default='No download links were found for this comic.')
         else:
             tip = tr('books.download_unavailable',
-                     default="This record has no public download. Open the book page on Anna's Archive.")
+                     default='This record has no public download. Open the book page on Library Genesis.')
         self.setToolTip(tip)
 
     def _start(self) -> None:
@@ -1847,7 +1835,7 @@ class BookDetailsView(DetailsViewMixin, QWidget):
             self._tags_layout.addWidget(pill)
             shown_tags = True
         if shown_tags:
-            QTimer.singleShot(0, self._tags_layout.update)
+            _after_paint(self._tags_layout.update)
         self._tags_header.setVisible(shown_tags)
         self._tags_box.setVisible(shown_tags)
 
@@ -1887,11 +1875,6 @@ class BooksBrowserTab(MediaPageBase):
         self._current_key = None
         self._failed = False
 
-        self._search_timer = QTimer(self)
-        self._search_timer.setSingleShot(True)
-        self._search_timer.setInterval(450)
-        self._search_timer.timeout.connect(self._on_search)
-
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(10)
@@ -1910,12 +1893,11 @@ class BooksBrowserTab(MediaPageBase):
         bind_enter(self._search, self._on_search)
         self._search.searchSignal.connect(self._on_search)
         self._search.clearSignal.connect(self._on_search)
-        self._search.textChanged.connect(lambda _t: self._search_timer.start())
         row.addWidget(self._search)
 
         self._sort = self._combo([(k, tr(v)) for k, v in SORTS], 'relevance')
-        self._language = self._combo([('', tr('books.any_language')), *anna_manager.LANGUAGES.items()], '')
-        self._format = self._combo([('', tr('books.any_format')), *[(f, f) for f in anna_manager.FORMATS]], '')
+        self._language = self._combo([('', tr('books.any_language')), *libgen_manager.LANGUAGES.items()], '')
+        self._format = self._combo([('', tr('books.any_format')), *[(f, f) for f in libgen_manager.FORMATS]], '')
         for i, widget in enumerate((self._sort, self._language, self._format), start=1):
             row.insertWidget(i, widget)
         row.insertStretch(4, 1)
@@ -1969,7 +1951,6 @@ class BooksBrowserTab(MediaPageBase):
 
     def hideEvent(self, e) -> None:
         super().hideEvent(e)
-        self._search_timer.stop()
         if self._task_id is not None:
             cancel(self._task_id)
             self._task_id = None
@@ -2002,7 +1983,6 @@ class BooksBrowserTab(MediaPageBase):
         self._refresh_btn.setToolTip(tr('repacks.refresh_tooltip'))
 
     def _on_search(self) -> None:
-        self._search_timer.stop()
         query = re.sub(r'\s+', ' ', self._search.text() or '').strip().strip('"\'.,;:!?')
         if query == self._query and not self._failed:
             return
@@ -2034,10 +2014,10 @@ class BooksBrowserTab(MediaPageBase):
         fmt = str(self._format.currentData() or '')
         query = self._query
         if query:
-            fn = lambda: anna_manager.search(query, page, sort, [language] if language else None,
-                                             [fmt] if fmt else None, use_cache)
+            fn = lambda: libgen_manager.search(query, page, sort, [language] if language else None,
+                                               [fmt] if fmt else None, use_cache)
         else:
-            fn = lambda: anna_manager.browse(page, sort or 'newest_added', use_cache)
+            fn = lambda: libgen_manager.browse(page, sort or 'newest_added', use_cache)
         self._task_id = submit(fn, args=(), on_done=lambda result: self._on_page(gen, page, result),
                                on_error=lambda message: self._on_error(gen, page, message))
 
@@ -2090,7 +2070,7 @@ class BooksBrowserTab(MediaPageBase):
             self._details_cache.move_to_end(key)
             self._details.show_details(cached)
             return
-        manager = anna_manager
+        manager = libgen_manager
         self._details_task_id = submit(
             manager.details_for_entry, args=(book,),
             on_done=lambda details: self._on_details(key, details),
@@ -2101,7 +2081,7 @@ class BooksBrowserTab(MediaPageBase):
             return
         self._details_task_id = None
         if details is None:
-            self._details.show_details(BookItem(id='missing', source='anna',
+            self._details.show_details(BookItem(id='missing', source='libgen',
                                                 title=tr('books.not_found', default='Book not found')))
             return
         self._details_cache[key] = details
@@ -2115,7 +2095,7 @@ class BooksBrowserTab(MediaPageBase):
             return
         self._details_task_id = None
         logger.warning('Book details failed: %s', message)
-        self._details.show_details(BookItem(id='error', source='anna',
+        self._details.show_details(BookItem(id='error', source='libgen',
                                             title=tr('books.failed_to_load', default='Could not load book details')))
 
     def _show_grid(self) -> None:
@@ -2126,7 +2106,6 @@ class BooksBrowserTab(MediaPageBase):
         self._switch_stack_animated(self._grid)
 
     def shutdown(self) -> None:
-        self._search_timer.stop()
         if self._task_id is not None:
             cancel(self._task_id)
         if self._details_task_id is not None:
@@ -2191,11 +2170,6 @@ class ComicsBrowserTab(MediaPageBase):
         self._genre_pool = ['DC Comics', 'Marvel Comics', 'Other Comics'] + [
             label for key, label in comics_manager.TAGS if key]
 
-        self._search_timer = QTimer(self)
-        self._search_timer.setSingleShot(True)
-        self._search_timer.setInterval(450)
-        self._search_timer.timeout.connect(self._on_search)
-
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(10)
@@ -2214,7 +2188,6 @@ class ComicsBrowserTab(MediaPageBase):
         bind_enter(self._search, self._on_search)
         self._search.searchSignal.connect(self._on_search)
         self._search.clearSignal.connect(self._on_search)
-        self._search.textChanged.connect(self._on_search_text_changed)
         from src.gui.stuff.search_history import attach as attach_search_history
         attach_search_history(self._search, 'comics', lambda _text: self._on_search())
         row.addWidget(self._search)
@@ -2323,7 +2296,6 @@ class ComicsBrowserTab(MediaPageBase):
 
     def hideEvent(self, e) -> None:
         super().hideEvent(e)
-        self._search_timer.stop()
         if self._task_id is not None:
             cancel(self._task_id)
             self._task_id = None
@@ -2334,14 +2306,7 @@ class ComicsBrowserTab(MediaPageBase):
         if self._details_task_id is not None:
             self._show_grid()
 
-    def _on_search_text_changed(self, text: str) -> None:
-        if _parse_genre_query(text) is not None:
-            self._search_timer.stop()
-            return
-        self._search_timer.start()
-
     def _on_search(self) -> None:
-        self._search_timer.stop()
         text = self._search.text() or ''
         genres = _parse_genre_query(text)
         if genres is not None:
@@ -2375,7 +2340,6 @@ class ComicsBrowserTab(MediaPageBase):
             return
         self._genre_inc, self._genre_excl = inc, exc
         self._query = ''
-        self._search_timer.stop()
         tagged = 'tag:' + ', '.join(join_tags(inc, exc))
         self._search.blockSignals(True)
         self._search.setText(tagged)
@@ -2389,7 +2353,7 @@ class ComicsBrowserTab(MediaPageBase):
             from src.gui.stuff.search_history import record as record_search
             record_search('comics', tagged)
         except Exception:
-            pass
+            logger.debug('Ignored exception', exc_info=True)
         self._sync_genre_bar()
         self._show_grid()
         self._load_page(reset=True)
@@ -2498,7 +2462,7 @@ class ComicsBrowserTab(MediaPageBase):
                     kept.append(entry)
             entries = kept
             if raw_entries and not entries and self._has_more:
-                QTimer.singleShot(0, self._on_near_bottom)
+                _after_paint(self._on_near_bottom)
         self._grid.add_entries(entries)
         if page == 1 and not entries and not self._has_more:
             self._set_status(tr('comics.no_results', default='No comics found'))
@@ -2573,7 +2537,6 @@ class ComicsBrowserTab(MediaPageBase):
         self._switch_stack_animated(self._grid)
 
     def shutdown(self) -> None:
-        self._search_timer.stop()
         if self._task_id is not None:
             cancel(self._task_id)
         if self._details_task_id is not None:
@@ -2607,7 +2570,7 @@ class ComingSoonTab(QWidget):
         col.addWidget(self._title)
         self._body = BodyLabel(tr(
             'books.coming_soon_content',
-            default='Book downloads are taking a short break. Manga is still here, and books will return with a better library.',
+            default='Books are disabled for now. They will return at a later date.',
         ), self._card)
         self._body.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         self._body.setWordWrap(True)
@@ -2637,6 +2600,12 @@ class ComingSoonTab(QWidget):
 
 
 class BooksPage(QWidget):
+    _TAB_SPECS = (
+        ('books', 'settings.tab_books_title', 'Books'),
+        ('manga', 'settings.tab_manga_title', 'Manga'),
+        ('comics', 'settings.tab_comics_title', 'Comics'),
+    )
+
     def __init__(self, download_manager, parent=None, manga_download_bridge=None):
         super().__init__(parent)
         self.setObjectName('booksPage')
@@ -2654,20 +2623,11 @@ class BooksPage(QWidget):
         self._section_stack = QStackedWidget()
         outer.addWidget(self._section_stack, 1)
 
+        self._download_manager = download_manager
+        self._manga_download_bridge = manga_download_bridge
         self._tabs: dict[str, QWidget] = {}
-        self._tab_display_names: dict[str, str] = {}
-
-        self._books_tab = BooksBrowserTab(download_manager, self)
-        self._add_tab('books', tr('settings.tab_books_title'), self._books_tab)
-
-        self._manga_tab = MangaBrowserTab(
-            download_manager, self, manga_download_bridge=manga_download_bridge
-        )
-        self._add_tab('manga', tr('settings.tab_manga_title'), self._manga_tab)
-
-        self._comics_tab = ComicsBrowserTab(download_manager, self)
-        self._add_tab('comics', tr('settings.tab_comics_title', default='Comics'), self._comics_tab)
-
+        self._tab_display_names = {key: tr(text_key, default=default) for key, text_key, default in self._TAB_SPECS}
+        self._books_tab = self._manga_tab = self._comics_tab = None
         self._current_tab_key = 'books'
         self._rebuild_tab_selector()
         from src.core.config import tab_visibility_bus as _tabvis_bus
@@ -2675,23 +2635,38 @@ class BooksPage(QWidget):
         register_locale_refresh(self, self._apply_locale)
 
     def _apply_locale(self, *_) -> None:
-        self._tab_display_names['books'] = tr('settings.tab_books_title')
-        self._tab_display_names['manga'] = tr('settings.tab_manga_title')
-        self._tab_display_names['comics'] = tr('settings.tab_comics_title', default='Comics')
+        for key, text_key, default in self._TAB_SPECS:
+            self._tab_display_names[key] = tr(text_key, default=default)
         self._rebuild_tab_selector()
 
-    def _add_tab(self, key: str, display_name: str, widget: QWidget) -> None:
+    def _ensure_tab(self, key: str) -> QWidget | None:
+        widget = self._tabs.get(key)
+        if widget is not None:
+            return widget
+        if key == 'books' and not BOOKS_ENABLED:
+            widget = ComingSoonTab(self)
+        elif key == 'books':
+            widget = BooksBrowserTab(self._download_manager, self)
+            self._books_tab = widget
+        elif key == 'manga':
+            widget = MangaBrowserTab(self._download_manager, self, manga_download_bridge=self._manga_download_bridge)
+            self._manga_tab = widget
+        elif key == 'comics':
+            widget = ComicsBrowserTab(self._download_manager, self)
+            self._comics_tab = widget
+        else:
+            return None
         self._tabs[key] = widget
-        self._tab_display_names[key] = display_name
         self._section_stack.addWidget(widget)
+        return widget
 
     def _rebuild_tab_selector(self) -> None:
         from src.core.config import enabled_tab_keys
-        enabled = [k for k in enabled_tab_keys('books') if k in self._tabs]
-        if 'books' in self._tabs and 'books' not in enabled:
+        enabled = [k for k in enabled_tab_keys('books') if k in self._tab_display_names]
+        if 'books' in self._tab_display_names and 'books' not in enabled:
             enabled.insert(0, 'books')
         if not enabled:
-            enabled = list(self._tabs.keys())
+            enabled = list(self._tab_display_names)
         current = self._current_tab_key if self._current_tab_key in enabled else enabled[0]
         if getattr(self, '_tab_handler_connected', False):
             try:
@@ -2706,7 +2681,9 @@ class BooksPage(QWidget):
         self._tab_handler_connected = True
         self._pivot.setVisible(len(enabled) > 1)
         self._pivot.setCurrentItem(current)
-        self._section_stack.setCurrentWidget(self._tabs[current])
+        widget = self._ensure_tab(current)
+        if widget is not None:
+            self._section_stack.setCurrentWidget(widget)
         self._current_tab_key = current
 
     def _on_tab_visibility_changed(self, scope: str) -> None:
@@ -2714,8 +2691,8 @@ class BooksPage(QWidget):
             self._rebuild_tab_selector()
 
     def _on_tab_changed(self, key: str) -> None:
-        widget = self._tabs.get(key)
-        manga_tab = getattr(self, '_manga_tab', None)
+        widget = self._ensure_tab(key)
+        manga_tab = self._manga_tab
         if manga_tab is not None and widget is not manga_tab:
             manga_tab.cancel_random()
         if widget is not None and widget is not self._section_stack.currentWidget():
@@ -2728,10 +2705,25 @@ class BooksPage(QWidget):
         if not is_tab_enabled('books', 'manga'):
             return
         self._pivot.setCurrentItem('manga')
-        self._section_stack.setCurrentWidget(self._manga_tab)
+        tab = self._ensure_tab('manga')
+        if tab is None:
+            return
+        self._section_stack.setCurrentWidget(tab)
         self._current_tab_key = 'manga'
-        if hasattr(self._manga_tab, '_show_details'):
-            self._manga_tab._show_details(entry)
+        if hasattr(tab, '_show_details'):
+            tab._show_details(entry)
+
+    def open_comic_detail(self, entry) -> None:
+        from src.core.config import is_tab_enabled
+        if not is_tab_enabled('books', 'comics'):
+            return
+        self._pivot.setCurrentItem('comics')
+        tab = self._ensure_tab('comics')
+        if tab is None:
+            return
+        self._section_stack.setCurrentWidget(tab)
+        self._current_tab_key = 'comics'
+        tab._show_details(entry)
 
     def nav_state(self) -> dict:
         key = self._current_tab_key
@@ -2739,6 +2731,8 @@ class BooksPage(QWidget):
         if key != 'manga':
             return state
         tab = self._manga_tab
+        if tab is None:
+            return state
         details = getattr(tab, '_details', None)
         if details is None or tab._stack.currentWidget() is not details:
             return state
@@ -2759,7 +2753,7 @@ class BooksPage(QWidget):
                 return
             except Exception:
                 logger.debug('Could not restore manga details', exc_info=True)
-        if key in self._tabs:
+        if key in self._tab_display_names:
             self._pivot.setCurrentItem(key)
 
     def shutdown(self) -> None:

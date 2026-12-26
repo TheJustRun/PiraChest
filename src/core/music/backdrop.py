@@ -12,8 +12,9 @@ from PySide6.QtOpenGL import (QOpenGLBuffer, QOpenGLFramebufferObject, QOpenGLFr
                               QOpenGLShader, QOpenGLShaderProgram, QOpenGLTexture, QOpenGLVertexArrayObject,
                               QOpenGLVersionFunctionsFactory, QOpenGLVersionProfile)
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
+from PySide6.QtWidgets import QWidget
 
-from src.core.theme import gl_surface_format
+from src.core.theme import gl_surface_format, opengl_available
 
 
 _FS_VS = '''#version 330
@@ -335,6 +336,53 @@ def _pinch_mesh(landscape: bool, idx: int, strength: float = 1.0) -> bytes:
 
 def _blur_target(landscape): return 120.0 if landscape else 85.0
 def _sat_target(landscape): return 2.4 if landscape else 2.0
+
+
+class _FallbackBackdrop(QWidget):
+    """Plain-widget backdrop used when OpenGL is unavailable."""
+
+    def __init__(self, parent=None, reduced=None):
+        super().__init__(parent)
+        self._reduced = reduced or (lambda: False)
+        self._colors: list = []
+        self._cover = None
+        self._held = False
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def set_colors(self, colors: list, ms: int = 900) -> None:
+        self._colors = [c for c, _ in colors if c.isValid()][:3]
+        self.update()
+
+    def set_cover(self, pm, seed: str = '') -> None:
+        if pm is None or pm.isNull():
+            return
+        self._cover = pm
+        self.update()
+
+    def set_held(self, on: bool) -> None:
+        self._held = bool(on)
+
+    def set_playing(self, on: bool) -> None:
+        self.update()
+
+    def set_level(self, value: float) -> None:
+        pass
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        cols = self._colors or [QColor(c) for c in _FALLBACK]
+        g = QLinearGradient(0, 0, self.width(), self.height())
+        for i, c in enumerate(cols):
+            g.setColorAt(0 if len(cols) == 1 else i / (len(cols) - 1), c)
+        p.fillRect(self.rect(), g)
+        p.end()
+
+
+def create_backdrop(parent=None, reduced=None):
+    if opengl_available():
+        return AMLBackdrop(parent, reduced)
+    return _FallbackBackdrop(parent, reduced)
 
 
 class AMLBackdrop(QOpenGLWidget):

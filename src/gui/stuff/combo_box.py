@@ -326,7 +326,7 @@ class _EmbeddedComboPopup(QFrame):
         self.view.setStyleSheet("background: transparent; border: none;")
         self.view.viewport().setAutoFillBackground(False)
         layout.addWidget(self.view)
-        sfx = sys.modules.get("src.gui.settings_page")
+        sfx = sys.modules.get("src.gui.pages.settings_page")
         if sfx is not None:
             self._sfx = sfx._MenuSfxFilter(self.view)
             self.view.viewport().installEventFilter(self._sfx)

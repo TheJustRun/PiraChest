@@ -33,12 +33,12 @@ Get the latest build from [GitHub Releases](https://github.com/TheJustRun/PiraCh
 | Platform | Formats |
 | --- | --- |
 | Windows (x64) | Installer (`.exe`), Portable (`.zip`), Chocolatey |
-| Linux (x64, arm64) | Debian package (`.deb`), AppImage, Portable (`.tar.gz`) |
+| Linux (x64, arm64) | Debian package (`.deb`), AppImage, Flatpak (`.flatpak`), Portable (`.tar.gz`) |
 | macOS (Apple Silicon, Intel) | Disk image (`.dmg`), Portable (`.zip`) |
 
 The Windows installer supports per-user installation without an admin prompt, creates Start Menu and desktop shortcuts, and registers with Windows Settings so the app is easy to remove.
 
-Linux `.deb` packages install under `/opt` and are managed by your package manager (they do not self-update). AppImages, extracted `.tar.gz` builds, portable ZIPs, DMGs and the Windows portable build keep the built-in updater.
+Flatpak bundles install with `flatpak install --user ./<file>.flatpak`; install a newer bundle with `flatpak install --user --reinstall ./<new>.flatpak` to update (Flatpak installs do not self-update). Linux `.deb` packages install under `/opt` and are managed by your package manager (they do not self-update). AppImages, extracted `.tar.gz` builds, portable ZIPs, DMGs and the Windows portable build keep the built-in updater.
 
 macOS builds are ad-hoc signed, not notarized. On first launch, allow the app in **System Settings → Privacy & Security → Open Anyway**, or run:
 

@@ -17,6 +17,9 @@ from xml.sax.saxutils import escape as _xml
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+
+from src.core.net import ensure_requests_guard as _ensure_requests_guard
+_ensure_requests_guard()
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
 from src.core.cache import cache

@@ -30,7 +30,9 @@ _PIXMAP_BUDGET = 64 * 1024 * 1024
 _DISK_BUDGET = 512 * 1024 * 1024
 _MISS_TTL = 120.0
 _MISS_TTL_GONE = 6 * 3600.0
-_COOLDOWN = 5.0
+_HOST_DOWN_BASE = 30.0
+_HOST_DOWN_MAX = 600.0
+_HOST_FAILURES_MAX = 8
 _TOUCH_AFTER = 6 * 3600.0
 _SWATCH = 40
 _THUMB = 512
@@ -50,6 +52,7 @@ QImageReader.setAllocationLimit(64)
 _client = None
 _client_lock = threading.Lock()
 _cooldown: dict[str, float] = {}
+_host_failures: dict[str, int] = {}
 _cooldown_lock = threading.Lock()
 _trim_growth = 0
 _trim_scheduled = False
@@ -93,6 +96,10 @@ def _http_client():
 
 class _Quiet(Exception):
     quiet = True
+
+
+class _HostUnavailable(_Quiet):
+    pass
 
 
 def _is_local(src: str) -> bool:
@@ -150,19 +157,34 @@ def _host_sem(host: str):
 def _download(url: str, dest: str) -> None:
     import httpx
     host = urlsplit(url).netloc.lower()
+    with _cooldown_lock:
+        until = _cooldown.get(host, 0.0)
+    if until > time.monotonic():
+        raise _HostUnavailable(f'{host} temporarily unavailable')
     for attempt in range(3):
-        with _cooldown_lock:
-            wait = _cooldown.get(host, 0.0) - time.monotonic()
-        if wait > 0:
-            time.sleep(min(wait, _COOLDOWN))
         try:
             with _host_sem(host):
                 _download_once(url, dest)
-            return
-        except (httpx.ConnectError, httpx.TimeoutException):
+        except httpx.ConnectError as exc:
+            # Connection refused usually means the image host is down; retrying
+            # every URL immediately only stalls workers and spams the log.
+            with _cooldown_lock:
+                fails = min(_HOST_FAILURES_MAX, _host_failures.get(host, 0) + 1)
+                _host_failures[host] = fails
+                delay = min(_HOST_DOWN_MAX, _HOST_DOWN_BASE * (2 ** (fails - 1)))
+                _cooldown[host] = time.monotonic() + delay
+            exc.quiet = True
+            logger.debug('image host %s unreachable; pausing requests for %.0fs', host, delay)
+            raise
+        except httpx.TimeoutException:
             if attempt == 2:
                 raise
             time.sleep(0.4 * (attempt + 1))
+        else:
+            with _cooldown_lock:
+                _cooldown.pop(host, None)
+                _host_failures.pop(host, None)
+            return
 
 
 def _download_once(url: str, dest: str) -> None:
@@ -193,9 +215,6 @@ def _download_once(url: str, dest: str) -> None:
         _note_store_growth(size)
     except httpx.HTTPError as exc:
         exc.quiet = True
-        if isinstance(exc, httpx.ConnectError):
-            with _cooldown_lock:
-                _cooldown[host] = time.monotonic() + _COOLDOWN
         raise
     finally:
         _rm(tmp)
@@ -634,7 +653,7 @@ class _Images:
             try:
                 _client.close()
             except Exception:
-                pass
+                logger.debug('Ignored exception', exc_info=True)
 
 
     def _start(self, key: tuple, req: _Req) -> None:

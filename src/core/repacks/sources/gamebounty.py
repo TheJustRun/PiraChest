@@ -6,12 +6,13 @@ import logging
 import random
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, unquote, urlparse
 import httpx
 
 from ..base import (RepackEntry, RepackPage, RepackDetails, RepackSource, DEFAULT_TTL_SECONDS,
-                    http_get, load_page, save_page, load_details, save_details)
+                    http_client, http_get, load_page, save_page, load_details, save_details)
 
 logger = logging.getLogger(__name__)
 _BASE = 'https://gamebounty.st'
@@ -30,7 +31,10 @@ _IMG = re.compile(r'<img[^>]+src="([^"]+)"')
 _GEN = re.compile(r'text-\[12px\] text-2">([^<]*)</p>')
 _SIZE = re.compile(r'</svg>(\d[\d.]*\s?[KMGT]B)</span>')
 ADULT_QS = 'adult=only'
-settings = {'adult': False}
+
+
+def shutdown_executor(wait: bool = True) -> None:
+    return
 _LISTS = {'trending': '/trending', 'top': '/top-games', 'new': '/new-releases',
           'updated': '/recently-updated', 'under5': '/games/under-5gb', 'collections': '/collections'}
 _COLL = re.compile(r'<a class="fade-up block no-underline" href="/collections/([^"]+)">(.*?)</a>', re.S)
@@ -54,6 +58,34 @@ def _get(url: str) -> str:
 
 def _text(doc: str) -> str:
     return _WS.sub(' ', _h.unescape(_TAG.sub(' ', doc))).strip()
+
+
+def _logo(doc: str) -> str:
+    plain = unquote(_h.unescape(doc).replace('\\/', '/').replace('\\u002F', '/'))
+    steam = r'https://[\w.-]*steamstatic\.com/(?:store_item_assets/)?steam/apps/'
+    urls = re.findall(r'https://cdn\d*\.steamgriddb\.com/logo(?:_thumb)?/[\w-]+\.(?:png|webp)', plain)
+    urls += re.findall(steam + r'\d+/(?:[0-9a-f]{40}/)?logo(?:_2x)?\.png(?:\?t=\d+)?', plain)
+    appid = re.search(r'store\.steampowered\.com/app/(\d+)', plain)
+    if appid:
+        base = f'https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{appid[1]}/'
+        urls += [base + 'logo_2x.png', base + 'logo.png']
+    for url in dict.fromkeys(urls):
+        try:
+            with http_client.stream('HEAD', url, timeout=5) as resp:
+                if resp.status_code == 200:
+                    return url
+        except httpx.HTTPError:
+            continue
+    return ''
+
+
+def _when(text: str, label: str) -> str:
+    m = re.search(label + r'\s*(\d+|an?)\s*(minute|hour|day|week|month|year)s?\s*ago', text)
+    if not m:
+        return ''
+    seconds = {'minute': 60, 'hour': 3600, 'day': 86400, 'week': 604800, 'month': 2592000, 'year': 31536000}[m[2]]
+    stamp = time.time() - seconds * (int(m[1]) if m[1].isdigit() else 1)
+    return time.strftime('%d %b %Y, %H:%M' if seconds < 86400 else '%d %b %Y', time.localtime(stamp))
 
 
 def _ld_genres(doc: str) -> dict[str, list[str]]:
@@ -341,7 +373,7 @@ class GameBountySource(RepackSource):
         return out
 
     def _url(self, path: str, page: int, extra: str = '') -> str:
-        qs = [extra, f'page={page}', ADULT_QS if settings['adult'] else '']
+        qs = [extra, f'page={page}']
         return f'{_BASE}{path}?' + '&'.join(q for q in qs if q)
 
     @staticmethod
@@ -399,7 +431,7 @@ class GameBountySource(RepackSource):
         return names
 
     def _list(self, url: str, cache_key: str, page: int, use_cache: bool, parse=None) -> RepackPage:
-        cache_key = ('a:' if settings['adult'] else '') + 'b:' + cache_key
+        cache_key = 'b:' + cache_key
         if use_cache:
             c = load_page(self.key, cache_key, ttl_seconds=self._ttl)
             if c is not None:
@@ -421,12 +453,11 @@ class GameBountySource(RepackSource):
         banned_keys = {g.casefold() for g in exc_sorted}
         inc_canon = [g for g in self.canonical_tag_names(inc) if g.casefold() not in banned_keys]
         inc_sorted = sorted(dict.fromkeys(inc_canon), key=str.casefold)
-        prefix = 'a:' if settings['adult'] else ''
         if not exc_sorted:
             genres_qs = '&'.join(f'genre={quote(g)}' for g in inc_sorted)
             cache_key = f'list:genre-v3:{genres_qs}:{page}'
             return self._list(self._url('/', page, genres_qs), cache_key, page, use_cache)
-        cache_key = prefix + 'b:genre-filter-v3:' + '+'.join(inc_sorted) + '-x-' + '+'.join(exc_sorted) + f':{page}'
+        cache_key = 'b:genre-filter-v3:' + '+'.join(inc_sorted) + '-x-' + '+'.join(exc_sorted) + f':{page}'
         if use_cache:
             cached = load_page(self.key, cache_key, ttl_seconds=self._ttl)
             if cached is not None:
@@ -470,6 +501,8 @@ class GameBountySource(RepackSource):
     def fetch_list(self, list_key: str, page: int = 1, use_cache: bool = True) -> RepackPage:
         if list_key == 'collections':
             return self._list(self._url('/collections', page), f'list:collections2:{page}', page, use_cache, self._collections)
+        if list_key == 'adult':
+            return self._list(self._url('/', page, ADULT_QS), f'list:adult:{page}', page, use_cache)
         if list_key.startswith('genre:'):
             inc, exc = self._split_genre_filter(list_key[6:])
             return self._fetch_genres(inc, exc, page, use_cache)
@@ -495,10 +528,37 @@ class GameBountySource(RepackSource):
         return None
 
     def fetch_latest_repacks(self, use_cache: bool = True) -> list[RepackEntry]:
-        return self.fetch_page(1, use_cache).entries[:12]
+        entries = self.fetch_page(1, use_cache).entries[:12]
+
+        def stamp(entry):
+            key = f'date:{entry.url}'
+            cached = load_details(self.key, key, ttl_seconds=self._ttl) if use_cache else None
+            if cached is not None:
+                entry.extra['date'] = cached['date']
+                return
+            try:
+                value = _when(_text(_get(entry.url)), 'Updated')
+                if value:
+                    parsed = time.strptime(value, '%d %b %Y, %H:%M' if ':' in value else '%d %b %Y')
+                    entry.extra['date'] = time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(time.mktime(parsed)))
+                    save_details(self.key, key, {'date': entry.extra['date']})
+            except Exception as exc:
+                logger.info('GameBounty date unavailable for %s: %s', entry.url, exc)
+
+        with ThreadPoolExecutor(12) as pool:
+            list(pool.map(stamp, entries))
+        return sorted(entries, key=lambda e: e.extra.get('date') or '', reverse=True)
+
+    def fetch_popular_repacks(self, use_cache: bool = True) -> list[RepackEntry]:
+        found, page, more = {}, 1, True
+        while more and len(found) < 30 and page <= 5:
+            result = self.fetch_list('trending', page, use_cache)
+            found.update((e.url, e) for e in result.entries)
+            more, page = result.has_more, page + 1
+        return list(found.values())[:30]
 
     def fetch_details(self, entry: RepackEntry, use_cache: bool = True) -> RepackDetails:
-        key = f'details:v5:{entry.url}'
+        key = f'details:v8:{entry.url}'
         if use_cache:
             c = load_details(self.key, key, ttl_seconds=self._ttl)
             if c is not None:
@@ -509,19 +569,21 @@ class GameBountySource(RepackSource):
         title = _text(title).removesuffix(' Free Download') or entry.title
         desc_html, desc = _description(doc)
         desc = desc or _find(rf'About {re.escape(title)} (.+?) (?:From the store page|Screenshots)', t)
-        build = _find(r'Version (Build \d+|[\w.]+)', t)
+        build = _find(r'Version\s*(Build\s*\d+)', t) or _find(r'This release\s*Version\s*(v?\d[\w.]*?)(?=\s*Size)', t)
         size = _find(r'Size \(compressed\) (\d[\d.]*\s?[KMGT]B)', t) or entry.extra.get('size', '')
         genres = [_text(g) for g in dict.fromkeys(re.findall(r'href="/genre/[^"]+"[^>]*>(.*?)</a>', doc, re.S))]
         shots = list(dict.fromkeys(_h.unescape(u) for u in _SHOT.findall(doc)))[:_SCREENSHOT_LIMIT]
         og = _find(r'property="og:image" content="([^"]+)"', doc)
         extra = {
             'current_version': build, 'repack_size': size,
-            'developer': _find(r'Developer ([^\n]+?) Publisher', t), 'publisher': _find(r'Publisher (.+?) Released', t),
+            'developer': unquote(_find(r'/search\?developer=([^"&]+)', doc) or ''), 'publisher': unquote(_find(r'/search\?publisher=([^"&]+)', doc) or ''),
+            'posted': _when(t, 'Posted'), 'updated': _when(t, 'Updated'),
             'released': _find(r'Released (\d+ \w+, \d{4})', t), 'genres': ', '.join(genres) or entry.extra.get('genres', ''),
             'rating': _find(r'Reviews and playtime (.+? of [\d,]+)', t),
             'uploader': _find(r'Uploaded by (\S+)', t), 'credits': _find(r'Credits (.+?) (?:Posted|Reviews)', t),
             'screenshot_urls': shots, 'description_html': desc_html,
             'system_requirements': _requirements(doc),
+            'logo_url': _logo(doc),
         }
         download_links = _download_groups(doc)
         if download_links:

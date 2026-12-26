@@ -124,7 +124,8 @@ class DebridProvider:
         self._timeout = max(5.0, float(timeout))
         import requests
 
-        from src.core.net import guarded_requests
+        from src.core.net import ensure_requests_guard, guarded_requests
+        ensure_requests_guard()
 
         self._requests = requests
         self._session = guarded_requests(4)

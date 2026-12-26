@@ -444,14 +444,25 @@ class _Attacher(QObject):
         self._record_timer.timeout.connect(self._record_pending)
         self._pending = ''
         self._suppress = False
+        self._watching = False
         edit.installEventFilter(self)
         edit.textChanged.connect(self._on_text_changed)
         edit.returnPressed.connect(self._record_now)
         if hasattr(edit, 'searchSignal'):
             edit.searchSignal.connect(self._record_now)
+
+    def _set_watch(self, on: bool) -> None:
+        on = bool(on)
+        if on == self._watching:
+            return
         app = QApplication.instance()
-        if app is not None:
+        if app is None:
+            return
+        if on:
             app.installEventFilter(self)
+        else:
+            app.removeEventFilter(self)
+        self._watching = on
 
     def _record_now(self, *_args) -> None:
         self._record_timer.stop()
@@ -486,6 +497,7 @@ class _Attacher(QObject):
     def hide(self) -> None:
         self._resettle.stop()
         self.popup.dismiss()
+        self._set_watch(False)
 
     def _resettle_show(self) -> None:
         if not self.popup.isVisible():
@@ -497,6 +509,7 @@ class _Attacher(QObject):
             self.hide()
             return
         self.popup.update_for(self.edit)
+        self._set_watch(self.popup.isVisible())
 
     def _on_text_changed(self, text: str) -> None:
         text = text.strip()
@@ -521,14 +534,7 @@ class _Attacher(QObject):
 
     def _filter(self, obj, event) -> bool:
         kind = event.type()
-        if kind in (QEvent.Type.Move, QEvent.Type.Resize):
-            if (self.popup.isVisible() and isinstance(obj, QWidget)
-                    and (obj is self.edit or obj is self.edit.window()
-                         or obj.isAncestorOf(self.edit))):
-                self.hide()
-                if enabled() and self.edit.hasFocus() and self.current():
-                    self._resettle.start()
-        elif obj is self.edit:
+        if obj is self.edit:
             if kind == QEvent.Type.KeyPress:
                 if event.key() in (Qt.Key_Return, Qt.Key_Enter):
                     self._record_now()
@@ -540,6 +546,13 @@ class _Attacher(QObject):
                     QTimer.singleShot(100, self.show_history)
             elif kind in (QEvent.Type.FocusOut, QEvent.Type.Hide):
                 self.hide()
+            return False
+        if kind in (QEvent.Type.Move, QEvent.Type.Resize) and self.popup.isVisible():
+            if isinstance(obj, QWidget) and (
+                    obj is self.edit or obj is self.edit.window() or obj.isAncestorOf(self.edit)):
+                self.hide()
+                if enabled() and self.edit.hasFocus() and self.current():
+                    self._resettle.start()
         return False
 
 

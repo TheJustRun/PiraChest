@@ -10,6 +10,9 @@ from urllib.parse import quote
 import requests
 from requests.adapters import HTTPAdapter
 
+from src.core.net import ensure_requests_guard as _ensure_requests_guard
+_ensure_requests_guard()
+
 from src.core.cache import cache
 from src.core.worker import submit, Priority
 from .models import parse_nyaa_results, to_int

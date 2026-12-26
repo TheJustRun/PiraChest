@@ -12,6 +12,7 @@ import json
 import logging
 import math
 from src.core.music import metadata, stream, ytmusic
+from src.core import servers
 import os
 from functools import partial
 import random
@@ -156,16 +157,19 @@ def _filter_by_quality(songs: list[Song]) -> list[Song]:
 
 def search_streaming(query: str, on_source_done, sources=None, use_cache: bool=True, is_cancelled=None, per_source_timeout=None) -> list[Song]:
     size, stop = (settings.search_size_per_source, lambda: is_cancelled and is_cancelled())
+    server = _filter_by_quality(servers.search_music(query, max(1, min(size, 25))))
+    if server and not stop():
+        on_source_done(server)
     head = _filter_by_quality(ytmusic.search_songs(query, 20))
     if head and (not stop()):
         on_source_done(head)
         stream.warm(head[:3])
     if size <= 20 or len(head) < 15 or stop():
-        return head
+        return server + head
     songs = _filter_by_quality(ytmusic.search_songs(query, size))
     if not stop():
         on_source_done(songs)
-    return songs
+    return server + songs
 
 
 def fetch_fallback_cover_url(song: Song) -> str | None:
@@ -316,6 +320,7 @@ class MusicPreviewPlayer(QObject):
         self._urls: dict[str, str] = {}
         self._order: list[int] = []
         self._index = -1
+        self._queued: list[str] = []
         self._pending_seek = 0
         self._last_pos = 0
         self._generation = 0
@@ -323,8 +328,14 @@ class MusicPreviewPlayer(QObject):
         self._retries: dict[str, int] = {}
         self._repeat = 0
         self._shuffle = False
-        self._media_controls = _attach_media_controls(self)
+        self._media_controls = None
+        self._media_controls_tried = False
         self._apply_rate()
+
+    def _ensure_media_controls(self) -> None:
+        if not self._media_controls_tried:
+            self._media_controls_tried = True
+            self._media_controls = _attach_media_controls(self)
 
     @property
     def _player(self):
@@ -430,6 +441,7 @@ class MusicPreviewPlayer(QObject):
         left = (dur - pos) / rate
         if dur > 0 and left <= (fade or 150):
             self._index, self._current_song = (pre['idx'], pre['song'])
+            self._consume(pre['song'].key)
             self._generation += 1
             self._promote(int(min(fade, left)) if fade else 0)
 
@@ -446,11 +458,12 @@ class MusicPreviewPlayer(QObject):
         if len(songs) == len(self._queue) and all((a.key == b.key for a, b in zip(songs, self._queue))):
             self._urls.update(urls)
             return
-        self._queue = list(songs)
+        held = [self._queue[self._pos_of[k]] for k in self._queued]
+        keys = {x.key for x in songs}
+        self._queue = [*songs, *(x for x in held if x.key not in keys)]
         self._pos_of = {x.key: i for i, x in enumerate(self._queue)}
         self._urls.update(urls)
         self._rebuild_order(current)
-        self.queue_changed.emit()
 
     def _rebuild_order(self, keep_song: Song | None=None) -> None:
         self._drop_preload()
@@ -466,6 +479,75 @@ class MusicPreviewPlayer(QObject):
             self._index = self._order.index(song_idx)
         else:
             self._index = -1
+        self._splice_queued()
+        self.queue_changed.emit()
+
+    def queue_songs(self) -> list[Song]:
+        return [self._queue[i] for i in self._order]
+
+    def _consume(self, key: str) -> None:
+        if key in self._queued:
+            self._queued.remove(key)
+
+    def _splice_queued(self) -> None:
+        if not self._queued:
+            return
+        moving = [self._pos_of[k] for k in self._queued]
+        cur = self._order[self._index] if 0 <= self._index < len(self._order) else None
+        skip = set(moving) - {cur}
+        order = [i for i in self._order if i not in skip]
+        index = order.index(cur) if cur is not None else -1
+        order[index + 1:index + 1] = [i for i in moving if i != cur]
+        if order != self._order:
+            self._drop_preload()
+            self._order, self._index = order, index
+
+    def add_to_queue(self, songs: list[Song], play_next: bool=False) -> int:
+        current = self._current_song and self._current_song.key
+        new = {s.key: s for s in songs if s.key != current}
+        if not new:
+            return 0
+        self._drop_preload()
+        for key, song in new.items():
+            if key not in self._pos_of:
+                self._pos_of[key] = len(self._queue)
+                self._order.append(len(self._queue))
+                self._queue.append(song)
+            self._urls[key] = song.download_url
+        rest = [k for k in self._queued if k not in new]
+        self._queued = [*new, *rest] if play_next else [*rest, *new]
+        self._splice_queued()
+        self.queue_changed.emit()
+        self._prefetch_timer.start()
+        return len(new)
+
+    def remove_from_queue(self, keys) -> None:
+        drop = set(keys) & self._pos_of.keys()
+        if self._current_song is not None:
+            drop.discard(self._current_song.key)
+        if not drop:
+            return
+        self._drop_preload()
+        order = [self._queue[i].key for i in self._order]
+        index = sum(k not in drop for k in order[:self._index + 1]) - 1
+        self._queue = [s for s in self._queue if s.key not in drop]
+        self._pos_of = {s.key: i for i, s in enumerate(self._queue)}
+        self._order = [self._pos_of[k] for k in order if k not in drop]
+        self._index = index
+        self._queued = [k for k in self._queued if k not in drop]
+        self.queue_changed.emit()
+        self._prefetch_timer.start()
+
+    def jump(self, song: Song) -> None:
+        pos = self._pos_of.get(song.key)
+        if pos is None:
+            return
+        self._consume(song.key)
+        self._pending_seek = 0
+        self._index = self._order.index(pos)
+        self._splice_queued()
+        self.queue_changed.emit()
+        self._play_current()
 
     def set_repeat(self, mode: int) -> None:
         mode = max(0, min(2, int(mode)))
@@ -490,6 +572,7 @@ class MusicPreviewPlayer(QObject):
 
     def play_song(self, song: Song, url: str, queue: list[Song] | None=None, urls: dict[str, str] | None=None, start_ms: int=0) -> None:
         self._pending_seek = max(0, int(start_ms or 0))
+        self._consume(song.key)
         if queue is not None:
             self.set_queue(queue, urls or {})
         elif song.key not in self._pos_of:
@@ -501,6 +584,8 @@ class MusicPreviewPlayer(QObject):
             if self._shuffle:
                 self._rebuild_order(song)
             self._index = self._order.index(song_idx)
+            self._splice_queued()
+            self.queue_changed.emit()
         self._urls[song.key] = url
         self._play_current()
 
@@ -512,6 +597,7 @@ class MusicPreviewPlayer(QObject):
         if not url:
             self.error.emit(tr('music.no_preview_content'))
             return
+        self._consume(song.key)
         self._current_song = song
         self._generation += 1
         self._failed = True
@@ -527,6 +613,7 @@ class MusicPreviewPlayer(QObject):
             self._set_gain(d, 1.0 if d is self._cur else 0.0)
         self._player.stop()
         self._apply_rate()
+        self._ensure_media_controls()
         self.song_changed.emit(song)
         if stream.is_sentinel(url):
             submit(stream.prepare, args=(song,), on_done=partial(self._resolved, self._generation), on_error=partial(self._resolve_failed, self._generation), priority=Priority.HIGH, pool=NET)
@@ -536,7 +623,6 @@ class MusicPreviewPlayer(QObject):
     def _open(self, url: str) -> None:
         self._failed = False
         self._player.load(url)
-        self._prefetch_timer.start()
 
     def _next_index(self):
         nxt = self._index + 1
@@ -762,7 +848,7 @@ class MusicPreviewPlayer(QObject):
             return
         self.state_changed.emit(state)
         try:
-            from src.gui.settings_page import get_sound_manager
+            from src.gui.pages.settings_page import get_sound_manager
             get_sound_manager().set_media_playing('music', state == 'playing', owner=self)
         except Exception:
             logger.debug('Ambiance ducking update failed', exc_info=True)
@@ -773,6 +859,8 @@ class MusicPreviewPlayer(QObject):
             if self._pre and self._pre['deck'] is deck and (status in ready):
                 self._pre['ready'] = True
             return
+        if status in ready:
+            self._prefetch_timer.start()
         if status in ready and self._pending_seek and self._player.is_seekable():
             position, self._pending_seek = (self._pending_seek, 0)
             self._player.seek(position)
@@ -899,11 +987,28 @@ class PlaylistStore(QObject):
         self._commit()
         return True
 
-    def remove_song(self, pid: str, key: str) -> None:
+    def add_songs(self, pid: str, songs: list) -> int:
         pl = self._pl.get(pid)
-        if pl is not None:
-            pl.songs = [s for s in pl.songs if s.key != key]
+        if pl is None or not songs:
+            return 0
+        pl.songs.extend(songs)
+        self._commit()
+        return len(songs)
+
+    def remove_songs(self, pid: str, keys) -> int:
+        pl = self._pl.get(pid)
+        if pl is None or not keys:
+            return 0
+        drop = {k if isinstance(k, str) else getattr(k, 'key', k) for k in keys}
+        keep = [s for s in pl.songs if s.key not in drop]
+        removed = len(pl.songs) - len(keep)
+        if removed:
+            pl.songs = keep
             self._commit()
+        return removed
+
+    def remove_song(self, pid: str, key: str) -> None:
+        self.remove_songs(pid, [key])
 
 
 def _reduced_motion() -> bool:

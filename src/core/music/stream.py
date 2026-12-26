@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import logging
 import socketserver
 import threading
@@ -36,7 +37,7 @@ _tracks: OrderedDict[str, _Track] = OrderedDict()
 _server = None
 _inflight: set[str] = set()
 _bad: set[str] = set()
-_ytdlp = threading.Lock()
+_ytdlp = threading.BoundedSemaphore(2)
 _http = None
 _preconnected = False
 _hot: tuple = ()
@@ -78,37 +79,127 @@ def _apply(song: MusicItem, audio: dict) -> None:
         song.bitrate = int(rate)
 
 
-_VR = {'clientName': 'ANDROID_VR', 'clientVersion': '1.60.19', 'deviceMake': 'Oculus', 'deviceModel': 'Quest 3',
-       'osName': 'Android', 'osVersion': '12L', 'androidSdkVersion': 32, 'hl': 'en'}
-_VR_UA = 'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip'
+_YTDLP_SRC = 'https://raw.githubusercontent.com/yt-dlp/yt-dlp/master/yt_dlp/extractor/youtube/'
+_BUILTIN = {'at': 0, 'visitor': '21.02.35', 'clients': [
+    ['101', {'clientName': 'VISIONOS', 'clientVersion': '1.02', 'deviceMake': 'Apple', 'deviceModel': 'RealityDevice17,1',
+             'userAgent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15',
+             'osName': 'visionOS', 'osVersion': '26.5.23O471', 'hl': 'en'}],
+    ['28', {'clientName': 'ANDROID_VR', 'clientVersion': '1.65.10', 'deviceMake': 'Oculus', 'deviceModel': 'Quest 3',
+            'userAgent': 'com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+            'osName': 'Android', 'osVersion': '12L', 'androidSdkVersion': 32, 'hl': 'en'}],
+]}
+_rules = _BUILTIN
+_rules_loaded = False
+_rules_fetched = 0.0
+
+
+def _assigned(source: str, name: str):
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Assign) and any(getattr(t, 'id', '') == name for t in node.targets):
+            return node.value
+    raise ValueError(f'{name} not found')
+
+
+def _parse_rules(base: str, video: str) -> dict:
+    table = _assigned(base, 'INNERTUBE_CLIENTS')
+    entries = {ast.literal_eval(k): {ast.literal_eval(f): v for f, v in zip(e.keys, e.values) if f is not None}
+               for k, e in zip(table.keys, table.values) if k is not None and isinstance(e, ast.Dict)}
+    clients = []
+    for name in dict.fromkeys([*ast.literal_eval(_assigned(video, '_DEFAULT_JSLESS_CLIENTS')), 'android_vr']):
+        entry = entries.get(name)
+        if not entry or 'REQUIRE_JS_PLAYER' not in entry or ast.literal_eval(entry['REQUIRE_JS_PLAYER']):
+            continue
+        context = {**ast.literal_eval(entry['INNERTUBE_CONTEXT'])['client'], 'hl': 'en'}
+        if not all(isinstance(v, int) or isinstance(v, str) and v.isprintable() for v in context.values()):
+            continue
+        if {'clientName', 'clientVersion', 'userAgent'} <= context.keys():
+            clients.append([str(ast.literal_eval(entry['INNERTUBE_CONTEXT_CLIENT_NAME'])), context])
+    if not clients:
+        raise ValueError('no usable client')
+    android = ast.literal_eval(entries['android']['INNERTUBE_CONTEXT'])['client']
+    return {'at': time.time(), 'visitor': str(android['clientVersion']), 'clients': clients}
+
+
+def refresh_rules(force: bool = False) -> None:
+    global _rules, _rules_loaded, _rules_fetched
+    if not _rules_loaded:
+        _rules_loaded = True
+        saved = cache.load(_NS, '_rules', ttl_seconds=30 * 86400)
+        if saved:
+            _rules = saved
+    if not force and time.time() - _rules['at'] < 86400:
+        return
+    if _rules_fetched and time.monotonic() - _rules_fetched < 3600:
+        return
+    _rules_fetched = time.monotonic()
+    try:
+        texts = []
+        for name in ('_base.py', '_video.py'):
+            r = _client().get(_YTDLP_SRC + name, timeout=8.0)
+            r.raise_for_status()
+            texts.append(r.text)
+        _rules = _parse_rules(*texts)
+        cache.save(_NS, '_rules', _rules)
+    except Exception as exc:
+        logger.warning('Could not update YouTube client settings: %s', exc)
+
+
+_visitor = ''
+
+
+def _visitor_data() -> str:
+    global _visitor
+    if not _visitor:
+        try:
+            r = _client().post('https://youtubei.googleapis.com/youtubei/v1/visitor_id', timeout=4.0,
+                               json={'context': {'client': {'clientName': 'ANDROID', 'clientVersion': _rules['visitor'], 'androidSdkVersion': 30}}})
+            _visitor = r.json()['responseContext']['visitorData']
+        except Exception as exc:
+            logger.warning('Could not get a YouTube visitor id: %s', exc)
+    return _visitor
 
 
 def _direct(vid: str) -> dict | None:
-    for attempt in (0, 1):
-        try:
-            r = _client().post('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', timeout=5.0,
-                               headers={'User-Agent': _VR_UA, 'X-YouTube-Client-Name': '28', 'X-YouTube-Client-Version': _VR['clientVersion']},
-                               json={'videoId': vid, 'context': {'client': _VR}, 'contentCheckOk': True, 'racyCheckOk': True})
-            return _pick(r.json())
-        except httpx.TransportError as exc:
-            logger.debug('Direct resolve transport error (attempt %d): %s', attempt + 1, exc)
-        except Exception as exc:
-            logger.debug('Direct resolve failed: %s', exc)
+    global _visitor
+    for client_id, context in _rules['clients']:
+        ua = context['userAgent']
+        for attempt in (0, 1):
+            visitor = _visitor_data()
+            try:
+                data = _client().post('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', timeout=5.0,
+                                      headers={'User-Agent': ua, 'X-YouTube-Client-Name': client_id,
+                                               'X-YouTube-Client-Version': context['clientVersion'], 'X-Goog-Visitor-Id': visitor},
+                                      json={'videoId': vid, 'context': {'client': {**context, 'visitorData': visitor}},
+                                            'contentCheckOk': True, 'racyCheckOk': True}).json()
+                status = data.get('playabilityStatus') or {}
+                if status.get('status') == 'LOGIN_REQUIRED':
+                    _visitor = ''
+                if 'streamingData' in data:
+                    return _pick(data, ua)
+                logger.warning('%s refused: %s', context['clientName'], status.get('reason') or status.get('status'))
+            except httpx.TransportError as exc:
+                logger.debug('Direct resolve transport error (attempt %d): %s', attempt + 1, exc)
+                continue
+            except Exception as exc:
+                logger.debug('%s resolve failed: %s', context['clientName'], exc)
             break
+        else:
+            return None
+    threading.Thread(target=refresh_rules, args=(True,), daemon=True).start()
     return None
 
 
-def _pick(data: dict) -> dict:
+def _pick(data: dict, ua: str) -> dict:
     fmts = [f for f in data['streamingData']['adaptiveFormats']
             if f.get('url') and f.get('mimeType', '').startswith('audio/')]
     fmts = [f for f in fmts if f.get('audioTrack', {}).get('audioIsDefault', True) and 'drmFamilies' not in f] or fmts
     best = max(fmts, key=lambda f: ('mp4a.40.2' in f['mimeType'], 'mp4' in f['mimeType'], f.get('bitrate', 0)))
-    return {'url': best['url'], 'headers': {'User-Agent': _VR_UA}, 'ext': 'm4a' if 'mp4' in best['mimeType'] else 'webm',
-            'at': time.time()}
+    return {'url': best['url'], 'headers': {'User-Agent': ua}, 'ext': 'm4a' if 'mp4' in best['mimeType'] else 'webm',
+            'at': time.time(), 'direct': True}
 
 
 def ensure_tools() -> None:
-    if provider.has_ytdlp():  # fast path needs only yt-dlp; ffmpeg/js download continues in background
+    if provider.has_ytdlp():
         return
     if provider.has_yt_tools():
         return
@@ -158,7 +249,7 @@ def resolve(song: MusicItem, fresh: bool = False, cheap: bool = False) -> dict:
                     _memory[vid] = cached
                 return cached
 
-        if not fresh and vid not in _bad:
+        if vid not in _bad:
             direct = _direct(vid)
             if direct:
                 with _lock:
@@ -173,8 +264,12 @@ def resolve(song: MusicItem, fresh: bool = False, cheap: bool = False) -> dict:
             try:
                 info = provider.fetch_audio(url, not fresh) if fresh or vid in _bad else provider.fetch_fast(url)
             except Exception as exc:
-                logger.debug('Fast resolve failed, using full: %s', exc)
-                info = provider.fetch_info(url, use_cache=False)
+                logger.warning('Fast yt-dlp lookup failed, using full: %s', exc)
+                try:
+                    info = provider.fetch_info(url, use_cache=False)
+                except Exception:
+                    submit(provider.update_ytdlp_if_stale, args=(0,), priority=Priority.PREFETCH, pool=NET)
+                    raise
             audio = provider.best_audio(info)
             if audio and 'expire=' in str(audio.get('url')) and not _valid({'url': audio['url']}) and not fresh:
                 audio = provider.best_audio(provider.fetch_audio(url, False))
@@ -185,7 +280,7 @@ def resolve(song: MusicItem, fresh: bool = False, cheap: bool = False) -> dict:
                   'ext': audio.get('ext') or song.ext or 'm4a', 'at': time.time()}
         with _lock:
             _memory[vid] = result
-        cache.save(_NS, vid, result)
+        _save(vid, result)
         return result
 
 
@@ -259,15 +354,18 @@ class _Track:
                 error = exc
                 logger.debug('Chunk %d attempt %d failed: %s', index, attempt + 1, exc)
                 status = getattr(getattr(exc, 'response', None), 'status_code', 0)
-                if status in (403, 404, 410) or attempt >= 1:
-                    self._renew(source)
+                refused = status in (403, 404, 410)
+                if refused or attempt >= 1:
+                    self._renew(source, refused)
                 self.closed.wait(min(0.25 * (attempt + 1), 1.5))
         raise RuntimeError(f'Stream unavailable: {error}')
 
-    def _renew(self, stale: dict) -> None:
+    def _renew(self, stale: dict, refused: bool = False) -> None:
         with self.renewing:
             if self.source is not stale or not is_sentinel(self.song.download_url):
                 return
+            if refused and stale.get('direct') and time.time() - stale.get('at', 0) < 60:
+                _bad.add(video_id(self.song))
             try:
                 self.source = resolve(self.song, fresh=True)
             except Exception as exc:
@@ -279,19 +377,21 @@ class _Track:
                 return
             self.filling = True
         index = failures = 0
-        while not self.closed.is_set() and (index == 0 or index * _CHUNK < self.size):
-            if index and self.token not in _hot:
-                self.filling = False
-                return
-            try:
-                self.chunk(index)
-                index, failures = index + 1, 0
-            except Exception as exc:
-                failures += 1
-                if failures >= 3:
-                    logger.warning('Buffering stopped: %s', exc)
+        try:
+            while not self.closed.is_set() and (index == 0 or index * _CHUNK < self.size):
+                if index and self.token not in _hot:
                     return
-                self.closed.wait(2)
+                try:
+                    self.chunk(index)
+                    index, failures = index + 1, 0
+                except Exception as exc:
+                    failures += 1
+                    if failures >= 3:
+                        logger.warning('Buffering stopped: %s', exc)
+                        return
+                    self.closed.wait(2)
+        finally:
+            self.filling = False
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -406,6 +506,8 @@ def preconnect() -> None:
 
     def go() -> None:
         _ensure_server()
+        refresh_rules()
+        _visitor_data()
         with suppress(Exception):
             _client().head('https://www.youtube.com/generate_204', timeout=4.0)
 
@@ -492,7 +594,10 @@ def prepare(song: MusicItem, cheap: bool = False) -> str:
         if track is not None:
             _tracks.move_to_end(track.token)
     if track is None:
+        started = time.monotonic()
         source = resolve(song, cheap=cheap)
+        logger.info('Resolved %s in %.2fs (%s)', vid, time.monotonic() - started,
+                    'direct' if source.get('direct') else 'yt-dlp or file')
         if _is_manifest(source['url']):
             return source['url']
         track = _register(_Track(song, source))
@@ -504,7 +609,7 @@ def prepare(song: MusicItem, cheap: bool = False) -> str:
 
 def _warm_one(song: MusicItem, vid: str, head: bool) -> None:
     try:
-        source = resolve(song, cheap=not head)
+        source = resolve(song, cheap=True)
         if head and not _is_manifest(source['url']):
             with _lock:
                 known = _find(vid) is not None

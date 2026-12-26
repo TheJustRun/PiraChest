@@ -279,8 +279,8 @@ jobs:
         run: |
           missing=0
           for f in Windows-x64-Setup.exe Windows-x64.zip \
-                   Linux-x64.deb Linux-x64.AppImage Linux-x64.tar.gz \
-                   Linux-arm64.deb Linux-arm64.AppImage Linux-arm64.tar.gz; do
+                   Linux-x64.deb Linux-x64.AppImage Linux-x64.flatpak Linux-x64.tar.gz \
+                   Linux-arm64.deb Linux-arm64.AppImage Linux-arm64.flatpak Linux-arm64.tar.gz; do
             [ -s "release-files/$PREFIX-$f" ] || { echo "::error::Missing $PREFIX-$f"; missing=1; }
           done
           [ -s release-files/update-manifest.json ] || { echo "::error::Missing update-manifest.json"; missing=1; }
@@ -374,8 +374,8 @@ jobs:
           | **Windows** | x64 | [Installer (.exe)](@@BASE@@-Windows-x64-Setup.exe) · [Portable (.zip)](@@BASE@@-Windows-x64.zip) |
           | **macOS** | Apple Silicon (arm64) | [Disk image (.dmg)](@@BASE@@-macOS-arm64.dmg) · [Archive (.zip)](@@BASE@@-macOS-arm64.zip) |
           | **macOS** | Intel (x64) | [Disk image (.dmg)](@@BASE@@-macOS-x64.dmg) · [Archive (.zip)](@@BASE@@-macOS-x64.zip) |
-          | **Linux** | x64 | [Package (.deb)](@@BASE@@-Linux-x64.deb) · [AppImage](@@BASE@@-Linux-x64.AppImage) · [Archive (.tar.gz)](@@BASE@@-Linux-x64.tar.gz) |
-          | **Linux** | arm64 | [Package (.deb)](@@BASE@@-Linux-arm64.deb) · [AppImage](@@BASE@@-Linux-arm64.AppImage) · [Archive (.tar.gz)](@@BASE@@-Linux-arm64.tar.gz) |
+          | **Linux** | x64 | [Package (.deb)](@@BASE@@-Linux-x64.deb) · [AppImage](@@BASE@@-Linux-x64.AppImage) · [Flatpak](@@BASE@@-Linux-x64.flatpak) · [Archive (.tar.gz)](@@BASE@@-Linux-x64.tar.gz) |
+          | **Linux** | arm64 | [Package (.deb)](@@BASE@@-Linux-arm64.deb) · [AppImage](@@BASE@@-Linux-arm64.AppImage) · [Flatpak](@@BASE@@-Linux-arm64.flatpak) · [Archive (.tar.gz)](@@BASE@@-Linux-arm64.tar.gz) |
 
           ## Installation
 
@@ -388,8 +388,9 @@ jobs:
 
           - **Debian/Ubuntu:** install with `sudo apt install ./@@BASE@@-Linux-x64.deb`, then launch `pirachest` from your app menu.
           - **AppImage:** make it executable with `chmod +x` and run it. If it will not start because FUSE is missing, run it with `--appimage-extract-and-run`.
+          - **Flatpak:** install with `flatpak install --user ./@@BASE@@-Linux-x64.flatpak` (use `arm64` on ARM systems), then launch from your app menu or with `flatpak run io.github.thejustrun.pirachest`. Flatpak installs do not self-update; install a newer bundle with `flatpak install --user --reinstall ./@@BASE@@-Linux-x64.flatpak`.
           - **Archive:** extract the archive and run the `@@APP@@` executable inside the extracted folder.
-          - Package installs update through the package manager, portable archives update themselves in-app, and AppImages are updated by downloading the new file.
+          - Debian package installs update through the system package manager, portable archives update themselves in-app, and AppImages and Flatpak bundles are updated by downloading and installing the new file.
 
           ## System requirements
 

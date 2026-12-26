@@ -11,6 +11,9 @@ from typing import Optional
 
 import requests
 
+from ..net import ensure_requests_guard as _ensure_requests_guard
+_ensure_requests_guard()
+
 from ..cache import cache
 from ..config import paths
 

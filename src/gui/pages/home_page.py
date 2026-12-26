@@ -7,37 +7,54 @@ import os
 import random
 import time
 from contextlib import suppress
-from functools import partial
+from functools import lru_cache, partial
+from itertools import zip_longest
 from types import SimpleNamespace
 from typing import Optional
-from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QTransform
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QUrl, QVariantAnimation, Signal
+from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QTransform
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 from qfluentwidgets import FluentIcon, SmoothScrollArea, SubtitleLabel, TitleLabel, TransparentToolButton
 from src.core.artwork import FIT
-from src.core.music.library import _n_songs
-from .stuff.grid import PosterStrip, _LIFT, images
+from ..stuff.grid import PosterStrip, _LIFT, images
 from src.core.config import continue_store, home_row_order, paths as app_paths, settings as app_settings, is_tab_enabled, tab_visibility_bus
 from src.core.theme import palette, register_theme_refresh, apply_tool_button_theme, themed_icon, to_color, fade_in, animations_enabled
 from src.core.translations import current_language, register_locale_refresh, tr
+from src.gui.design import after_paint as _after_paint, alpha as _alpha, font as _font, live_tip as _live_tip
 logger = logging.getLogger(__name__)
-_ICON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'photos')
-_PROVIDER_ICONS = {'fitgirl': 'fg.png', 'gog': 'gr.png'}
-_PROVIDER_LABELS = {'fitgirl': 'FitGirl', 'gog': 'GOG'}
+_ICON_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'photos')
+_PROVIDER_ICONS = None
+_PROVIDER_LABELS = None
+
+
+def _provider_maps():
+    global _PROVIDER_ICONS, _PROVIDER_LABELS
+    if _PROVIDER_LABELS is None:
+        try:
+            from src.core.repacks.base import SOURCE_ICON_FILES, SOURCE_SHORT_LABELS
+        except Exception:
+            logger.exception('Repack source maps unavailable for Home')
+            SOURCE_ICON_FILES, SOURCE_SHORT_LABELS = {}, {}
+        _PROVIDER_ICONS = SOURCE_ICON_FILES
+        _PROVIDER_LABELS = SOURCE_SHORT_LABELS
+    return _PROVIDER_ICONS, _PROVIDER_LABELS
+
+
+def _provider_icons():
+    return _provider_maps()[0]
+
+
+def _provider_labels():
+    return _provider_maps()[1]
 
 
 _badge_cache: dict[str, QPixmap] = {}
 
 
-def _live_tip(widget, text) -> None:
-    widget.setToolTip(text())
-    register_locale_refresh(widget, lambda *_: widget.setToolTip(text()))
-
-
 def _provider_badge(provider: str):
     pix = _badge_cache.get(provider)
     if pix is None:
-        icon_file = _PROVIDER_ICONS.get(provider or '')
+        icon_file = _provider_icons().get(provider or '')
         icon_path = os.path.join(_ICON_DIR, icon_file) if icon_file else None
         if not (icon_path and os.path.isfile(icon_path)):
             return None
@@ -98,7 +115,7 @@ def _art_color(source: str, pixmap: QPixmap) -> Optional[QColor]:
     return _colors[source]
 
 
-_LANG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lang')
+_LANG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'lang')
 _KIND_META = {
     'repack': ('home.dashboard_popular_eyebrow', 'home.dashboard_popular_body', 'pc_games_enabled', ('repacks', 'fitgirl')),
     'movie': ('home.dashboard_popular_movie_eyebrow', 'home.dashboard_popular_movie_body', 'tv_enabled', ('tv', 'movies')),
@@ -109,18 +126,46 @@ _KIND_META = {
 }
 
 
+_playlist_cache = (None, [])
+
+
+def _file_stamp(path: str):
+    try:
+        stat = os.stat(path)
+        return (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return None
+
+
+def _n_songs(n: int) -> str:
+    if n == 1:
+        return tr('music.one_song').format(n=n)
+    if n == 2:
+        return tr('music.two_songs').format(n=n)
+    if 3 <= n % 100 <= 10:
+        return tr('music.few_songs').format(n=n)
+    return tr('music.n_songs').format(n=n)
+
+
 def _saved_playlists() -> list:
+    global _playlist_cache
     path = os.path.join(app_paths.config_dir, 'music', 'music_playlists.json')
+    covers_path = os.path.join(app_paths.app_data_dir, 'music_covers', 'pl_covers.json')
+    stamp = (current_language(), _file_stamp(path), _file_stamp(covers_path))
+    if stamp == _playlist_cache[0]:
+        return _playlist_cache[1]
     try:
         with open(path, 'r', encoding='utf-8') as fh:
             entries = json.load(fh).get('playlists', [])
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError):
+        _playlist_cache = (stamp, [])
         return []
     if not isinstance(entries, list):
+        _playlist_cache = (stamp, [])
         return []
     custom = {}
     with suppress(OSError, ValueError):
-        with open(os.path.join(app_paths.app_data_dir, 'music_covers', 'pl_covers.json'), encoding='utf-8') as fh:
+        with open(covers_path, encoding='utf-8') as fh:
             custom = json.load(fh)
     playlists = []
     for index, entry in enumerate(entries):
@@ -138,6 +183,7 @@ def _saved_playlists() -> list:
             name=entry.get('name') or tr('music.untitled'),
             songs=[SimpleNamespace(cover_url=cover) for cover in covers],
         ))
+    _playlist_cache = (stamp, playlists)
     return playlists
 
 
@@ -296,6 +342,7 @@ def _shown(key: str) -> bool:
     return bool(getattr(app_settings, f'home_show_{key}', True))
 
 
+@lru_cache(maxsize=512)
 def _clean_repack_title(raw: str) -> str:
     title = raw or ''
     try:
@@ -305,6 +352,16 @@ def _clean_repack_title(raw: str) -> str:
     except Exception:
         logger.debug('Could not clean repack title', exc_info=True)
         return title
+
+
+def _entry_title(entry) -> str:
+    try:
+        from src.core.repacks.base import entry_display_title
+
+        return entry_display_title(entry) or tr('download.unknown')
+    except Exception:
+        logger.debug('Could not read repack entry title', exc_info=True)
+        return _clean_repack_title(getattr(entry, 'title', '') or '') or tr('download.unknown')
 
 
 def _set_scroll_content(area: QScrollArea, widget: QWidget) -> None:
@@ -342,19 +399,6 @@ def _cover_source(pixmap: QPixmap, target: QRectF) -> QRectF:
     ratio = target.width() / target.height()
     cw, ch = min(w, h * ratio), min(h, w / ratio)
     return QRectF((w - cw) / 2, (h - ch) / 2, cw, ch)
-
-
-def _alpha(color: QColor, alpha: int) -> QColor:
-    color = QColor(color)
-    color.setAlpha(alpha)
-    return color
-
-
-def _font(base: QFont, px: int, weight=QFont.Weight.Normal) -> QFont:
-    font = QFont(base)
-    font.setPixelSize(px)
-    font.setWeight(weight)
-    return font
 
 
 class _Card:
@@ -803,7 +847,7 @@ class _CardStrip(PosterStrip):
         badge = self._badges.get(card.uid)
         if badge is None or not badge.translated(self._cell_rect(pos).topLeft()).contains(point):
             return ''
-        return _PROVIDER_LABELS.get(card.provider, card.provider)
+        return _provider_labels().get(card.provider, card.provider)
 
     def _apply_colors(self) -> None:
         self._snaps.clear()
@@ -951,6 +995,7 @@ class _HeroCard(_Card):
 
 class _FeaturedCard(QWidget):
     activated = Signal(str, object)
+    context_requested = Signal(object, QPoint)
     hovered = Signal(bool)
 
     def __init__(self):
@@ -1059,6 +1104,13 @@ class _FeaturedCard(QWidget):
         self._set_hover(False)
         super().leaveEvent(event)
 
+    def contextMenuEvent(self, event) -> None:
+        if self._card is not None and self._payload is not None:
+            self.context_requested.emit(self._payload, event.globalPos())
+            event.accept()
+            return
+        super().contextMenuEvent(event)
+
     def mouseReleaseEvent(self, event) -> None:
         if (event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint())
                 and self._card is not None and self._card.action):
@@ -1085,6 +1137,7 @@ class HomePage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._popular: list = []
+        self._gb_trending: list = []
         self._deferred = 0
         self._latest: dict = {}
         self._latest_timer = QTimer(self)
@@ -1139,6 +1192,7 @@ class HomePage(QWidget):
         self._all_disabled = False
         self._featured = _FeaturedCard()
         self._featured.activated.connect(self._on_featured_activated)
+        self._featured.context_requested.connect(self._on_featured_context)
         self._featured.hovered.connect(self._on_featured_hover)
         layout.addWidget(self._featured)
         add = partial(self._add_row, layout)
@@ -1147,6 +1201,8 @@ class HomePage(QWidget):
         self._continue_row.on_remove = self._remove_continue
         add('trending_games', 'home.dashboard_trending_games', lambda: self._goto('pc_games_page'), gate='pc_games_enabled')
         add('recent_games', 'home.dashboard_recent_games', lambda: self._goto('pc_games_page'), gate='pc_games_enabled')
+        self._trending_games_row.on_context = self._on_game_context
+        self._recent_games_row.on_context = self._on_game_context
         add('trending_tv', 'home.dashboard_trending_tv', lambda: self._goto('tv_page'), gate='tv_enabled')
         add('trending_anime', 'home.dashboard_trending_anime', lambda: self._goto('tv_page', 'show_tab', 'anime'), gate='tv_enabled')
         add('new_anime', 'home.dashboard_new_anime', lambda: self._goto('tv_page', 'show_tab', 'anime'), gate='tv_enabled')
@@ -1166,8 +1222,6 @@ class HomePage(QWidget):
         self._features_timer.setSingleShot(True)
         self._features_timer.timeout.connect(self._apply_features_update)
         tab_visibility_bus.changed.connect(self.on_features_changed)
-        self._apply_locale()
-        self._apply_theme_colors()
         register_locale_refresh(self, self._apply_locale)
         register_theme_refresh(self, self._apply_theme_colors)
         self._gen += 1
@@ -1212,10 +1266,6 @@ class HomePage(QWidget):
     def hideEvent(self, event) -> None:
         self._rot_timer.stop()
         self._splash.stop_animation()
-        try:
-            images.trim(24 * 1024 * 1024)
-        except Exception:
-            pass
         super().hideEvent(event)
 
     def resizeEvent(self, event) -> None:
@@ -1275,7 +1325,7 @@ class HomePage(QWidget):
         lines = _splash_lines(current_language())
         occ = None
         with suppress(Exception):
-            from .stuff import occ as _occ
+            from ..stuff import occ as _occ
             occ = _occ.current(app_settings)
         self._splash_key = f'occ.{occ[0]}.splash' if occ else ('sp' if lines else None)
         self._splash.setText(tr(self._splash_key) if occ else random.choice(lines) if lines else '')
@@ -1414,13 +1464,46 @@ class HomePage(QWidget):
         menu.addAction(action)
         menu.exec(pos)
 
+    def _open_url(self, url: str) -> None:
+        url = str(url or '').strip()
+        if url.startswith(('http://', 'https://')):
+            QDesktopServices.openUrl(QUrl(url))
+
+    def _game_menu(self, title: str, url: str, pos) -> None:
+        from qfluentwidgets import Action, RoundMenu
+        menu = RoundMenu(parent=self)
+        if str(url or '').startswith(('http://', 'https://')):
+            open_action = Action(FluentIcon.GLOBE, tr('sailseek.action_open_source'), menu)
+            open_action.triggered.connect(lambda *_: self._open_url(url))
+            menu.addAction(open_action)
+        if title:
+            copy_action = Action(FluentIcon.COPY, tr('home.copy_title'), menu)
+            copy_action.triggered.connect(lambda *_: QApplication.clipboard().setText(title))
+            menu.addAction(copy_action)
+        if menu.actions():
+            menu.exec(pos)
+
+    def _on_game_context(self, card, pos) -> None:
+        self._game_menu(getattr(card, 'title', '') or '', getattr(card, 'key', '') or '', pos)
+
+    def _on_featured_context(self, payload, pos) -> None:
+        if isinstance(payload, tuple) and len(payload) == 2 and payload[0] == 'repack':
+            entry = payload[1]
+            self._game_menu(_entry_title(entry), getattr(entry, 'url', '') or '', pos)
+
     _UPDATES = ('_fetch_repacks', '_fetch_tv', '_fetch_anime', '_fetch_manga', '_fetch_new_music', '_refresh_playlists', 'refresh')
 
     def on_features_changed(self, *_args) -> None:
         self._gen += 1
         self._features_timer.start(350 if self.isVisible() else 900)
 
-    _STAGGER = {}
+    _STAGGER = {
+        '_fetch_repacks': 60,
+        '_fetch_tv': 180,
+        '_fetch_anime': 320,
+        '_fetch_manga': 420,
+        '_fetch_new_music': 260,
+    }
 
     def _apply_features_update(self) -> None:
         gen = self._gen
@@ -1463,10 +1546,10 @@ class HomePage(QWidget):
     def _sync_banner(self, gate: bool) -> None:
         banner = self._occ_banner
         if banner is None:
-            from .stuff import occ
+            from ..stuff import occ
             if not occ.active_ids():
                 return
-            from .stuff.occ.banner import OccBanner
+            from ..stuff.occ.banner import OccBanner
             banner = self._occ_banner = OccBanner(app_settings)
             self._rows_layout.insertWidget(0, banner)
         banner.refresh(gate)
@@ -1599,7 +1682,7 @@ class HomePage(QWidget):
             self._goto('pc_games_page')
 
     def _repack_card(self, entry, source: str) -> _PosterCard:
-        title = _clean_repack_title(getattr(entry, 'title', '') or tr('download.unknown'))
+        title = _entry_title(entry)
         card = _PosterCard(getattr(entry, 'url', title), title, provider=source)
         path = getattr(entry, 'poster_path', None)
         card.set_image_path(path if path and os.path.isfile(path) else getattr(entry, 'poster_url', None))
@@ -1616,9 +1699,13 @@ class HomePage(QWidget):
             self._fetch_popular(True)
         else:
             self._popular = []
-            self._trending_games_row.set_cards([])
+        if is_tab_enabled('repacks', 'gamebounty'):
+            self._fetch_gb_trending(True)
+        else:
+            self._gb_trending = []
+        self._render_trending()
         sources = self._latest_sources()
-        for source in _PROVIDER_LABELS:
+        for source in _provider_labels():
             if source not in sources:
                 self._latest.pop(source, None)
         self._flush_latest()
@@ -1635,13 +1722,15 @@ class HomePage(QWidget):
 
     @staticmethod
     def _latest_sources() -> list:
-        return [s for s in _PROVIDER_LABELS if is_tab_enabled('repacks', s)]
+        return [s for s in _provider_labels() if is_tab_enabled('repacks', s)]
 
     def _flush_latest(self, force: bool = False) -> None:
         sources = self._latest_sources()
         if force or not sources or sources[0] in self._latest:
             self._latest_timer.stop()
-            self._recent_games_row.set_cards([card for s in sources for card in self._latest.get(s, ())])
+            dated = self._interleave(*(self._latest.get(s, ()) for s in sources))
+            dated.sort(key=lambda pair: pair[0], reverse=True)
+            self._recent_games_row.set_cards([card for _date, card in dated])
 
     def _fetch_popular(self, use_cache: bool) -> None:
         worker = _lazy('src.core.worker')
@@ -1663,12 +1752,39 @@ class HomePage(QWidget):
             poster = getattr(first, 'poster_path', None)
             if not (poster and os.path.isfile(poster)):
                 poster = getattr(first, 'poster_url', None)
-            self._set_cand('repack', _clean_repack_title(getattr(first, 'title', '') or tr('download.unknown')), poster, first)
+            self._set_cand('repack', _entry_title(first), poster, first)
         else:
             self._cands.pop('repack', None)
-        self._trending_games_row.set_cards([self._repack_card(e, 'fitgirl') for e in self._popular[:12]])
+        self._render_trending()
         self._settle('popular')
         self._update_featured()
+
+    def _fetch_gb_trending(self, use_cache: bool) -> None:
+        worker = _lazy('src.core.worker')
+        if worker is not None:
+            self._pending.add('popular:gamebounty')
+            worker.fetch_popular_repacks_async('gamebounty', on_done=partial(self._on_gb_trending, cached=use_cache),
+                                               use_cache=use_cache)
+
+    def _on_gb_trending(self, entries, cached: bool = False) -> None:
+        if not is_tab_enabled('repacks', 'gamebounty'):
+            self._settle('popular:gamebounty')
+            return
+        if not entries and cached:
+            self._fetch_gb_trending(False)
+            return
+        self._gb_trending = list(entries or [])
+        self._render_trending()
+        self._settle('popular:gamebounty')
+
+    def _render_trending(self) -> None:
+        self._trending_games_row.set_cards(self._interleave(
+            [self._repack_card(e, 'fitgirl') for e in self._popular[:12]],
+            [self._repack_card(e, 'gamebounty') for e in self._gb_trending[:12]]))
+
+    @staticmethod
+    def _interleave(*lists) -> list:
+        return [card for group in zip_longest(*lists) for card in group if card is not None]
 
     def _on_latest(self, entries, source: str = 'fitgirl', cached: bool = False) -> None:
         if not is_tab_enabled('repacks', source):
@@ -1677,7 +1793,7 @@ class HomePage(QWidget):
         if not entries and cached:
             self._fetch_latest(source, False)
             return
-        self._latest[source] = [self._repack_card(e, source) for e in list(entries or [])[:12]]
+        self._latest[source] = [((getattr(e, 'extra', None) or {}).get('date') or '', self._repack_card(e, source)) for e in list(entries or [])[:12]]
         self._settle(f'latest:{source}')
         self._flush_latest(not any(key.startswith('latest:') for key in self._pending))
 
@@ -1835,7 +1951,7 @@ class AccentColorMixin:
         self._reapply_accent_color()
 
     def _deferred_reapply_accent_color(self) -> None:
-        QTimer.singleShot(0, self._reapply_accent_color)
+        _after_paint(self._reapply_accent_color)
 
 
 class DetailsViewMixin:

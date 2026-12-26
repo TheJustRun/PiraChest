@@ -30,15 +30,25 @@ class _Job(QRunnable):
         self._request = request
         self._signals = signals
 
+    def _emit(self, signal, *args) -> None:
+        try:
+            signal.emit(*args)
+        except RuntimeError:
+            pass
+
     def run(self) -> None:
+        if self.cancelled:
+            return
         last = [0.0]
 
         def progress(n: int, total: int, speed: float) -> None:
+            if self.cancelled:
+                return
             now = time.monotonic()
             if now - last[0] < 0.25 and not (total and n >= total):
                 return
             last[0] = now
-            self._signals.progress.emit(self._item_id, n, total, speed / 1024.0)
+            self._emit(self._signals.progress, self._item_id, n, total, speed / 1024.0)
 
         try:
             r = self._request
@@ -53,10 +63,10 @@ class _Job(QRunnable):
                 return
             if not isinstance(exc, provider.YtError):
                 logger.exception("YouTube download failed")
-            self._signals.failed.emit(self._item_id, str(exc))
+            self._emit(self._signals.failed, self._item_id, str(exc))
             return
         if not self.cancelled:
-            self._signals.finished.emit(self._item_id, path)
+            self._emit(self._signals.finished, self._item_id, path)
 
 
 class YtDownloadBridge(QObject):

@@ -169,3 +169,51 @@ class VideoSurface(QOpenGLWidget):
             fns.glClear(0x00004000)
         except Exception:
             logger.debug('Could not clear the video surface', exc_info=True)
+
+
+class _FallbackVideoSurface(QWidget):
+    """Black placeholder used when OpenGL is unavailable (external player mode)."""
+
+    videoSizeChanged = Signal()
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        self.setStyleSheet('background:black;')
+        self.setMouseTracking(True)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._player = None
+        self._last_size = QSize()
+
+    def attach(self, player) -> None:
+        self._player = player
+
+    def detach(self) -> None:
+        self._player = None
+
+    def clear(self) -> None:
+        self.update()
+
+    def mpv_update(self) -> None:
+        self.update()
+
+    def videoSink(self):
+        return None
+
+    def videoSize(self) -> QSize:
+        player = self._player
+        if player is None:
+            return QSize()
+        width, height = player.video_size()
+        return QSize(width, height) if width > 0 and height > 0 else QSize()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), Qt.GlobalColor.black)
+        painter.end()
+
+
+def create_video_surface(parent: Optional[QWidget] = None):
+    if opengl_available():
+        return VideoSurface(parent)
+    return _FallbackVideoSurface(parent)

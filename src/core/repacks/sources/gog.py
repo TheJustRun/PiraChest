@@ -1,4 +1,5 @@
 from __future__ import annotations
+import json
 import logging
 import re
 import time
@@ -27,12 +28,25 @@ logger = logging.getLogger(__name__)
 
 _BCU_BASE = 'https://gog-rev.com/bcu'
 _GOG_API_BASE = 'https://api.gog.com/v2/games'
+_SEARCH_URL = 'https://gog-rev.com/search'
 _PAGE_SIZE = 40
 _GOG_API_TTL_SECONDS = 24 * 60 * 60
 _INDEX_TTL_SECONDS = 6 * 60 * 60
+_TAG_INDEX_TTL_SECONDS = 7 * 24 * 60 * 60
 _REQUEST_TIMEOUT = 7
+_TAG_INDEX_TIMEOUT = 25
 _MAX_WORKERS = 4
 _SCREENSHOT_LIMIT = 6
+
+_TAG_FALLBACK = ['Action', 'Adventure', 'Arcade', 'Building', 'Card Game', 'Casual', 'Chess', 'Combat',
+                 'Comedy', 'Detective-mystery', 'Economic', 'Educational', 'Espionage', 'Exploration',
+                 'Fantasy', 'Fighting', 'FPP', 'Hidden Object', 'Historical', 'Horror', 'Indie', 'JRPG',
+                 'Managerial', 'Metroidvania', 'Modern', 'Mystery', 'Narrative', 'Naval', 'Off-road',
+                 'Open World', 'Pinball', 'Platformer', 'Point-and-click', 'Programming', 'Puzzle',
+                 'Racing', 'Rally', 'Real-time', 'Roguelike', 'Role-playing', 'RPG', 'Sandbox', 'Sci-fi',
+                 "Shoot 'em Up", 'Shooter', 'Simulation', 'Soccer', 'Sports', 'Stealth', 'Strategy',
+                 'Survival', 'Tactical', 'Team sport', 'Touring', 'TPP', 'Turn-based', 'Virtual life',
+                 'Visual Novel']
 
 _executor = ThreadPoolExecutor(max_workers=_MAX_WORKERS, thread_name_prefix='gog-fetch')
 
@@ -155,10 +169,20 @@ def _api_system_requirements(data: dict) -> str:
 class GogRevivedSource(RepackSource):
     key = 'gog'
     display_name = 'GOG Revived'
+    tag_aliases = {
+        'rpg': 'Role-playing',
+        'fps': 'FPP',
+        'point and click': 'Point-and-click',
+        'shoot em up': "Shoot 'em Up",
+        'scifi': 'Sci-fi',
+        'turn based': 'Turn-based',
+        'real time': 'Real-time',
+    }
 
     def __init__(self, ttl_seconds: int = DEFAULT_TTL_SECONDS):
         self._ttl_seconds = ttl_seconds
         self._index_memo: tuple[float, list[str]] | None = None
+        self._tag_index_memo: tuple[float, dict[str, list[str]]] | None = None
 
     def _load_slugs(self, use_cache: bool = True) -> list[str]:
         memo = self._index_memo
@@ -175,6 +199,103 @@ class GogRevivedSource(RepackSource):
             save_page(self.key, '__slug_index__', [{'slugs': slugs}], has_more=False)
         self._index_memo = (time.monotonic(), slugs)
         return slugs
+
+    def _load_tag_index(self, use_cache: bool = True) -> dict[str, list[str]]:
+        memo = self._tag_index_memo
+        if use_cache and memo is not None and time.monotonic() - memo[0] < _TAG_INDEX_TTL_SECONDS:
+            return memo[1]
+        if use_cache:
+            cached = load_details(self.key, '__tag_index__', ttl_seconds=_TAG_INDEX_TTL_SECONDS)
+            if cached is not None:
+                index = cached.get('index')
+                if isinstance(index, dict):
+                    self._tag_index_memo = (time.monotonic(), index)
+                    return index
+        try:
+            with _NET:
+                resp = http_get(_SEARCH_URL, timeout=_TAG_INDEX_TIMEOUT,
+                                headers={'Accept': 'text/html'})
+            resp.raise_for_status()
+            html = resp.text
+        except Exception as exc:
+            check_cancelled()
+            logger.info('GOG Revived tag index unavailable: %s', exc)
+            cached = load_details(self.key, '__tag_index__', ttl_seconds=365 * 86400)
+            if cached is not None and isinstance(cached.get('index'), dict):
+                return cached['index']
+            return {}
+        marker = 'const initialGames = '
+        pos = html.find(marker)
+        games = []
+        if pos >= 0:
+            start = html.find('[', pos + len(marker))
+            if start >= 0:
+                try:
+                    games, _ = json.JSONDecoder().raw_decode(html[start:])
+                except Exception as exc:
+                    logger.warning('Failed to parse GOG Revived tag index: %s', exc)
+        try:
+            allowed = set(self._load_slugs(use_cache=use_cache))
+        except Exception:
+            allowed = set()
+        index: dict[str, list[str]] = {}
+        for game in games if isinstance(games, list) else []:
+            if not isinstance(game, dict):
+                continue
+            slug = str(game.get('slug') or '').strip()
+            if not slug or (allowed and slug not in allowed):
+                continue
+            names: list[str] = []
+            seen: set[str] = set()
+            for field in ('genres', 'tags'):
+                for value in game.get(field) or []:
+                    name = str(value or '').strip()
+                    key = name.casefold()
+                    if name and key not in seen:
+                        seen.add(key)
+                        names.append(name)
+            if names:
+                index[slug] = names
+        if index:
+            save_details(self.key, '__tag_index__', {'index': index})
+        self._tag_index_memo = (time.monotonic(), index)
+        return index
+
+    @staticmethod
+    def _split_genre_filter(text: str) -> tuple[list[str], list[str]]:
+        inc: list[str] = []
+        exc: list[str] = []
+        seen: set[str] = set()
+        for raw in str(text or '').split(','):
+            name = raw.strip()
+            if not name:
+                continue
+            is_exc = name.startswith('-') and len(name) > 1
+            clean = name[1:].strip() if is_exc else name
+            key = clean.casefold()
+            if not clean or key in seen:
+                continue
+            seen.add(key)
+            (exc if is_exc else inc).append(clean)
+        return inc, exc
+
+    def all_tag_names(self) -> list[str]:
+        try:
+            index = self._load_tag_index(use_cache=True)
+        except Exception:
+            index = {}
+        names: list[str] = []
+        seen: set[str] = set()
+        for values in index.values():
+            for name in values:
+                key = self._tag_key(name)
+                if key and key not in seen:
+                    seen.add(key)
+                    names.append(name)
+        if not names:
+            return list(_TAG_FALLBACK)
+        names.sort(key=lambda n: n.casefold())
+        return names
 
     def _fetch_bcu_game(self, slug: str, use_cache: bool = True):
         cache_key = f'bcu_game:{slug}'
@@ -304,6 +425,21 @@ class GogRevivedSource(RepackSource):
             out['background_url'] = _href(links, 'backgroundImage')
             out['icon_url'] = _href(links, 'icon')
             out['title'] = product.get('title')
+
+            def _names(key: str) -> list[str]:
+                names = []
+                for item in embedded.get(key) or []:
+                    if isinstance(item, dict):
+                        name = str(item.get('name') or '').strip()
+                        if name:
+                            names.append(name)
+                return list(dict.fromkeys(names))
+
+            tags = _names('tags')
+            properties = _names('properties')
+            genre_list = list(dict.fromkeys(tags + properties))[:16]
+            out['genre_list'] = genre_list
+            out['genres'] = ', '.join(genre_list)
             if not full:
                 return out
 
@@ -319,15 +455,6 @@ class GogRevivedSource(RepackSource):
                     urls.append(url.replace('{formatter}', 'product_card_v2_mobile_slider_639'))
             out['screenshot_urls'] = list(dict.fromkeys(urls))[:_SCREENSHOT_LIMIT]
 
-            def _names(key: str) -> list[str]:
-                names = []
-                for item in embedded.get(key) or []:
-                    if isinstance(item, dict):
-                        name = str(item.get('name') or '').strip()
-                        if name:
-                            names.append(name)
-                return list(dict.fromkeys(names))
-
             developers = _names('developers')
             publishers = _names('publishers')
             out['developer'] = ', '.join(developers)
@@ -336,10 +463,6 @@ class GogRevivedSource(RepackSource):
                 out['company'] = ', '.join(developers)
             else:
                 out['company'] = ' / '.join(part for part in (', '.join(developers), ', '.join(publishers)) if part)
-
-            tags = _names('tags')
-            properties = _names('properties')
-            out['genres'] = ', '.join(list(dict.fromkeys(tags + properties))[:16])
 
             languages: dict[str, set[str]] = {}
             for item in embedded.get('localizations') or []:
@@ -372,20 +495,27 @@ class GogRevivedSource(RepackSource):
         slug = game.get('slug') or ''
         title = game.get('title') or enriched.get('title') or slug
         poster_url = enriched.get('cover_url') or enriched.get('logo_url')
+        genre_list = list(enriched.get('genre_list') or [])
+        if not genre_list:
+            genre_list = [str(g).strip() for g in (game.get('genres') or []) if str(g).strip()]
+        extra = {
+            'productId': game.get('productId'),
+            'currentVersion': game.get('currentVersion'),
+            'size': game.get('size'),
+            'platforms': game.get('platforms') or {},
+            'hasTorrent': True,
+            'md5Url': game.get('md5Url'),
+        }
+        if genre_list:
+            extra['genres'] = enriched.get('genres') or ', '.join(genre_list)
+            extra['genre_list'] = genre_list
         return RepackEntry(
             source=self.key,
             title=title,
             url=game.get('pageUrl') or f'https://gog-rev.com/games/{slug}/',
             poster_url=poster_url,
             slug=slug,
-            extra={
-                'productId': game.get('productId'),
-                'currentVersion': game.get('currentVersion'),
-                'size': game.get('size'),
-                'platforms': game.get('platforms') or {},
-                'hasTorrent': True,
-                'md5Url': game.get('md5Url'),
-            },
+            extra=extra,
         )
 
     def _enrich_many(self, games: list[dict], use_cache: bool) -> tuple[list[tuple[dict, dict]], bool]:
@@ -448,7 +578,7 @@ class GogRevivedSource(RepackSource):
         if not slug:
             _m = re.search(r'/games/([^/]+)/?$', entry.url or '')
             slug = _m.group(1) if _m else ''
-        cache_key = f'details3:{slug or entry.url}'
+        cache_key = f'details4:{slug or entry.url}'
         if use_cache:
             cached = load_details(self.key, cache_key, ttl_seconds=self._ttl_seconds)
             if cached is not None:
@@ -491,6 +621,7 @@ class GogRevivedSource(RepackSource):
             'released': enriched.get('released'),
             'game_features': '\n'.join(f'- {feature}' for feature in game_features),
             'system_requirements': system_requirements,
+            'logo_url': enriched.get('logo_url'),
         }
         extra = {k: v for k, v in extra.items() if v not in (None, '', False)}
         if enriched.get('description_html'):
@@ -524,6 +655,57 @@ class GogRevivedSource(RepackSource):
         entries = self._entries_for_slugs(page_slugs, use_cache)
         has_more = start + _PAGE_SIZE < len(matching)
         return RepackPage(entries=entries, page=page, has_more=has_more)
+
+    def _fetch_genres(self, inc: list[str], exc: list[str], page: int = 1,
+                      use_cache: bool = True) -> RepackPage:
+        if not inc and not exc:
+            return self.fetch_page(page, use_cache=use_cache)
+        exc_sorted = sorted(dict.fromkeys(self.canonical_tag_names(exc)), key=str.casefold)
+        banned_keys = {g.casefold() for g in exc_sorted}
+        inc_canon = [g for g in self.canonical_tag_names(inc) if g.casefold() not in banned_keys]
+        inc_sorted = sorted(dict.fromkeys(inc_canon), key=str.casefold)
+        cache_key = 'genre-v1:' + '+'.join(inc_sorted) + '-x-' + '+'.join(exc_sorted) + f':{page}'
+        if use_cache:
+            cached = load_page(self.key, cache_key, ttl_seconds=self._ttl_seconds)
+            if cached is not None:
+                return RepackPage(
+                    entries=[RepackEntry.from_dict(e) for e in cached.get('entries') or []],
+                    page=page, has_more=bool(cached.get('has_more')),
+                )
+        needed = {g.casefold() for g in inc_sorted}
+        banned = {g.casefold() for g in exc_sorted}
+        slugs = self._load_slugs(use_cache=use_cache)
+        index = self._load_tag_index(use_cache=use_cache)
+        matching: list[str] = []
+        for slug in slugs:
+            tags = index.get(slug) or []
+            tset = {str(t).casefold() for t in tags}
+            if needed and not needed <= tset:
+                continue
+            if banned and banned & tset:
+                continue
+            matching.append(slug)
+        start = (page - 1) * _PAGE_SIZE
+        page_slugs = matching[start:start + _PAGE_SIZE]
+        entries, complete = self._entries_for_slugs_ex(page_slugs, use_cache)
+        has_more = start + _PAGE_SIZE < len(matching)
+        if complete:
+            save_page(self.key, cache_key, [e.to_dict() for e in entries], has_more)
+        return RepackPage(entries=entries, page=page, has_more=has_more)
+
+    def fetch_list(self, list_key: str, page: int = 1, use_cache: bool = True) -> RepackPage:
+        if list_key and list_key.startswith('genre:'):
+            inc, exc = self._split_genre_filter(list_key[6:])
+            return self._fetch_genres(inc, exc, page, use_cache)
+        return self.fetch_page(page, use_cache=use_cache)
+
+    def fetch_tag(self, tag: str, page: int = 1, use_cache: bool = True, exclude=None) -> RepackPage:
+        inc, exc = self._split_genre_filter(tag)
+        for name in str(exclude or '').split(','):
+            clean = name.strip().lstrip('-').strip()
+            if clean and clean.casefold() not in {e.casefold() for e in exc}:
+                exc.append(clean)
+        return self._fetch_genres(inc, exc, page, use_cache)
 
     def fetch_upcoming_repacks(self, use_cache: bool = True) -> RepackDetails | None:
         return None

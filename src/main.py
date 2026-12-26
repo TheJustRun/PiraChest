@@ -3,10 +3,12 @@ import gc
 import logging
 import multiprocessing
 import os
+import subprocess
 import sys
 import time
 
 _FROZEN = getattr(sys, 'frozen', False)
+_GL_PROBE_ARG = '--gl-probe'
 
 gc.disable()
 sys.setswitchinterval(0.02)
@@ -17,9 +19,12 @@ if _FROZEN and (sys.stdout is None or sys.stderr is None):
     sys.stderr = sys.stderr or _devnull
 
 if sys.platform.startswith('linux'):
-    _theme = os.environ.get('QT_QPA_PLATFORMTHEME', '')
-    if _theme in ('', 'gtk', 'gtk2', 'gtk3'):
-        os.environ['QT_QPA_PLATFORMTHEME'] = 'xdgdesktopportal'
+    if _GL_PROBE_ARG in sys.argv:
+        os.environ['QT_QPA_PLATFORMTHEME'] = ''
+    else:
+        _theme = os.environ.get('QT_QPA_PLATFORMTHEME', '')
+        if _theme in ('', 'gtk', 'gtk2', 'gtk3'):
+            os.environ['QT_QPA_PLATFORMTHEME'] = 'xdgdesktopportal'
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +96,62 @@ def _disable_acrylic() -> None:
         logger.debug('acrylic patch skipped', exc_info=True)
 
 
+def _gl_probe() -> int:
+    try:
+        from PySide6.QtGui import QGuiApplication
+        QGuiApplication.instance() or QGuiApplication(sys.argv[:1])
+        from src.core.theme import opengl_available
+        return 0 if opengl_available() else 3
+    except Exception:
+        return 4
+
+
+def _linux_gl_preflight() -> None:
+    """Probe OpenGL in a child process so Qt's GLX abort cannot kill the app."""
+    if not sys.platform.startswith('linux'):
+        return
+    if os.environ.get('PIRACHEST_GL_DISABLED') == '1':
+        return
+    if os.environ.get('QT_XCB_GL_INTEGRATION', '').strip().lower() == 'none':
+        os.environ['PIRACHEST_GL_DISABLED'] = '1'
+        logger.info('OpenGL disabled via QT_XCB_GL_INTEGRATION=none')
+        return
+    cmd = [sys.executable]
+    if not _FROZEN:
+        cmd.append(os.path.abspath(__file__))
+    cmd.append(_GL_PROBE_ARG)
+    base = os.environ.copy()
+    base.pop('PIRACHEST_GL_DISABLED', None)
+    candidates = [('default', {})]
+    if not base.get('QT_XCB_GL_INTEGRATION'):
+        candidates.append(('egl', {'QT_XCB_GL_INTEGRATION': 'xcb_egl'}))
+    candidates.append(('software', {
+        'LIBGL_ALWAYS_SOFTWARE': '1',
+        'QT_XCB_GL_INTEGRATION': base.get('QT_XCB_GL_INTEGRATION') or 'xcb_glx',
+    }))
+    for label, updates in candidates:
+        env = base.copy()
+        env.update(updates)
+        try:
+            result = subprocess.run(
+                cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=20)
+        except Exception as exc:
+            logger.debug('OpenGL preflight (%s) could not run: %s', label, exc)
+            continue
+        if result.returncode == 0:
+            os.environ.update(updates)
+            logger.info('OpenGL preflight succeeded (%s)', label)
+            return
+        logger.debug('OpenGL preflight (%s) exited with %s', label, result.returncode)
+    os.environ['PIRACHEST_GL_DISABLED'] = '1'
+    os.environ['QT_XCB_GL_INTEGRATION'] = 'none'
+    logger.warning('OpenGL 3.3 is unavailable; continuing with software-rendered UI')
+
+
 def main() -> int:
+    if _GL_PROBE_ARG in sys.argv:
+        return _gl_probe()
     multiprocessing.freeze_support()
     _disable_acrylic()
     from src.core.config import settings
@@ -106,6 +166,7 @@ def main() -> int:
     logger.info('Starting PiraChest (python %s, frozen=%s, file logging=%s)',
                 sys.version.split()[0], _FROZEN, settings.log_to_file)
     _log_startup_environment()
+    _linux_gl_preflight()
 
     from PySide6.QtCore import Qt, QTimer
     from PySide6.QtWidgets import QApplication

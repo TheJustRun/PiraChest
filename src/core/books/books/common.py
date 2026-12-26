@@ -16,6 +16,9 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from src.core.net import ensure_requests_guard as _ensure_requests_guard
+_ensure_requests_guard()
+
 logger = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT = 20
@@ -143,9 +146,9 @@ class BookItem:
     def web_url(self) -> str:
         if self.href and self.href.startswith('http'):
             return self.href
-        if self.source == 'anna' and (self.href or self.md5):
-            from src.core.books.books import annas as aa
-            return aa.book_url(self.href or f'/md5/{self.md5}')
+        if self.source == 'libgen' and self.href:
+            from src.core.books.books import libgen as lg
+            return lg.book_url(self.href)
         return self.href
 
     @property
@@ -161,7 +164,7 @@ class BookItem:
         names = {f.name for f in fields(cls)}
         kwargs = {k: v for k, v in (data or {}).items() if k in names}
         kwargs.setdefault('id', '')
-        kwargs.setdefault('source', 'anna')
+        kwargs.setdefault('source', 'libgen')
         kwargs['categories'] = list(kwargs.get('categories') or [])
         extra = kwargs.get('extra')
         kwargs['extra'] = dict(extra) if isinstance(extra, dict) else {}

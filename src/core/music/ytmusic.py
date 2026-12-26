@@ -32,6 +32,8 @@ def client():
     with _client_lock:
         if _client is None:
             import requests
+            from src.core.net import ensure_requests_guard
+            ensure_requests_guard()
             from ytmusicapi import YTMusic
             from requests.adapters import HTTPAdapter
             session = requests.Session()
@@ -333,9 +335,14 @@ def _norm(song) -> str:
     return f'{_VARIANT.sub("", song.title).strip()} {song.artist}'.casefold()
 
 
+@functools.lru_cache(maxsize=256)
+def _twin_search(query: str) -> tuple:
+    return tuple(client().search(query, filter='songs', limit=6) or ())
+
+
 def _explicit_twin(song) -> MusicItem | None:
     try:
-        raw = client().search(f'{_VARIANT.sub("", song.title).strip()} {song.artist}'.strip(), filter='songs', limit=6) or []
+        raw = _twin_search(f'{_VARIANT.sub("", song.title).strip()} {song.artist}'.strip())
     except Exception:
         return None
     want = _norm(song)

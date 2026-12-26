@@ -47,9 +47,10 @@ from src.core.theme import (
     to_color,
 )
 from src.core.translations import register_locale_refresh, tr
+from src.gui.design import after_paint as _after_paint, mix as _mix, set_font as _font
 from src.core.config import APP_NAME, ICON_FILE, LOGO_FILE, VERSION_LABEL
 DISCORD_URL = 'https://discord.gg/j7dBxTZMDE'
-_GUI_DIR = Path(__file__).resolve().parent
+_GUI_DIR = Path(__file__).resolve().parent.parent
 _PHOTO_ROOTS = tuple(dict.fromkeys(
     [_GUI_DIR / 'photos']
     + ([Path(sys._MEIPASS) / 'src' / 'gui' / 'photos'] if getattr(sys, '_MEIPASS', None) else [])
@@ -858,21 +859,6 @@ def _muted(label):
     return label
 
 
-def _font(widget, px, weight=None):
-    font = QFont(widget.font())
-    font.setPixelSize(px)
-    if weight is not None:
-        font.setWeight(weight)
-    widget.setFont(font)
-    return widget
-
-
-def _mix(a: QColor, b: QColor, t: float) -> QColor:
-    return QColor(round(a.red() + (b.red() - a.red()) * t),
-                  round(a.green() + (b.green() - a.green()) * t),
-                  round(a.blue() + (b.blue() - a.blue()) * t))
-
-
 class _Panel(QFrame):
     RADIUS = 10
 
@@ -1166,7 +1152,7 @@ class AboutPage(QWidget):
         self._snake_overlay = None
         self._reassert = QTimer(self, singleShot=True, interval=80)
         self._reassert.timeout.connect(self._reassert_styles)
-        self._apply_locale()
+        self._theme_state = None
         register_locale_refresh(self, self._apply_locale)
         register_theme_refresh(self, self._apply_theme_colors)
 
@@ -1384,7 +1370,7 @@ class AboutPage(QWidget):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._update_mode()
-        QTimer.singleShot(0, self._fit_wrapped)
+        _after_paint(self._fit_wrapped)
         overlay = getattr(self, '_snake_overlay', None)
         if overlay is not None:
             overlay.setGeometry(self.rect())
@@ -1456,8 +1442,15 @@ class AboutPage(QWidget):
     def _apply_theme_colors(self):
         colors = palette()
         color = colors.get('accent_text', colors.get('accent', '#4f7cff'))
-
         qss = settings_qss(('#aboutPage',)) + self._about_qss()
+        state = (qss, str(color), str(_muted_color()),
+                 str(colors.get('primary_text', '')), str(colors.get('card_bg', '')),
+                 str(colors.get('section_card_bg', '')), str(colors.get('accent', '')),
+                 str(colors.get('on_accent', '')), str(colors.get('btn_bg', '')),
+                 str(colors.get('btn_hover', '')), str(colors.get('btn_text', '')))
+        if self._theme_state == state:
+            return
+        self._theme_state = state
         if self.styleSheet() != qss:
             self.setStyleSheet(qss)
         for button in self._links:

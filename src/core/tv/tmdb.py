@@ -7,6 +7,8 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 import requests
+from src.core.net import ensure_requests_guard as _ensure_requests_guard
+_ensure_requests_guard()
 from src.core.config import network
 from src.core.cache import cache
 from src.core import worker

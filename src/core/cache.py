@@ -101,8 +101,8 @@ class CacheManager:
                 con.close()
         except sqlite3.Error:
             logger.debug('Cache purge skipped', exc_info=True)
-        if os.path.isdir(legacy):
-            shutil.rmtree(legacy, True)
+        for folder in (legacy, os.path.join(paths.cache_dir, 'cast')):
+            shutil.rmtree(folder, ignore_errors=True)
         _purge_bad_images()
         trim_stream_cache()
 
@@ -261,6 +261,12 @@ def _stop_stream() -> None:
             logger.debug('Could not stop the stream before clearing its cache', exc_info=True)
 
 
+def _stop_cast_jobs() -> None:
+    module = sys.modules.get('src.core.casting')
+    if module is not None:
+        module.cancel_jobs()
+
+
 def trim_stream_cache(limit_gb: int | None = None) -> None:
     limit = int(getattr(settings, 'tv_stream_cache_limit_gb', 0) if limit_gb is None else limit_gb) * 1024 ** 3
     if limit <= 0:
@@ -304,6 +310,7 @@ def _clear_music_memory() -> None:
 
 def clear_app_cache() -> None:
     _stop_stream()
+    _stop_cast_jobs()
     _clear_music_memory()
     cache.clear_all()
     for folder in _sidecar_dirs():

@@ -1,0 +1,50 @@
+app-id: io.github.thejustrun.pirachest
+runtime: org.kde.Platform
+runtime-version: '6.8'
+sdk: org.kde.Sdk
+command: pirachest
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --filesystem=home
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.freedesktop.FileManager1
+  - --env=QT_QPA_PLATFORMTHEME=generic
+modules:
+  - name: pirachest
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/extra/PiraChest /app/bin /app/share/applications /app/share/icons/hicolor/256x256/apps
+      - cp -a app/. /app/extra/PiraChest/
+      - |
+        if [ -f app/pirachest.sh ]; then
+          install -Dm755 app/pirachest.sh /app/bin/pirachest
+        else
+          printf '#!/bin/sh\nexec /app/extra/PiraChest/PiraChest "$@"\n' > /app/bin/pirachest
+          chmod 755 /app/bin/pirachest
+        fi
+      - |
+        if [ -f app/icon.png ]; then
+          install -Dm644 app/icon.png /app/share/icons/hicolor/256x256/apps/io.github.thejustrun.pirachest.png
+        fi
+      - |
+        cat > /app/share/applications/io.github.thejustrun.pirachest.desktop <<'EOF'
+        [Desktop Entry]
+        Type=Application
+        Name=PiraChest
+        Comment=Stream, download and organize your media
+        Exec=pirachest %U
+        Icon=io.github.thejustrun.pirachest
+        Terminal=false
+        Categories=AudioVideo;Network;Utility;
+        StartupNotify=true
+        StartupWMClass=PiraChest
+        EOF
+    sources:
+      - type: dir
+        path: flatpak-app
+        dest: app

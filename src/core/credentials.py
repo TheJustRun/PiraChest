@@ -189,6 +189,7 @@ def _migrate() -> None:
             user = kr.get_password(f'PiraChest:{name}', _LEGACY_USER)
             password = kr.get_password(f'PiraChest:{name}', user) if user else None
         except Exception:
+            logger.debug('Ignored exception', exc_info=True)
             continue
         if user and password is not None:
             found[name] = {'username': user, 'password': password, 'updated': time.time()}

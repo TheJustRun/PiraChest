@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import logging
+import os
 import re
 import sys
 import threading
@@ -37,7 +38,7 @@ from .player_widgets import (
     _Bar, _LoadingOverlay, _PipWindow, _SeekSlider, _SkipBubble, _Spinner, _SubDelayPopup, _SubOverlay,
     _accent, _bar_qss, _format_ms, _is_local_stream_url, _menu_qss, _wicon,
 )
-from .video_surface import VideoSurface
+from .video_surface import VideoSurface, create_video_surface
 
 logger = logging.getLogger(__name__)
 
@@ -285,6 +286,7 @@ class AnimePlayerWidget(QWidget):
         self._reconnect_at = 0.0
         self._master_url = None
         self._master_final_url = None
+        self._stream_mime = ""
         self._pending_seek = None
         self._external_subs: list[dict] = []
         self._cues: list[tuple[int, int, str]] = []
@@ -328,7 +330,7 @@ class AnimePlayerWidget(QWidget):
         self._external_closed.connect(self._on_external_closed)
 
         self._player = MpvPlayer(self, video=True)
-        self._video_widget = VideoSurface(self)
+        self._video_widget = create_video_surface(self)
         self._video_widget.attach(self._player)
         self._player.set_volume(self._pre_mute_volume / 100)
 
@@ -419,6 +421,8 @@ class AnimePlayerWidget(QWidget):
         self._quality_btn = tb(None, tr("anime.quality", default="Quality"), text="Auto")
         self._audio_btn = tb(None, tr("anime.audio_track", default="Audio track"), text="AUD")
         self._sub_btn = tb(None, tr("anime.subtitles", default="Subtitles"), text="CC")
+        self._cast_btn = tb(_wicon("CAST", FluentIcon.CONNECT),
+                            tr("anime.cast", default="Cast to device"), self._open_cast)
         self._pip_btn = tb(_wicon("PICTURE_IN_PICTURE", FluentIcon.VIEW),
                            tr("anime.pip_enter", default="Picture in picture"), self.toggle_pip)
         self._fullscreen_btn = tb(_wicon("FULL_SCREEN", FluentIcon.VIEW), tr("anime.fullscreen", default="Fullscreen"),
@@ -437,7 +441,7 @@ class AnimePlayerWidget(QWidget):
             row.addWidget(w)
         row.addStretch(1)
         for w in (self._next_btn, self._speed_btn, self._quality_btn, self._audio_btn, self._sub_btn,
-                  self._pip_btn, self._fullscreen_btn, self._close_btn):
+                  self._cast_btn, self._pip_btn, self._fullscreen_btn, self._close_btn):
             row.addWidget(w)
         self._quality_btn.hide()
         self._audio_btn.hide()
@@ -477,7 +481,71 @@ class AnimePlayerWidget(QWidget):
         self._hide_timer.setInterval(2500)
         self._hide_timer.setSingleShot(True)
         self._hide_timer.timeout.connect(self._auto_hide_controls)
+        self._cast_token = f"tv:{id(self)}"
+        self._cast_hold = False
+        ctl = self._cast_ctl()
+        ctl.progress.connect(self._on_cast_progress)
+        ctl.state_changed.connect(self._on_cast_state)
+        ctl.returned.connect(self._on_cast_return)
+        ctl.finished.connect(self._on_cast_finished)
 
+    @staticmethod
+    def _cast_ctl():
+        from src.gui.stuff.cast_ui import get_cast_controller
+        return get_cast_controller()
+
+    def _casting(self) -> bool:
+        return self._cast_ctl().owner == self._cast_token
+
+    @staticmethod
+    def _resolve_stream_mime(url: str, mime: str = "") -> str:
+        low = (mime or "").lower()
+        clean = (url or "").split("?")[0].split("#")[0].lower()
+        if low.startswith(("application/vnd.apple.mpegurl", "application/x-mpegurl")) or clean.endswith((".m3u8", ".m3u")):
+            return "application/vnd.apple.mpegurl"
+        if mime:
+            return mime
+        ext = os.path.splitext(clean)[1]
+        if ext and ext not in (".php", ".html", ".htm"):
+            from src.core.casting import _mime_for
+            return _mime_for(url)
+        return "video/mp4"
+
+    def _cast_media(self, url: str, referer, headers, title: str, position) -> dict:
+        mime = self._resolve_stream_mime(url, self._stream_mime)
+        if self._is_live:
+            mime = 'application/vnd.apple.mpegurl'
+        return {'kind': 'remote', 'url': url, 'title': title or '', 'headers': dict(headers or {}),
+                'referer': referer or '', 'owner': self._cast_token, 'position': position, 'mime': mime}
+
+    def _on_cast_progress(self, pos: int, dur: int, state: str) -> None:
+        if not self._casting():
+            return
+        if dur != self._seek_slider.maximum():
+            self._on_duration_changed(dur)
+        if not self._seeking:
+            self._seek_slider.setValue(pos)
+            self._position_lbl.setText(_format_ms(pos))
+        self._play_btn.setIcon(_play_icon(QColor(255, 255, 255)) if state == "paused" else _wicon("PAUSE", FluentIcon.PAUSE))
+
+    def _on_cast_state(self, active: bool, _message: str) -> None:
+        if active and self._casting():
+            self._player.pause()
+        elif not active:
+            self._on_state_changed(None)
+
+    def _on_cast_return(self, owner: str, position: int) -> None:
+        if owner != self._cast_token:
+            return
+        self._cast_ctl().stop()
+        if not self._is_live:
+            self._player.seek(position)
+        self._player.play()
+
+    def _on_cast_finished(self) -> None:
+        if self._casting():
+            self._cast_ctl().stop(silent=True)
+            self.ended.emit()
 
     @staticmethod
     def _load_volume() -> int:
@@ -615,11 +683,25 @@ class AnimePlayerWidget(QWidget):
         for b in (self._speed_btn, self._quality_btn, self._audio_btn, self._sub_btn):
             b.menu().setStyleSheet(menu_qss)
 
+    def _open_cast(self) -> None:
+        url = self._master_url or self._master_final_url
+        if not url:
+            self._set_status(tr("anime.cast_no_media", default="Play a video before casting."))
+            return
+        from src.gui.stuff.cast_ui import open_cast_dialog
+        open_cast_dialog(self, self._cast_media(
+            url, self._live_referer, self._live_headers, self._title,
+            lambda: 0 if self._is_live else self.position_ms()))
+
     def play_stream(self, url: str, referer: Optional[str] = None, headers: Optional[dict] = None,
                     title: str = "", subtitles: Optional[list[dict]] = None, start_ms: int = 0,
                     alt_streams: Optional[list[tuple[str, dict]]] = None, quality_label: str = "",
-                    _reconnect: bool = False) -> None:
+                    _reconnect: bool = False, mime: str = "") -> None:
         self._apply_theme()
+        self._stream_mime = self._resolve_stream_mime(url, mime)
+        if self._casting() and not _reconnect:
+            self._cast_hold = True
+            self._cast_ctl().follow(self._cast_media(url, referer, headers, title, lambda: start_ms))
         if _is_local_stream_url(url):
             logger.warning("Refused a local stream url: %r", (url or "")[:120])
             self._set_status(tr("anime.no_stream_found", default="No playable stream was returned."))
@@ -664,7 +746,7 @@ class AnimePlayerWidget(QWidget):
 
         final_url = url
         relay = None
-        is_hls = url.split("?")[0].lower().endswith(".m3u8")
+        is_hls = self._stream_mime == "application/vnd.apple.mpegurl" or url.split("?")[0].lower().endswith(".m3u8")
         if is_hls or self._is_live or headers or referer:
             relay = get_relay()
             final_url = relay.set_stream(url, referer=referer, extra_headers=headers, live=self._is_live)
@@ -750,7 +832,7 @@ class AnimePlayerWidget(QWidget):
 
     def _duck_ambiance(self, playing: bool) -> None:
         try:
-            from src.gui.settings_page import get_sound_manager
+            from src.gui.pages.settings_page import get_sound_manager
             get_sound_manager().set_media_playing('tv', playing, owner=self)
         except Exception:
             logger.debug('Ambiance ducking update failed', exc_info=True)
@@ -1032,7 +1114,9 @@ class AnimePlayerWidget(QWidget):
                          self._external_subs, alt_streams=self._alt_opts, quality_label=self._quality_label, _reconnect=True)
 
     def _toggle_play_pause(self) -> None:
-        if self._playing():
+        if self._casting():
+            self._cast_ctl().toggle_pause()
+        elif self._playing():
             self._player.pause()
         elif self._is_live and self._master_url:
             self._live_reconnect_attempts = 0
@@ -1041,6 +1125,11 @@ class AnimePlayerWidget(QWidget):
             self._player.play()
 
     def _seek_to(self, ms: int) -> None:
+        if self._casting():
+            self._cast_ctl().seek(ms)
+            self._seek_slider.setValue(ms)
+            self._position_lbl.setText(_format_ms(ms))
+            return
         dur = self._player.duration()
         ms = max(0, min(ms, dur) if dur else ms)
         self._seek_target = ms
@@ -1066,6 +1155,10 @@ class AnimePlayerWidget(QWidget):
             self._cue_timer.stop()
 
     def _on_state_changed(self, _state) -> None:
+        if self._cast_hold and self._playing():
+            self._cast_hold = False
+            self._player.pause()
+            return
         self._sync_cue_timer()
         if self._playing():
             self._play_btn.setIcon(_wicon("PAUSE", FluentIcon.PAUSE))
@@ -1254,6 +1347,9 @@ class AnimePlayerWidget(QWidget):
 
     def _load_qualities_async(self, master_url, referer, headers, relay, gen: int) -> None:
         def _worker() -> None:
+            time.sleep(0.6)
+            if gen != self._stream_gen:
+                return
             try:
                 text = relay.fetch_text(master_url) if relay else _ad_hoc_client.get(master_url, timeout=15).text
             except Exception as exc:
@@ -1409,7 +1505,7 @@ class AnimePlayerWidget(QWidget):
     def _rebuild_sub_menu(self) -> None:
         self._sub_btn.setVisible(len(self._sub_entries) > 1)
         self._sub_btn.setText("CC" if self._sub_cur == 0 else "CC \u25cf")
-        QTimer.singleShot(0, self._rebuild_sub_menu_now)
+        QTimer.singleShot(0, self._sub_btn, self._rebuild_sub_menu_now)
 
     def _rebuild_sub_menu_now(self) -> None:
         menu = self._sub_btn.menu()

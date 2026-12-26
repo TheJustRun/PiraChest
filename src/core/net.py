@@ -240,12 +240,14 @@ def apply_network_policy() -> None:
     _dns_cache.clear()
     if socket.getaddrinfo is not _ipv4_only:
         socket.getaddrinfo = _ipv4_only
-    _install_requests_guard()
+    if 'requests' in sys.modules:
+        ensure_requests_guard()
     install_urllib_guard()
     reset_clients()
     try:
-        from src.core.books.books.common import reset_session
-        reset_session()
+        common = sys.modules.get('src.core.books.books.common')
+        if common is not None and hasattr(common, 'reset_session'):
+            common.reset_session()
     except Exception:
         pass
 
@@ -336,6 +338,7 @@ def _requests_adapter(connections: int = 4):
 
 
 def guarded_requests(connections: int = 4):
+    ensure_requests_guard()
     import requests
 
     guard()
@@ -347,6 +350,17 @@ def guarded_requests(connections: int = 4):
     if url := proxy_url():
         session.proxies = {'http': url, 'https': url}
     return session
+
+
+_requests_guard_ready = False
+
+
+def ensure_requests_guard() -> None:
+    global _requests_guard_ready
+    if _requests_guard_ready:
+        return
+    _install_requests_guard()
+    _requests_guard_ready = True
 
 
 def _install_requests_guard() -> None:
@@ -382,15 +396,23 @@ def shared_ssl_context() -> ssl.SSLContext:
         return ctx
     with _lock:
         if _context is None:
-            cafile = os.environ.get('SSL_CERT_FILE')
-            if not cafile:
+            if os.name == 'nt' and not os.environ.get('SSL_CERT_FILE'):
+                # Windows' system trust store is ready almost instantly, while
+                # parsing certifi's PEM bundle costs ~150 ms on every launch.
                 try:
-                    import certifi
+                    _context = ssl.create_default_context()
+                except Exception:
+                    _context = None
+            if _context is None:
+                cafile = os.environ.get('SSL_CERT_FILE')
+                if not cafile:
+                    try:
+                        import certifi
 
-                    cafile = certifi.where()
-                except ImportError:
-                    cafile = None
-            _context = ssl.create_default_context(cafile=cafile)
+                        cafile = certifi.where()
+                    except ImportError:
+                        cafile = None
+                _context = ssl.create_default_context(cafile=cafile)
         return _context
 
 

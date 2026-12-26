@@ -424,7 +424,18 @@ class FitGirlSource(RepackSource):
         return self._homepage_entries('popular', _POPULAR_KEY, use_cache)
 
     def fetch_latest_repacks(self, use_cache: bool=True) -> list[RepackEntry]:
-        return self._homepage_entries('latest', _LATEST_KEY, use_cache)
+        entries = self._homepage_entries('latest', _LATEST_KEY, use_cache)
+        missing = [e for e in entries if e.slug and not e.extra.get('date')]
+        if missing:
+            try:
+                resp = _get(_API_POSTS_URL, params={'slug': ','.join(e.slug for e in missing), 'per_page': 100, '_fields': 'slug,date_gmt'}, timeout=10)
+                resp.raise_for_status()
+                dates = {p['slug']: p['date_gmt'] for p in resp.json()}
+                for e in missing:
+                    e.extra['date'] = dates.get(e.slug, '')
+            except Exception as exc:
+                logger.warning('FitGirl release dates unavailable: %s', exc)
+        return sorted(entries, key=lambda e: e.extra.get('date') or '', reverse=True)
 
     def fetch_upcoming_repacks(self, use_cache: bool=True) -> RepackDetails | None:
         if use_cache:
@@ -1886,3 +1897,22 @@ class FitGirlSource(RepackSource):
         title = _cut_top_level_plus(title)
         title = _strip_repeatedly(_TITLE_DASH_TAIL_RE, title)
         return title.strip(' -–—\t,:')
+
+
+def adult_slugs(slugs: list[str]) -> set[str]:
+    from ..base import adult_tags
+    source = FitGirlSource()
+    source._load_tag_index()
+    if source._tag_by_key is None:
+        raise RuntimeError('tag index unavailable')
+    names = {t['id']: t['name'] for t in source._tag_by_key.values()}
+
+    def check(chunk):
+        resp = _get(_API_POSTS_URL, params={'slug': ','.join(chunk), 'per_page': 100, '_fields': 'slug,tags'}, timeout=15)
+        if resp.status_code != 200:
+            raise RuntimeError(f'posts returned {resp.status_code}')
+        return [p['slug'] for p in resp.json() if adult_tags(', '.join(names.get(i, '') for i in p.get('tags') or ()))]
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        found = {s for part in pool.map(check, [slugs[i:i + 100] for i in range(0, len(slugs), 100)]) for s in part}
+    return found

@@ -12,6 +12,9 @@ from urllib.parse import unquote, urlsplit
 import requests
 from bs4 import BeautifulSoup
 
+from src.core.net import ensure_requests_guard as _ensure_requests_guard
+_ensure_requests_guard()
+
 from src.core.books.books.common import BookItem, BookSearchResult, download_stream, safe_filename
 from src.core.cache import cache
 

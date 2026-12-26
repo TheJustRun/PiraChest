@@ -32,6 +32,7 @@ from src.core.config import save_settings, settings
 from src.core.downloader import DownloadManager
 from src.core.translations import tr, register_locale_refresh
 from src.core.theme import animations_enabled, palette, pop_in, themed_icon, ScrollingTextDelegate
+from src.gui.design import ink_alpha as _ink, tabular as _tabular, after_paint as _after_paint
 from .repacks_page import DownloadActionWidget
 
 logger = logging.getLogger(__name__)
@@ -51,7 +52,7 @@ def _best_sort(e) -> bool:
 _SEARCH_TIMEOUT_MS = 30000
 _DOUBLE_SEARCH_GUARD = 0.35
 _MAX_FILE_ROWS = 300
-_GUI_DIR = os.path.dirname(os.path.abspath(__file__))
+_GUI_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _LOGO_PATH = os.path.join(_GUI_DIR, 'photos', 'tbhb_logo.png')
 _LOGO_HEIGHT = 340
 
@@ -75,18 +76,6 @@ def _sort_labels() -> list[str]:
         tr('tbhb.sort_newest', default='Newest'),
         tr('tbhb.sort_largest', default='Largest'),
     ]
-
-
-def _ink(alpha: int) -> QColor:
-    color = QColor(255, 255, 255) if isDarkTheme() else QColor(0, 0, 0)
-    color.setAlpha(alpha)
-    return color
-
-
-def _tabular(font: QFont) -> QFont:
-    with suppress(Exception):
-        font.setFeature(QFont.Tag('tnum'), 1)
-    return font
 
 
 def _make_elided(base):
@@ -1010,6 +999,7 @@ class TBHBPage(QWidget):
     def _bind_search(self, bar: SearchLineEdit) -> None:
         bar.searchSignal.connect(self._on_search)
         bar.returnPressed.connect(lambda b=bar: self._on_search(b.text()))
+        bar.clearSignal.connect(lambda b=bar: self._on_search(b.text()))
 
     def _build_pills(self) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -1059,7 +1049,7 @@ class TBHBPage(QWidget):
 
     def _show_disclaimer(self) -> None:
         dialog = TBHBDisclaimer(self.window())
-        QTimer.singleShot(0, lambda: pop_in(dialog))
+        _after_paint(lambda: pop_in(dialog))
         dialog.exec()
         if not settings.tbhb_disclaimer_seen:
             settings.tbhb_disclaimer_seen = True
@@ -1068,7 +1058,7 @@ class TBHBPage(QWidget):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         if not settings.tbhb_disclaimer_seen:
-            QTimer.singleShot(0, self._show_disclaimer)
+            _after_paint(self._show_disclaimer)
 
     def _on_escape(self) -> None:
         if self._details_view.isVisible():
@@ -1335,7 +1325,7 @@ class TBHBPage(QWidget):
             try:
                 cancel_task(self._details_task)
             except Exception:
-                pass
+                logger.debug('Ignored exception', exc_info=True)
             self._details_task = None
         self._details_entry_id = entry.id
         self._results_section.setVisible(False)

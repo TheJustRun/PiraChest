@@ -64,11 +64,12 @@ from PySide6.QtWidgets import (
 
 from qfluentwidgets import Action, FluentIcon, RoundMenu
 
-from .main_window import GlobalHotkey, _TRIGGER, _activate_app, _global_safe, send_toggle
+from ..main_window import GlobalHotkey, _TRIGGER, _activate_app, send_toggle
 from src.core.artwork import images
 from src.core.config import settings
 from src.core.translations import register_locale_refresh, tr
 from src.core.theme import palette, register_theme_refresh, themed_icon, to_color, animations_enabled
+from src.gui.design import after_paint as _after_paint, clean_query as _normalize_query
 from src.core import worker
 from src.core.worker import Priority
 
@@ -77,7 +78,7 @@ logger = logging.getLogger(__name__)
 
 def _sfx(name: str) -> None:
     try:
-        from .settings_page import get_sound_manager
+        from ..pages.settings_page import get_sound_manager
         get_sound_manager().play(name)
     except Exception:
         logger.debug('SailSeek sfx %r failed', name, exc_info=True)
@@ -95,16 +96,19 @@ _RICKROLL_URL = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
 _RESULT_ROLE = Qt.ItemDataRole.UserRole + 1
 
 _CATEGORY_ORDER = (
-    'downloads', 'games', 'roms', 'movies', 'tv', 'anime', 'manga',
+    'downloads', 'games', 'roms', 'movies', 'tv', 'anime', 'manga', 'comics', 'music',
 )
-_ONLINE_CATEGORIES = ('movies', 'tv', 'anime', 'manga')
-_GAME_SOURCES = ('fitgirl', 'gog')
+_ONLINE_CATEGORIES = ('movies', 'tv', 'anime', 'manga', 'comics', 'music')
+_GAME_SOURCES = ('fitgirl', 'gog', 'gogsquid', 'gamebounty')
+_SOURCE_LABELS = {'fitgirl': 'FitGirl', 'gog': 'GOG', 'gogsquid': 'GOG Archive', 'gamebounty': 'GameBounty'}
 
 _CATEGORY_ICONS = {
     'movies': FluentIcon.VIDEO,
     'tv': FluentIcon.PROJECTOR,
     'anime': FluentIcon.PLAY,
     'manga': FluentIcon.DICTIONARY,
+    'comics': FluentIcon.BOOK_SHELF,
+    'music': FluentIcon.MUSIC,
     'games': FluentIcon.GAME,
     'downloads': FluentIcon.DOWNLOAD,
     'roms': FluentIcon.APPLICATION,
@@ -137,6 +141,8 @@ def _type_label(kind: str) -> str:
         'tv': tr('sailseek.type_series', 'Series'),
         'anime': tr('sailseek.type_anime', 'Anime'),
         'manga': tr('sailseek.type_manga', 'Manga'),
+        'comics': tr('sailseek.type_comic', 'Comic'),
+        'music': tr('sailseek.type_music', 'Song'),
     }.get(kind, kind.title())
 
 
@@ -166,11 +172,6 @@ _SS_NUMBERS = {'one': '1', 'two': '2', 'three': '3', 'four': '4', 'five': '5', '
 _SS_ALIASES = {'gta': 'grand theft auto', 'rdr': 'red dead redemption', 'lotr': 'lord of the rings', 'nfs': 'need for speed', 'cod': 'call of duty', 'dbz': 'dragon ball z', 'aot': 'attack on titan', 'got': 'game of thrones'}
 _SS_STOP = frozenset({'the', 'a', 'an', 'of', 'and', 'to', 'in', 'on', 'for'})
 _SS_CACHE: dict[str, str] = {}
-
-
-def _normalize_query(text: str) -> str:
-    value = re.sub(r'\s+', ' ', str(text or '')).strip()
-    return value.strip('"\'.,;:!?()[]{}<>')
 
 
 def _fold(text: str) -> str:
@@ -396,6 +397,8 @@ _PREFIXES = {
     's': 'tv', 'tv': 'tv', 'series': 'tv',
     'a': 'anime', 'anime': 'anime',
     'mg': 'manga', 'manga': 'manga',
+    'c': 'comics', 'comic': 'comics', 'comics': 'comics',
+    'mu': 'music', 'music': 'music', 'song': 'music',
 }
 _PREFIX_RE = re.compile(r'^\s*([A-Za-z]{1,9}):\s?(.*)$', re.S)
 
@@ -410,6 +413,8 @@ def _category_label(key: str) -> str:
         'tv': tr('sailseek.category_tv', 'TV'),
         'anime': tr('sailseek.category_anime', 'Anime'),
         'manga': tr('sailseek.category_manga', 'Manga'),
+        'comics': tr('sailseek.category_comics', 'Comics'),
+        'music': tr('sailseek.category_music', 'Music'),
     }.get(key, key.title())
 
 
@@ -426,7 +431,7 @@ def _banner_pix(height: int) -> Optional[QPixmap]:
         return _banner_cache[height]
     pix = None
     try:
-        from .repacks_page import _PHOTO_DIR
+        from ..pages.repacks_page import _PHOTO_DIR
         from src.core.theme import icon_override_pixmap
 
         pix = icon_override_pixmap('badge.hypervisor', height, True)
@@ -443,9 +448,29 @@ def _banner_pix(height: int) -> Optional[QPixmap]:
     return pix
 
 
+@lru_cache(maxsize=1)
+def _adult_pix() -> QPixmap:
+    pix = QPixmap(52, 32)
+    pix.setDevicePixelRatio(2.0)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor('#c62828'))
+    p.drawRoundedRect(QRectF(0, 0, 26, 16), 4, 4)
+    font = QFont()
+    font.setPixelSize(10)
+    font.setBold(True)
+    p.setFont(font)
+    p.setPen(QColor('#ffffff'))
+    p.drawText(QRectF(0, 0, 26, 16), Qt.AlignmentFlag.AlignCenter, '18+')
+    p.end()
+    return pix
+
+
 def _badge_pix(key: str) -> Optional[QPixmap]:
     try:
-        from .repacks_page import _badge_pixmap
+        from ..pages.repacks_page import _badge_pixmap
 
         pix = _badge_pixmap(key, _BADGE_PX, True)
         return pix if pix is not None and not pix.isNull() else None
@@ -598,14 +623,15 @@ class _ResultDelegate(QStyledItemDelegate):
             for rect, key in self._badge_hits.get(index.row(), ()):
                 if rect.adjusted(-2, -2, 2, 2).contains(event.pos()):
                     try:
-                        from .repacks_page import _badge_text
-                        from .main_window import show_global_tooltip, hide_global_tooltip
+                        from ..pages.repacks_page import _badge_text
+                        from ..main_window import show_global_tooltip, hide_global_tooltip
 
-                        show_global_tooltip(_badge_text(key)[0], view)
+                        text = tr('sailseek.adult', 'Adult game') if key == 'adult' else _badge_text(key)[0]
+                        show_global_tooltip(text, view)
                         return True
                     except Exception:
                         break
-            from .main_window import hide_global_tooltip
+            from ..main_window import hide_global_tooltip
             hide_global_tooltip()
             return False
         return super().helpEvent(event, view, option, index)
@@ -686,7 +712,9 @@ class _ResultDelegate(QStyledItemDelegate):
                 keys = []
         items = []
         for k in keys:
-            if k == 'hypervisor':
+            if k == 'adult':
+                items.append((k, _adult_pix(), 26, _BADGE_PX))
+            elif k == 'hypervisor':
                 pix = _banner_pix(_BANNER_H)
                 if pix is not None:
                     dpr = max(1.0, pix.devicePixelRatio())
@@ -1222,11 +1250,13 @@ class SailSeekWindow(QWidget):
         self._delegate = _ResultDelegate(self._view)
         self._view.setItemDelegate(self._delegate)
         try:
-            from .repacks_page import pink_paw_store
+            from ..pages.repacks_page import pink_paw_store
 
             pink_paw_store().changed.connect(self._view.viewport().update)
+            from ..pages.repacks_page import adult_store
+            adult_store().changed.connect(self._view.viewport().update)
         except Exception:
-            pass
+            logger.debug('Ignored exception', exc_info=True)
         self._view.clicked.connect(self._on_clicked)
         self._view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._view.customContextMenuRequested.connect(self._on_context_menu)
@@ -1372,6 +1402,7 @@ class SailSeekWindow(QWidget):
         self._busy_timer.stop()
         self._height_anim.stop()
         self.save_geometry()
+        self._controller._set_efficiency(True)
         super().hideEvent(event)
 
     def closeEvent(self, event) -> None:
@@ -1483,7 +1514,7 @@ class SailSeekWindow(QWidget):
             self._search_icon.setPixmap(
                 themed_icon('sailseek.search', FluentIcon.SEARCH, 18).pixmap(18, 18))
         except Exception:
-            pass
+            logger.debug('Ignored exception', exc_info=True)
         self._delegate.refresh()
         self._footer.update()
         self._yt.update()
@@ -1959,18 +1990,13 @@ class SailSeekController(QObject):
             self._set_status(tr('sailseek.status_suspended', 'Shortcut paused while assigning keys'))
             return
         try:
-            from .settings_page import shortcut_map
+            from ..pages.settings_page import shortcut_map
             key = str(shortcut_map().get('sailseek', 'Ctrl+Shift+Space'))
         except Exception:
             key = 'Ctrl+Shift+Space'
-        if _global_safe(key):
-            registered = self._hotkey.register(key)
-            error = '' if registered else (
-                self._hotkey.error or tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered'))
-        else:
-            registered = False
-            error = tr('sailseek.hotkey_needs_modifier',
-                       'Add Shift, Alt, or Win so this shortcut works everywhere')
+        registered = self._hotkey.register(key)
+        error = '' if registered else (
+            self._hotkey.error or tr('sailseek.hotkey_unavailable', 'Shortcut could not be registered'))
         if registered:
             self._set_status(tr('sailseek.status_global', 'Shortcut active: {shortcut}', shortcut=key))
             return
@@ -1992,7 +2018,7 @@ class SailSeekController(QObject):
                 shortcut.setEnabled(False)
                 shortcut.deleteLater()
             except Exception:
-                pass
+                logger.debug('Ignored exception', exc_info=True)
 
     def set_suspended(self, suspended: bool) -> None:
         suspended = bool(suspended)
@@ -2024,8 +2050,9 @@ class SailSeekController(QObject):
             return
         if not bool(getattr(settings, 'sailseek_enabled', True)):
             return
-        if QApplication.activeModalWidget() is not None:
-            return
+        modal = QApplication.activeModalWidget()
+        if modal is not None and modal.isVisible() and self._mw.isVisible() and not self._mw.isMinimized():
+            return  # a dialog only blocks while the app is actually on screen
         if self.window.isVisible():
             self.hide()
         else:
@@ -2038,6 +2065,7 @@ class SailSeekController(QObject):
         self._chip_filter = 'all'
         self._prefix_filter = None
         self._filter = 'all'
+        self._set_efficiency(False)
         window = self.window
         window.reset_for_show()
         self._query = ''
@@ -2055,7 +2083,14 @@ class SailSeekController(QObject):
         window.raise_()
         window.activateWindow()
         self._live.start()
-        QTimer.singleShot(0, self._focus_window)
+        _after_paint(self._focus_window)
+
+    @staticmethod
+    def _set_efficiency(on: bool) -> None:
+        # Efficiency Mode drops the process to idle priority; lift it while SailSeek is open
+        if getattr(settings, 'efficiency_mode', False):
+            from src.core.system import set_efficiency_mode
+            set_efficiency_mode(on)
 
     def _focus_window(self) -> None:
         window = self._window
@@ -2074,6 +2109,7 @@ class SailSeekController(QObject):
             return
         window.set_busy(False)
         window.hide()
+        self._set_efficiency(True)
         self._live.stop()
         self._debounce.stop()
         self._deadline.stop()
@@ -2099,7 +2135,7 @@ class SailSeekController(QObject):
                 window.close()
                 window.deleteLater()
             except Exception:
-                pass
+                logger.debug('Ignored exception', exc_info=True)
 
 
     def _available(self) -> list[str]:
@@ -2238,7 +2274,7 @@ class SailSeekController(QObject):
             try:
                 worker.cancel_owner(self)
             except Exception:
-                pass
+                logger.debug('Ignored exception', exc_info=True)
             self._show_quick_actions()
             return
 
@@ -2315,7 +2351,10 @@ class SailSeekController(QObject):
                 missing.append(('roms', limit))
         online = self._online_ready(query)
         if online and self._wanted('games'):
+            from src.core.config import is_tab_enabled
             for source in _GAME_SOURCES:
+                if not is_tab_enabled('repacks', source):
+                    continue
                 cached = self._cache_get(f'games:{source}', query)
                 if cached is not None:
                     self._game_results[source] = self._map_repack_entries(
@@ -2365,7 +2404,7 @@ class SailSeekController(QObject):
         if not missing:
             self._busy = False
             self._set_busy_status()
-            QTimer.singleShot(0, self.request_visible_artwork)
+            _after_paint(self.request_visible_artwork)
             return
         self._busy = True
         if any(kind != 'roms' for kind, _key in missing):
@@ -2384,7 +2423,7 @@ class SailSeekController(QObject):
                 self._submit_online(key, query, gen)
         self._set_busy_status()
         self._deadline.start()
-        QTimer.singleShot(0, self.request_visible_artwork)
+        _after_paint(self.request_visible_artwork)
 
     def _set_busy_status(self) -> None:
         window = self._window
@@ -2502,7 +2541,7 @@ class SailSeekController(QObject):
             return tr('sailseek.hint_filter', 'Type to search {category}',
                       category=_category_label(self._filter))
         return tr('sailseek.hint',
-                  'Search PC Games, movies, TV, anime, manga and downloads.')
+                  'Search PC Games, movies, TV, anime, manga, comics, music and downloads.')
 
     def set_filter(self, key: str, text: Optional[str] = None) -> None:
         self._chip_filter = key or 'all'
@@ -2544,6 +2583,10 @@ class SailSeekController(QObject):
                 return bool(getattr(settings, 'tv_enabled', True)) and is_tab_enabled('tv', tab)
             if key == 'manga':
                 return bool(getattr(settings, 'books_enabled', True)) and is_tab_enabled('books', 'manga')
+            if key == 'comics':
+                return bool(getattr(settings, 'books_enabled', True)) and is_tab_enabled('books', 'comics')
+            if key == 'music':
+                return bool(getattr(settings, 'music_enabled', True))
             if key == 'games':
                 return bool(getattr(settings, 'pc_games_enabled', True))
             if key == 'roms':
@@ -2602,7 +2645,7 @@ class SailSeekController(QObject):
             title = item.game_name or tr('sailseek.untitled', 'Untitled')
             category = str(getattr(item, 'category', '') or '')
             source = str(getattr(item, 'source', '') or '')
-            if category == 'repacks' or source.casefold() in ('fitgirl', 'gog'):
+            if category == 'repacks' or source.casefold() in ('fitgirl', 'gog', 'gog archive', 'gamebounty'):
                 title = _clean_game_title(title)
             try:
                 state = item.state if isinstance(item.state, DLState) else DLState(item.state)
@@ -2655,7 +2698,7 @@ class SailSeekController(QObject):
 
     def _bookmark_game_results(self, query: str) -> list[SailSeekResult]:
         try:
-            from .repacks_page import bookmark_store
+            from ..pages.repacks_page import bookmark_store
             store = bookmark_store()
             raw_entries = store.all()
         except Exception:
@@ -2665,11 +2708,16 @@ class SailSeekController(QObject):
             try:
                 entries.append(store.to_entry(raw))
             except Exception:
+                logger.debug('Ignored exception', exc_info=True)
                 continue
         return self._map_repack_entries(entries, query)
 
     def _map_repack_entries(self, entries, query: str,
                             limit: Optional[int] = None) -> list[SailSeekResult]:
+        if limit:  # online results follow the app's "hide adult games" switch
+            with suppress(Exception):
+                from ..pages.repacks_page import adult_store
+                entries = adult_store().visible(entries or [])
         results = self._map_repack_all(entries, query)
         if limit:
             results.sort(key=lambda r: (r.score, r.title.casefold()))
@@ -2679,25 +2727,35 @@ class SailSeekController(QObject):
     def _map_repack_all(self, entries, query: str) -> list[SailSeekResult]:
         results = []
         try:
-            from .repacks_page import _decorate_repack_entry
+            from ..pages.repacks_page import _decorate_repack_entry
         except Exception:
             _decorate_repack_entry = None
         try:
-            from .repacks_page import badges_for, pink_paw_store
+            from ..pages.repacks_page import badges_for, pink_paw_store
         except Exception:
             badges_for = pink_paw_store = None
+        adult = None
+        with suppress(Exception):
+            from ..pages.repacks_page import adult_store
+            adult = adult_store()
+            adult.request(entries or [], force=True)
+
+        def badges(entry):
+            keys = ['adult'] if adult is not None and adult.is_flagged(entry) else []
+            return keys + list(badges_for(entry) if badges_for is not None else ())
+
         for entry in entries or []:
             if _decorate_repack_entry is not None:
                 try:
                     _decorate_repack_entry(entry)
                 except Exception:
-                    pass
+                    logger.debug('Ignored exception', exc_info=True)
             raw_title = str(getattr(entry, 'title', '') or '')
             if not raw_title:
                 continue
             title = _clean_game_title(str(getattr(entry, 'display_title', '') or raw_title))
             source = str(getattr(entry, 'source', '') or '')
-            source_label = {'fitgirl': 'FitGirl', 'gog': 'GOG'}.get(source, source.title())
+            source_label = _SOURCE_LABELS.get(source, source.title())
             meta = str(getattr(entry, 'title_meta', '') or '')
             search_blob = raw_title
             try:
@@ -2705,7 +2763,7 @@ class SailSeekController(QObject):
 
                 search_blob = service.search_text_for(entry) or raw_title
             except Exception:
-                pass
+                logger.debug('Ignored exception', exc_info=True)
             score = _match_score(query, title, f'{meta} {search_blob} {source_label}')
             if score is None:
                 continue
@@ -2721,7 +2779,7 @@ class SailSeekController(QObject):
             results.append(SailSeekResult(
                 uid=f'repack:{source}:{url or title}', category='games', title=title,
                 subtitle=subtitle,
-                badge_keys=(lambda e=entry: badges_for(e)) if badges_for is not None else None,
+                badge_keys=lambda e=entry: badges(e),
                 image=image, score=score, action=lambda e=entry: self._open_repack(e),
                 secondary=[(tr('sailseek.action_open_source', 'Open source page'),
                             lambda u=url: self._open_url(u))],
@@ -2764,6 +2822,16 @@ class SailSeekController(QObject):
         return _first_hit(lambda q: list(getattr(manga_manager.search_all(q, 1), 'entries', None) or []), query)
 
     @staticmethod
+    def _fetch_comics(query: str) -> list:
+        from src.core.books.comics import getcomics
+        return _first_hit(lambda q: list(getattr(getcomics.search(q, 1, True), 'entries', None) or []), query)
+
+    @staticmethod
+    def _fetch_music(query: str) -> list:
+        from src.core.music import ytmusic
+        return _first_hit(lambda q: list(ytmusic.search_songs(q, 25) or []), query)
+
+    @staticmethod
     def _fetch_roms(query: str, limit: int = 8) -> list[dict]:
         from src.core.minerva import database as db
         return _first_hit(lambda q: db.search_roms(query=q, limit=limit), query)
@@ -2794,7 +2862,9 @@ class SailSeekController(QObject):
             return
         if self._pending > 0:
             self._pending -= 1
-        if error is not None or page is None:
+        if str(error) == '__no_search__':
+            self._game_results.pop(source, None)
+        elif error is not None or page is None:
             self._online_failed = True
             logger.debug('SailSeek %s search failed: %s', source, error)
             self._game_results.pop(source, None)
@@ -2837,8 +2907,10 @@ class SailSeekController(QObject):
                 worker.submit_coro(_anime_search, args=(query, self._per_source_limit()),
                                    on_done=on_done, on_error=on_error, owner=self,
                                    priority=Priority.NORMAL)
-            elif category == 'manga':
-                worker.submit(self._fetch_manga, args=(query,), on_done=on_done,
+            elif category in ('manga', 'comics', 'music'):
+                fetch = {'manga': self._fetch_manga, 'comics': self._fetch_comics,
+                         'music': self._fetch_music}[category]
+                worker.submit(fetch, args=(query,), on_done=on_done,
                               on_error=on_error, owner=self, priority=Priority.NORMAL)
         except Exception:
             logger.exception('Could not start SailSeek %s search', category)
@@ -2900,12 +2972,71 @@ class SailSeekController(QObject):
             elif category == 'anime':
                 results = self._map_anime(data)[:limit]
             elif category == 'manga':
-                results = self._map_manga(data)[:limit]
+                results = self._map_manga(data)
+            elif category == 'comics':
+                results = self._map_comics(data)
+            elif category == 'music':
+                results = self._map_music(data)
         except Exception:
             logger.exception('Could not map SailSeek %s results', category)
             return []
+        # same match tiers as local results; 6 = the backend matched but the title did not
+        for r in results:
+            score = _match_score(self._query, r.title, r.subtitle)
+            r.score = 6 if score is None else score
         results.sort(key=lambda r: (r.score, r.title.casefold()))
+        return results[:limit]
+
+    def _map_comics(self, entries) -> list[SailSeekResult]:
+        results = []
+        for item in entries or []:
+            title = str(getattr(item, 'title', '') or '')
+            if not title:
+                continue
+            year = _format_year(getattr(item, 'year', ''))
+            results.append(SailSeekResult(
+                uid=f'comic:{getattr(item, "key", title)}', category='comics', title=title,
+                subtitle=' · '.join(x for x in (_type_label('comics'), year, 'GetComics') if x),
+                image=str(getattr(item, 'cover_url', '') or ''),
+                action=lambda entry=item: self._open_comic(entry),
+            ))
         return results
+
+    def _map_music(self, songs) -> list[SailSeekResult]:
+        results = []
+        for song in songs or []:
+            title = str(getattr(song, 'song_name', '') or '')
+            if not title:
+                continue
+            artist = str(getattr(song, 'singers', '') or '')
+            album = str(getattr(song, 'album', '') or '')
+            results.append(SailSeekResult(
+                uid=f'music:{getattr(song, "download_url", "") or title + artist}', category='music',
+                title=title, subtitle=' · '.join(x for x in (_type_label('music'), artist, album) if x),
+                image=str(getattr(song, 'cover_url', '') or ''),
+                action=lambda s=song: self._open_song(s),
+            ))
+        return results
+
+    def _open_page(self, page_attr: str, method: str, *args) -> None:
+        self._restore_main_window()
+        page = getattr(self._mw, page_attr, None)
+        if page is None:
+            return
+        try:
+            self._mw.switchTo(page)
+            if hasattr(page, 'call_when_ready'):
+                page.call_when_ready(method, *args)
+            else:
+                getattr(page, method)(*args)
+        except Exception:
+            logger.exception('Could not open %s', method)
+
+    def _open_comic(self, entry) -> None:
+        self._open_page('books_page', 'open_comic_detail', entry)
+
+    def _open_song(self, song) -> None:
+        self._open_page('music_page', 'play_song', song)
 
     def _map_tmdb(self, category: str, data) -> list[SailSeekResult]:
         from src.core.tv import tmdb

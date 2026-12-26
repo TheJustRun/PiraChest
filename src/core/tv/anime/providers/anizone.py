@@ -9,10 +9,10 @@ import httpx
 
 from ..anime_backend import (
     MIN, SHOW_IDENTITY_TTL, UA, _request,
-    build_titles, decode_entities, episode_meta, expected_count,
-    find_top_slugs, get_prequel_offset, get_media,
-    select_series, get_entry as get, set_entry as cache_set, is_fresh,
+    build_titles, decode_entities, expected_count, episode_meta,
+    find_top_slugs, get_entry as get, set_entry as cache_set, is_fresh,
 )
+from . import provider_kit as kit
 
 logger = logging.getLogger(__name__)
 
@@ -200,18 +200,10 @@ async def scrape_watch(slug: str, episode_num: Any) -> dict:
 
 
 async def resolve_series(anilist_id: Any, ctx: Optional[dict] = None) -> dict:
-    ctx = ctx or {}
-    cache_key = f"np:anizone:{anilist_id}"
-    cached = get(cache_key)
-    if is_fresh(cached):
-        return cached["data"]
-
-    media = ctx.get("media") or await get_media(anilist_id)
-    titles = build_titles(media, ctx.get("anizip"))
-    candidates = await find_top_slugs(titles, _cached_search, queries=_search_queries(titles))
-
-    season_year = (media or {}).get("seasonYear")
-    if season_year and any(re.search(r"\(\d{4}\)", c["title"]) for c in candidates):
+    async def _adjust(candidates: list[dict], media: Optional[dict]) -> list[dict]:
+        season_year = (media or {}).get("seasonYear")
+        if not (season_year and any(re.search(r"\(\d{4}\)", c["title"]) for c in candidates)):
+            return candidates
         rescored = []
         for c in candidates:
             m = re.search(r"\((\d{4})\)", c["title"])
@@ -222,87 +214,33 @@ async def resolve_series(anilist_id: Any, ctx: Optional[dict] = None) -> dict:
                     rescored.append({**c, "score": c["score"] * 0.5})
             else:
                 rescored.append({**c, "score": c["score"] * 0.65})
-        candidates = sorted(rescored, key=lambda c: c["score"], reverse=True)
+        return sorted(rescored, key=lambda c: c["score"], reverse=True)
 
-    expected = expected_count(media, ctx.get("anizip"), ctx.get("jikanEps"))
-    try:
-        offset = await get_prequel_offset(anilist_id)
-    except Exception:
-        offset = 0
-
-    selected = await select_series(candidates, scrape_series, expected, (media or {}).get("status"), offset)
-    if not selected:
-        raise RuntimeError(f"AniZone match not found for AniList {anilist_id}")
-
-    data = {"slug": selected["slug"], "title": selected["title"], "mode": selected["mode"], "offset": offset, "score": selected["score"]}
-    cache_set(cache_key, data, SHOW_IDENTITY_TTL)
-    return data
-
-
-def _build_episode_lists(anilist_id: Any, series: dict, provider_episodes: list[dict], ctx: dict) -> dict:
-    sub, dub = [], []
-    for src in provider_episodes:
-        number = src["number"] - series["offset"] if series["mode"] == "offset" else src["number"]
-        if number < 1:
-            continue
-        meta = episode_meta(number, ctx)
-        base = {
-            "number": number,
-            "title": meta["title"] or src.get("title") or f"Episode {number}",
-            "duration": meta["duration"],
-            "filler": meta["filler"],
-            "uncensored": meta["uncensored"],
-            "description": meta["description"],
-            "image": meta["image"],
-            "airDate": meta["airDate"],
-            "sourceNumber": src["number"],
-        }
-        if src["hasSub"]:
-            sub.append({"id": f"watch/anizone/{anilist_id}/sub/anizone-{number}", **base, "audio": "sub"})
-        if src["hasDub"]:
-            dub.append({"id": f"watch/anizone/{anilist_id}/dub/anizone-{number}", **base, "audio": "dub"})
-    return {"sub": sub, "dub": dub}
+    return await kit.resolve_series(
+        anilist_id, ctx, provider="anizone", label="AniZone",
+        search=lambda titles: find_top_slugs(titles, _cached_search, queries=_search_queries(titles)),
+        scrape_series=scrape_series, adjust=_adjust,
+    )
 
 
 async def get_episodes(anilist_id: Any, ctx: Optional[dict] = None) -> dict:
-    ctx = ctx or {}
-    media = ctx.get("media") or await get_media(anilist_id)
-    local_ctx = {**ctx, "media": media}
-    series = await resolve_series(anilist_id, local_ctx)
-    episodes = await scrape_series(series["slug"])
-    return {
-        "meta": {
-            "id": series["slug"],
-            "title": series["title"],
-            "source": "anizone",
-            "matchScore": round(series["score"], 3),
-            "numbering": series["mode"],
-            "episodeOffset": series["offset"] if series["mode"] == "offset" else 0,
-        },
-        "episodes": _build_episode_lists(anilist_id, series, episodes, local_ctx),
-    }
+    return await kit.episodes_payload(anilist_id, ctx, provider="anizone", resolve=resolve_series, scrape_series=scrape_series)
 
 
 async def get_watch(anilist_id: Any, audio: str, ep_num: Any, ctx: Optional[dict] = None) -> dict:
     ctx = ctx or {}
     series = await resolve_series(anilist_id, ctx)
-    provider_ep = int(ep_num) + series["offset"] if series["mode"] == "offset" else int(ep_num)
+    provider_ep = kit.provider_episode(ep_num, series)
     watch = await scrape_watch(series["slug"], provider_ep)
     if not watch["hls"]:
         raise RuntimeError(f"No HLS stream found for AniZone episode {provider_ep}")
-    return {
-        "anilistId": int(anilist_id),
-        "episode": int(ep_num),
-        "providerEpisode": provider_ep,
-        "audio": audio,
-        "streams": [{
-            "url": watch["hls"],
-            "type": "hls",
-            "server": "AniZone",
-            "subtitles": watch["subtitles"],
-            "storyboard": watch["storyboard"],
-            "chapters": watch["chapters"],
-            "priority": 1,
-            "isActive": True,
-        }],
-    }
+    return kit.watch_payload(anilist_id, ep_num, audio, provider_ep, [{
+        "url": watch["hls"],
+        "type": "hls",
+        "server": "AniZone",
+        "subtitles": watch["subtitles"],
+        "storyboard": watch["storyboard"],
+        "chapters": watch["chapters"],
+        "priority": 1,
+        "isActive": True,
+    }])

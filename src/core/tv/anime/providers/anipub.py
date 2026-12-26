@@ -10,7 +10,7 @@ from ..anime_backend import (
     fetch_json, title_score, get_media, get_entry as get, set_entry as cache_set, is_fresh,
     season_base_titles,
 )
-from . import megaplay
+from . import megaplay, provider_kit as kit
 
 logger = logging.getLogger(__name__)
 
@@ -193,27 +193,6 @@ async def _resolve_show(anilist_id: Any, media: dict, ctx: dict) -> dict:
     return data
 
 
-def _build_episode_lists(anilist_id: Any, episodes: list[dict], ctx: dict) -> dict:
-    sub: list[dict] = []
-    dub: list[dict] = []
-    for src in episodes:
-        number = src["number"]
-        meta = episode_meta(number, ctx)
-        base = {
-            "number": number,
-            "title": meta["title"] or src.get("title") or f"Episode {number}",
-            "duration": meta["duration"],
-            "filler": meta["filler"],
-            "uncensored": meta["uncensored"],
-            "description": meta["description"],
-            "image": meta["image"],
-            "airDate": meta["airDate"],
-        }
-        sub.append({"id": f"watch/anipub/{anilist_id}/sub/anipub-{number}", **base, "audio": "sub"})
-        dub.append({"id": f"watch/anipub/{anilist_id}/dub/anipub-{number}", **base, "audio": "dub"})
-    return {"sub": sub, "dub": dub}
-
-
 async def get_episodes(anilist_id: Any, ctx: Optional[dict] = None) -> dict:
     ctx = ctx or {}
     media = ctx.get("media") or await get_media(anilist_id)
@@ -234,7 +213,7 @@ async def get_episodes(anilist_id: Any, ctx: Optional[dict] = None) -> dict:
             "numbering": "standard",
             "episodeOffset": 0,
         },
-        "episodes": _build_episode_lists(anilist_id, episodes, local_ctx),
+        "episodes": kit.build_episode_lists_all(anilist_id, episodes, local_ctx, "anipub"),
     }
 
 

@@ -53,17 +53,30 @@ class _ToolJob(QRunnable):
         self.cancelled = False
         self._signals = signals
 
-    def run(self) -> None:
+    def _emit(self, signal, *args) -> None:
         try:
-            provider.download_yt_tools(self._signals.progress.emit, lambda: self.cancelled)
+            signal.emit(*args)
+        except RuntimeError:
+            pass
+
+    def run(self) -> None:
+        if self.cancelled:
+            return
+
+        def progress(stage: str, done: int, total: int) -> None:
+            if not self.cancelled:
+                self._emit(self._signals.progress, stage, done, total)
+
+        try:
+            provider.download_yt_tools(progress, lambda: self.cancelled)
         except Exception as exc:
             if not self.cancelled:
                 if not isinstance(exc, provider.YtError):
                     logger.exception("yt tools install failed")
-                self._signals.failed.emit(str(exc))
+                self._emit(self._signals.failed, str(exc))
             return
         if not self.cancelled:
-            self._signals.finished.emit()
+            self._emit(self._signals.finished)
 
 
 class YtPage(QWidget):
@@ -76,7 +89,8 @@ class YtPage(QWidget):
         self._playlist: dict | None = None
         self._fetch_id = None
         self._tool_job: _ToolJob | None = None
-        self._tool_signals = _ToolSignals(self)
+        # No QObject parent: worker threads may still emit after the page is destroyed.
+        self._tool_signals = _ToolSignals()
         self._tool_signals.progress.connect(self._on_tool_progress)
         self._tool_signals.finished.connect(self._show_content)
         self._tool_signals.failed.connect(self._on_tool_failed)

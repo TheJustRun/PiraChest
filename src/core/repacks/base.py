@@ -3,8 +3,10 @@ from __future__ import annotations
 import codecs
 import contextvars
 import html as _html
+import json
 import re
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from functools import lru_cache
@@ -149,6 +151,18 @@ def clear_source_cache(source_key: str, include_details: bool = False) -> None:
 
 
 _ALL_SOURCE_KEYS = ["fitgirl", "gog", "gamebounty", "gogsquid"]
+SOURCE_ICON_FILES = {
+    "fitgirl": "fg.png",
+    "gog": "gr.png",
+    "gamebounty": "gb.png",
+    "gogsquid": "gs.png",
+}
+SOURCE_SHORT_LABELS = {
+    "fitgirl": "FitGirl",
+    "gog": "GOG",
+    "gamebounty": "GameBounty",
+    "gogsquid": "GOG Archive",
+}
 
 
 def clear_all_cache() -> None:
@@ -165,6 +179,86 @@ def magnet_display_name(magnet_url: Optional[str]) -> str:
         return unquote_plus(dn)
     except Exception:
         return ""
+
+
+_ADULT_STRONG = r'(?<!young )adult(?! swim)|hentai|nsfw|sex|erotic|erotica|porn\w*|eroge|futanari|milfs?|18\+|r-?18|ahegao|nukige'
+_ADULT_WEAK = r'sexual content|sexual|nudity|nude|naked|ecchi|lewd|harem|uncensored|fetish|bdsm|yaoi|yuri|dating sim|seduction|succubus|waifus?|oppai|boobs?'
+_MATURE = frozenset(('sexual content', 'sexual', 'nudity', 'nude', 'naked'))
+ADULT_TAG_RE = re.compile(rf'(?<!\w)({_ADULT_STRONG}|{_ADULT_WEAK})(?!\w)', re.I)
+_STRONG_RE = re.compile(rf'(?<!\w)(?:{_ADULT_STRONG})(?!\w)', re.I)
+_WEAK_RE = re.compile(rf'(?<!\w)(?:{_ADULT_WEAK})(?!\w)', re.I)
+ADULT_TITLE_RE = re.compile(r'(?<!\w)(\w*hentai\w*|nsfw|sex|sexnatural|erotic\w*|porn\w*|eroge|ecchi|futanari|milfs?|18\+|r-?18|ahegao|nukige|nudes?|lewd|oppai)(?!\w)', re.I)
+
+
+@lru_cache(maxsize=8192)
+def adult_tags(text: str) -> bool:
+    if _STRONG_RE.search(text):
+        return True
+    weak = {m.lower() for m in _WEAK_RE.findall(text)}
+    return len(weak) > 1 and not weak <= _MATURE
+
+
+def is_adult(entry) -> bool:
+    extra = entry.extra or {}
+    tags = [str(extra.get('genres') or ''), *map(str, extra.get('genre_list') or []), str(entry.meta_text or '')]
+    return bool(ADULT_TITLE_RE.search(entry.title or '')) or adult_tags(', '.join(tags))
+
+
+_APPID_RE = re.compile(r'steam[^?#]*?/apps/(\d+)/')
+_ADULT_DESCRIPTORS = frozenset((3, 4))
+_ADULT_STEAM_TAGS = frozenset((9130, 24904))
+
+
+def adult_key(entry) -> str:
+    return normalize_title(parse_title(entry.title or '').clean)
+
+
+def steam_appid(entry) -> int | None:
+    for url in (entry.poster_url, entry.poster_fallback):
+        m = _APPID_RE.search(url or '')
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def _find_appid(key: str) -> int | None:
+    resp = http_client.get('https://store.steampowered.com/api/storesearch/', params={'term': key, 'cc': 'us', 'l': 'english'})
+    resp.raise_for_status()
+    return next((i['id'] for i in resp.json().get('items') or () if normalize_title(i.get('name')) == key), 0)
+
+
+def steam_adult(items: dict) -> tuple[set, set]:
+    def resolve(pair):
+        key, appid = pair
+        try:
+            return key, appid or _find_appid(key)
+        except (httpx.HTTPError, ValueError):
+            return key, None
+
+    with ThreadPoolExecutor(8) as pool:
+        ids = dict(pool.map(resolve, items.items()))
+    checked = {k for k, a in ids.items() if a == 0}
+    flagged: set = set()
+    known = [(k, a) for k, a in ids.items() if a]
+    for start in range(0, len(known), 50):
+        chunk = known[start:start + 50]
+        query = {'ids': [{'appid': a} for _, a in chunk], 'context': {'language': 'english', 'country_code': 'US'},
+                 'data_request': {'include_tag_count': 20}}
+        try:
+            resp = http_client.get('https://api.steampowered.com/IStoreBrowseService/GetItems/v1/', params={'input_json': json.dumps(query)})
+            resp.raise_for_status()
+            found = {i.get('id') or i.get('appid'): i for i in resp.json()['response'].get('store_items') or ()}
+        except (httpx.HTTPError, ValueError, KeyError):
+            continue
+        for key, appid in chunk:
+            item = found.get(appid)
+            if item is None:
+                continue
+            checked.add(key)
+            tags = set(item.get('tagids') or ()) | {t.get('tagid') for t in item.get('tags') or ()}
+            if _ADULT_DESCRIPTORS & set(item.get('content_descriptorids') or ()) or _ADULT_STEAM_TAGS & tags:
+                flagged.add(key)
+    return flagged, checked
 
 
 @dataclass
@@ -310,6 +404,7 @@ REPACK_LIST_MENUS: dict = {
             ("updated", "Recently updated"),
             ("under5", "PC games under 5 GB"),
             ("collections", "Collections"),
+            ("adult", "Adult only"),
         )),
     ),
 }
@@ -934,6 +1029,15 @@ def display_meta(title: ParsedTitle) -> str:
 def display_title(value: str | ParsedTitle) -> str:
     parsed = value if isinstance(value, ParsedTitle) else parse_title(value)
     return parsed.clean or parsed.raw
+
+
+def entry_display_title(entry) -> str:
+    """Return an entry's clean display title, preferring its prepared title."""
+    raw = str(getattr(entry, "title", "") or "")
+    clean = str(getattr(entry, "display_title", "") or "").strip()
+    if not clean and raw:
+        clean = display_title(raw).strip()
+    return clean or raw
 
 
 def search_text(value: str | ParsedTitle) -> str:

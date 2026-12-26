@@ -812,7 +812,9 @@ def _blocking_teardown(wait_s: float) -> None:
         try:
             mod = key if key in ("gog", "gamebounty", "gogsquid") else "fitgirl"
             exec_mod = __import__(f"src.core.repacks.sources.{mod}", fromlist=["shutdown_executor"])
-            exec_mod.shutdown_executor(wait=True)
+            shutdown = getattr(exec_mod, "shutdown_executor", None)
+            if callable(shutdown):
+                shutdown(wait=True)
         except Exception:
             logger.warning("executor shutdown failed for %s", key, exc_info=True)
 

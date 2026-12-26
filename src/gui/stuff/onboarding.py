@@ -16,7 +16,8 @@ from PySide6.QtGui import (
     QPen, QPixmap,
 )
 from PySide6.QtWidgets import (
-    QAbstractButton, QApplication, QDialog, QFileDialog, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel,
+    QAbstractButton, QApplication, QDialog, QFileDialog, QFrame, QGraphicsEffect, QGraphicsOpacityEffect,
+    QHBoxLayout, QLabel,
     QLineEdit, QMessageBox, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 from qfluentwidgets import FluentIcon, Slider
@@ -33,8 +34,9 @@ from src.core.theme import (
     register_theme_refresh, resolve_font_families, set_theme_format, theme_format_ok, theme_format_state, theme_format_version, themed_icon, to_color,
 )
 from src.core.translations import current_language, register_locale_refresh, set_language, tr, tr_for
+from src.gui.design import mix as _mix
 
-from ..settings_page import apply_theme_font_families, get_sound_manager
+from ..pages.settings_page import apply_theme_font_families, get_sound_manager
 from .shader_preview import STILL_TIME, ShaderPreviews
 
 
@@ -65,16 +67,6 @@ _VIDEO_EXT = frozenset(('.mp4', '.webm', '.mkv', '.mov', '.avi', '.m4v'))
 _PREVIEW_PX = QSize(320, 180)
 _THUMBS: dict[str, QPixmap] = {}
 _THUMB_BADGE = {'gif': 'GIF', 'video': 'VIDEO', 'shader': 'SHADER', 'photo': 'PHOTO'}
-
-
-def _mix(a: QColor, b: QColor, t: float) -> QColor:
-    t = max(0.0, min(1.0, float(t)))
-    return QColor(
-        round(a.red() + (b.red() - a.red()) * t),
-        round(a.green() + (b.green() - a.green()) * t),
-        round(a.blue() + (b.blue() - a.blue()) * t),
-        round(a.alpha() + (b.alpha() - a.alpha()) * t),
-    )
 
 
 def _opaque(color) -> QColor:
@@ -788,6 +780,7 @@ class _ThemeCard(_Tweens, QAbstractButton):
         self._live_frame: QPixmap | None = None
         self._live_time = STILL_TIME
         self._live_timer: QTimer | None = None
+        self._label_heights: dict[int, int] = {}
         if kind == 'shader':
             ShaderPreviews.get().ready.connect(self._on_thumb)
         self.setCheckable(True)
@@ -819,9 +812,17 @@ class _ThemeCard(_Tweens, QAbstractButton):
         return _font_px(self.font(), max(12, self._metrics.base_px - 1), QFont.Weight.DemiBold)
 
     def _label_height(self, width: int) -> int:
-        pad = self._metrics.theme_pad
-        return _text_height(QFontMetrics(self._label_font()), self._label,
-                            max(1, int(width) - pad * 2))
+        height = self._label_heights.get(width)
+        if height is None:
+            pad = self._metrics.theme_pad
+            height = self._label_heights[width] = _text_height(
+                QFontMetrics(self._label_font()), self._label, max(1, int(width) - pad * 2))
+        return height
+
+    def changeEvent(self, event) -> None:
+        if event.type() == QEvent.Type.FontChange:
+            self._label_heights.clear()
+        super().changeEvent(event)
 
     def _preview_height(self, width: int) -> int:
         pad = self._metrics.theme_pad
@@ -1658,6 +1659,44 @@ class _Surface(QFrame):
         p.fillPath(path, QBrush(dialog_gradient(rect)))
 
 
+class _ShellEffect(QGraphicsEffect):
+    """Fades and scales one cached snapshot, so the widget tree is not re-rendered every frame."""
+
+    captured = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._t = 0.0
+        self._shot: tuple[QPixmap, QPoint] | None = None
+
+    def set_t(self, t: float) -> None:
+        self._t = t
+        self.update()
+
+    def sourceChanged(self, flags) -> None:
+        if flags & QGraphicsEffect.ChangeFlag.SourceBoundingRectChanged:
+            self._shot = None
+
+    def draw(self, painter: QPainter) -> None:
+        if self._shot is None:
+            offset = QPoint()
+            shot = self.sourcePixmap(Qt.CoordinateSystem.LogicalCoordinates, offset,
+                                     QGraphicsEffect.PixmapPadMode.NoPad)
+            self._shot = (shot, offset)
+            QTimer.singleShot(0, self, self.captured.emit)
+        shot, offset = self._shot
+        center = self.sourceBoundingRect().center()
+        scale = 0.96 + 0.04 * self._t
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.setOpacity(self._t)
+        painter.translate(center)
+        painter.scale(scale, scale)
+        painter.translate(-center)
+        painter.drawPixmap(offset, shot)
+        painter.restore()
+
+
 class _OverlayDialog(QDialog):
     _EMBEDDED = sys.platform != 'win32'
 
@@ -1716,7 +1755,7 @@ class _OverlayDialog(QDialog):
         self._closing = False
         self._opened = False
         self._close_result = 0
-        self._fx: QGraphicsOpacityEffect | None = None
+        self._fx: _ShellEffect | None = None
         self._shell_anim = QVariantAnimation(self)
         self._shell_anim.valueChanged.connect(self._set_t)
         self._shell_anim.finished.connect(self._shell_done)
@@ -1758,7 +1797,7 @@ class _OverlayDialog(QDialog):
     def _set_t(self, value) -> None:
         self._shell_t = float(value)
         if self._fx is not None:
-            self._fx.setOpacity(self._shell_t)
+            self._fx.set_t(self._shell_t)
         self._place()
         self.update()
 
@@ -1766,14 +1805,20 @@ class _OverlayDialog(QDialog):
         anim = self._shell_anim
         anim.stop()
         if self._fx is None:
-            self._fx = QGraphicsOpacityEffect(self._surface)
-            self._fx.setOpacity(self._shell_t)
+            self._fx = _ShellEffect(self._surface)
+            self._fx.set_t(self._shell_t)
+            self._fx.captured.connect(self._restart_shell)
             self._surface.setGraphicsEffect(self._fx)
         anim.setStartValue(self._shell_t)
         anim.setEndValue(float(end))
         anim.setDuration(ms)
         anim.setEasingCurve(curve)
         anim.start()
+
+    def _restart_shell(self) -> None:
+        # The first frame pays for the snapshot; don't let that eat the animation.
+        if self._shell_anim.state() == QVariantAnimation.State.Running:
+            self._shell_anim.setCurrentTime(0)
 
     def _shell_done(self) -> None:
         if self._closing:
@@ -1791,8 +1836,16 @@ class _OverlayDialog(QDialog):
             return
         self._closing = True
         self._close_result = result
-        self._surface.setEnabled(False)
+        self._surface.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setFocus()
         self._run_shell(0.0, 120, QEasingCurve.Type.InCubic)
+
+    def event(self, event) -> bool:
+        if (event.type() in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride)
+                and getattr(self, '_closing', False)):
+            event.accept()
+            return True
+        return super().event(event)
 
     def _tick_resize(self, height) -> None:
         width, header_h, footer_h = self._fit
@@ -1815,14 +1868,14 @@ class _OverlayDialog(QDialog):
         if self._EMBEDDED:
             self.raise_()
             self.setFocus()
-        self._request_refit()
-        if not self._opened:
-            self._opened = True
-            self._shell_t = 1.0
-            self._surface.setGraphicsEffect(None)
-            self._fx = None
-            self._place()
-            self.update()
+        if self._opened:
+            self._request_refit()
+            return
+        self._opened = True
+        self._refit()  # final size before the snapshot is taken
+        if animations_enabled():
+            self._shell_t = 0.0
+            self._run_shell(1.0, 180, QEasingCurve.Type.OutCubic)
 
     def _available(self) -> tuple[int, int]:
         return (max(1, self._bounds.width() - self._inset * 2),
@@ -1908,14 +1961,19 @@ class _OverlayDialog(QDialog):
         if self._page is not None:
             _refresh_widget(self._page)
         pal = palette()
+        handle = _css(pal.get("scrollbar_handle", "#666666"))
+        hover = _css(pal.get("scrollbar_handle_hover", "#888888"))
         self._body.setStyleSheet(
             'QScrollArea { background: transparent; border: none; }'
             'QScrollArea > QWidget > QWidget { background: transparent; }'
-            'QScrollBar:vertical { background: transparent; width: 10px; margin: 2px 1px; }'
-            f'QScrollBar::handle:vertical {{ background: {_css(pal.get("scrollbar_handle", "#666666"))};'
-            ' border-radius: 4px; min-height: 28px; }'
-            'QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }'
-            'QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }'
+            'QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }'
+            f'QScrollBar::handle:vertical {{ background: {handle}; border-radius: 3px; min-height: 24px; margin: 0 4px 0 0; }}'
+            f'QScrollBar::handle:vertical:hover, QScrollBar::handle:vertical:pressed {{ background: {hover}; }}'
+            'QScrollBar:horizontal { background: transparent; height: 10px; margin: 0; }'
+            f'QScrollBar::handle:horizontal {{ background: {handle}; border-radius: 3px; min-width: 24px; margin: 0 0 4px 0; }}'
+            f'QScrollBar::handle:horizontal:hover, QScrollBar::handle:horizontal:pressed {{ background: {hover}; }}'
+            'QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; border: none; }'
+            'QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }'
         )
         self._request_refit()
         self.update()

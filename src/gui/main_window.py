@@ -149,7 +149,6 @@ from shiboken6 import (
 )
 
 from src.core import system as host
-from src.core.yt import provider as yt_provider
 from src.core.config import (
     APP_NAME,
     apply_settings,
@@ -209,10 +208,10 @@ from src.core.translations import (
 from .stuff import install_icon_cache as _install_icon_cache
 _install_icon_cache()
 
-from .home_page import (
+from .pages.home_page import (
     HomePage,
 )
-from .settings_page import (
+from .pages.settings_page import (
     apply_qfluentwidgets_font_families,
     apply_theme_font_families,
     confirm_experimental_features,
@@ -265,7 +264,7 @@ def _redact_text(text: str) -> str:
         text = _REDACT_WIN_USER_RE.sub(r'\1<user>', text)
         text = _REDACT_UNIX_USER_RE.sub(r'\1<user>', text)
     except Exception:
-        pass
+        logger.debug('Ignored exception', exc_info=True)
     return text
 
 
@@ -1608,6 +1607,12 @@ _ET_TOOLTIP, _ET_ENTER, _ET_LEAVE, _ET_PRESS, _ET_HIDE, _ET_DESTROY, _ET_DEACTIV
     _ET.ToolTip, _ET.Enter, _ET.Leave, _ET.MouseButtonPress, _ET.Hide, _ET.Destroy, _ET.ApplicationDeactivate)
 _ET_KEY, _ET_FOCUS_IN, _ET_RESIZE, _ET_MOVE = _ET.KeyPress, _ET.FocusIn, _ET.Resize, _ET.MouseMove
 _MAIN_FILTER_TYPES = frozenset({_ET_KEY, _ET_FOCUS_IN, _ET_RESIZE, _ET_MOVE, _ET_PRESS})
+_CARD_NAV_KEYS = frozenset((
+    Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down,
+    Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space,
+    Qt.Key.Key_PageUp, Qt.Key.Key_PageDown, Qt.Key.Key_Home, Qt.Key.Key_End,
+    Qt.Key.Key_Tab, Qt.Key.Key_Backtab,
+))
 
 _KONAMI_CODE = (
     Qt.Key.Key_Up, Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Down,
@@ -1952,10 +1957,12 @@ def _apply_switch_uplift() -> None:
         h = self.knobHeight
         y = (self.height() - h) / 2
         if self.isPressed and self.isEnabled():
-            progress = self.checkedProgress if self._isDragging else int(self.isChecked())
+            progress = self._progress()
             x = Indicator.trackLeft + 3 + (Indicator.knobSlotWidth * 2 - w - 6) * progress
         else:
-            x = self.sliderX + (Indicator.normalKnobSize - w) / 2
+            idle = not (self._isDragging or self.slideAni.state() == QAbstractAnimation.State.Running)
+            sx = (Indicator.onSliderX if self.isChecked() else Indicator.offSliderX) if idle else self.sliderX
+            x = sx + (Indicator.normalKnobSize - w) / 2
         return QRectF(x, y, w, h)
 
     @patch(Indicator, '_updateKnobSize')
@@ -2046,7 +2053,13 @@ def _apply_switch_uplift() -> None:
 
     @patch(Indicator, '_transitionColor')
     def _transitionColor(self, offColor, onColor):
-        return self._mixColor(offColor(isDarkTheme()), onColor(isDarkTheme()), self.checkedProgress)
+        return self._mixColor(offColor(isDarkTheme()), onColor(isDarkTheme()), self._progress())
+
+    @patch(Indicator, '_progress')
+    def _progress(self):
+        if self._isDragging or self.checkedAni.state() == QAbstractAnimation.State.Running:
+            return self.checkedProgress
+        return float(self.isChecked())
 
     @patch(Indicator, '_mixColor')
     @staticmethod
@@ -2088,6 +2101,8 @@ def _apply_switch_uplift() -> None:
 
     @patch(Indicator, 'setCheckedProgress')
     def setCheckedProgress(self, progress):
+        if progress is None:
+            return
         self._checkedProgress = max(0, min(1, progress))
         self.update()
 
@@ -2353,7 +2368,7 @@ class LazyPage(QWidget):
             if not getattr(self.window(), '_splash_active', False):
                 fade_in(page)
         except Exception:
-            pass
+            logger.debug('Ignored exception', exc_info=True)
         if self._on_ready is not None:
             try:
                 self._on_ready(page)
@@ -2680,6 +2695,177 @@ class VPNDisclaimerDialog(MessageBoxBase):
         return self._chk_never_show.isChecked()
 
 
+class _LanCallRelay(QObject):
+    requested = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.requested.connect(self._run, Qt.ConnectionType.QueuedConnection)
+
+    def _run(self, fn) -> None:
+        try:
+            fn()
+        except Exception:
+            logger.exception('Phone link callback failed')
+
+
+class PhoneLinkDialog(MessageBoxBase):
+    def __init__(self, parent=None, bridge=None):
+        super().__init__(parent)
+        self._bridge = bridge
+        self.widget.setMinimumWidth(520)
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        icon = IconWidget(FluentIcon.CONNECT, self.widget)
+        icon.setFixedSize(22, 22)
+        head.addWidget(icon)
+        head.addWidget(SubtitleLabel(tr_or('phone_link.title', 'Phone link'), self.widget), 1)
+        self.viewLayout.addLayout(head)
+        try:
+            from src.gui.pages.settings_page import _PhoneLinkQr
+            self._qr = _PhoneLinkQr(self.widget)
+        except Exception:
+            self._qr = None
+        if self._qr is not None:
+            self.viewLayout.addWidget(self._qr, 0, Qt.AlignmentFlag.AlignHCenter)
+            qr_hint = BodyLabel(tr_or('phone_link.qr_help', 'Scan with PiraChest on Android'), self.widget)
+            self.viewLayout.addWidget(qr_hint, 0, Qt.AlignmentFlag.AlignHCenter)
+        self._status_label = BodyLabel(self.widget)
+        self._status_label.setWordWrap(True)
+        self.viewLayout.addWidget(self._status_label)
+        self._address_label = StrongBodyLabel(self.widget)
+        self._address_label.setWordWrap(True)
+        self._address_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.viewLayout.addWidget(self._address_label)
+        self._code_label = StrongBodyLabel(self.widget)
+        self._code_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        code_font = self._code_label.font()
+        code_font.setPointSize(max(code_font.pointSize() + 8, 18))
+        code_font.setBold(True)
+        self._code_label.setFont(code_font)
+        self.viewLayout.addWidget(self._code_label)
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self._new_code_btn = PushButton(FluentIcon.SYNC, tr_or('phone_link.new_code', 'New code'), self.widget)
+        self._new_code_btn.clicked.connect(self._rotate_code)
+        row.addWidget(self._new_code_btn)
+        self._copy_btn = PushButton(FluentIcon.COPY, tr_or('phone_link.copy', 'Copy link'), self.widget)
+        self._copy_btn.clicked.connect(self._copy_link)
+        row.addWidget(self._copy_btn)
+        self._reset_btn = PushButton(FluentIcon.DELETE, tr_or('phone_link.reset_devices', 'Forget all phones'), self.widget)
+        self._reset_btn.clicked.connect(self._forget_all)
+        row.addWidget(self._reset_btn)
+        row.addStretch(1)
+        self.viewLayout.addLayout(row)
+        self._steps_label = CaptionLabel(
+            tr_or('phone_link.step_pc', 'On this PC: Settings → Integrations → Phone link (this window).') + '\n'
+            + tr_or('phone_link.step_phone', 'On your phone: Settings → Integrations → Desktop link → Scan QR code or Scan local network.'),
+            self.widget)
+        self._steps_label.setWordWrap(True)
+        self.viewLayout.addWidget(self._steps_label)
+        self._devices_label = BodyLabel(self.widget)
+        self._devices_label.setWordWrap(True)
+        self.viewLayout.addWidget(self._devices_label)
+        self._payload = ''
+        self._addresses_text = ''
+        self._seen_pairs = self._pair_count()
+        self._seen_devices = len(self._devices())
+        self.yesButton.setText(tr_or('phone_link.close', 'Close'))
+        self.cancelButton.hide()
+        self._refresh()
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._auto_refresh)
+        self._timer.start(2000)
+
+    def _devices(self):
+        try:
+            return self._bridge.state.list_devices() if self._bridge is not None else []
+        except Exception:
+            return []
+
+    def _pair_count(self) -> int:
+        try:
+            return int(self._bridge.state.pairings) if self._bridge is not None else 0
+        except Exception:
+            return 0
+
+    def _auto_refresh(self) -> None:
+        if not self.isVisible():
+            return
+        pairs, devices = self._pair_count(), len(self._devices())
+        if pairs != self._seen_pairs or devices != self._seen_devices:
+            self._seen_pairs, self._seen_devices = pairs, devices
+            self._refresh()
+            self._status_label.setText(tr_or('phone_link.paired_done', 'Paired') + '!')
+        else:
+            self._refresh(keep_status=True)
+
+    def _copy_link(self) -> None:
+        if not getattr(self, '_payload', ''):
+            return
+        with suppress(Exception):
+            QApplication.clipboard().setText(self._payload)
+            self._status_label.setText(tr_or('phone_link.copied', 'Pairing link copied. Paste it on Android or scan the QR code.'))
+
+    def _refresh(self, keep_status: bool = False) -> None:
+        from src.core.lan_bridge import local_addresses
+        bridge = self._bridge
+        if bridge is None or not getattr(bridge, 'running', False):
+            if getattr(self, '_qr', None) is not None:
+                self._qr.set_payload('')
+                self._qr.hide()
+            self._status_label.setText(tr_or(
+                'phone_link.offline',
+                'Phone link is not running. The network port may already be in use by another app.'))
+            self._address_label.setText('')
+            self._code_label.setText('')
+            self._devices_label.setText('')
+            self._new_code_btn.setEnabled(False)
+            self._reset_btn.setEnabled(False)
+            return
+        port = bridge.port
+        code = bridge.state.current_code()
+        ips = local_addresses()
+        host = ips[0] if ips else '127.0.0.1'
+        addresses = ' / '.join(f'{ip}:{port}' for ip in ips) if ips else f'<this computer>:{port}'
+        if getattr(self, '_qr', None) is not None:
+            self._qr.set_payload(f'pirachest://pair?host={host}&port={port}&code={code}' if ips else '')
+            self._qr.setVisible(bool(ips))
+        self._payload = f'pirachest://pair?host={host}&port={port}&code={code}' if ips else ''
+        self._addresses_text = addresses
+        if not keep_status:
+            self._status_label.setText(tr_or(
+                'phone_link.help',
+                'On your phone or Android TV, open PiraChest → Settings → Integrations → Desktop link. Scan the QR code or the local network, or enter the address and pairing code below. Both devices must be on the same Wi-Fi.'))
+        self._address_label.setText(f"{tr_or('phone_link.address', 'Address')}: {addresses}")
+        self._code_label.setText(f"{tr_or('phone_link.code', 'Pairing code')}:  {code}")
+        devices = self._devices()
+        if devices:
+            parts = []
+            for d in devices:
+                state = (tr_or('phone_link.online', 'online') if d.get('online')
+                         else (tr_or('phone_link.offline_device', 'offline') if d.get('last_seen')
+                               else tr_or('phone_link.never_seen', 'not connected yet')))
+                parts.append(f"{d['name']} ({state})")
+            self._devices_label.setText(f"{tr_or('phone_link.paired', 'Paired phones')}: " + ', '.join(parts))
+        else:
+            self._devices_label.setText(tr_or('phone_link.no_paired', 'No phones paired yet.'))
+        self._new_code_btn.setEnabled(True)
+        self._reset_btn.setEnabled(bool(devices))
+
+    def _rotate_code(self) -> None:
+        if self._bridge is not None:
+            self._bridge.state.rotate_code()
+        self._refresh()
+
+    def _forget_all(self) -> None:
+        if self._bridge is None:
+            return
+        with suppress(Exception):
+            self._bridge.state.forget_all()
+        self._refresh()
+
+
 def _maybe_run_onboarding(parent: MainWindow) -> None:
     if not settings.onboarding_completed:
         _trim_working_set_now()
@@ -2713,25 +2899,25 @@ def _maybe_show_vpn_disclaimer(parent: MainWindow) -> None:
 
 def _lazy_repacks(s):
     def build():
-        from .repacks_page import RepacksPage
+        from .pages.repacks_page import RepacksPage
         return RepacksPage(s.download_manager)
     return build
 
 
 def _lazy_tbhb(s):
     def build():
-        from .tbhb_page import TBHBPage
+        from .pages.tbhb_page import TBHBPage
         return TBHBPage(s.download_manager)
     return build
 
 
 def _make_minerva_page(s):
-    from .minerva_page import MinervaPage
+    from .pages.minerva_page import MinervaPage
     return MinervaPage(s)
 
 
 def _lazy_tv(download_manager):
-    from .tv_page import TV_page
+    from .pages.tv_page import TV_page
     page = TV_page()
     page.set_download_manager(download_manager)
     return page
@@ -2745,26 +2931,38 @@ class _ToolSignals(QObject):
 def _fetch_tools(signals: _ToolSignals, cancelled: threading.Event) -> None:
     state = {'name': '', 'base': 0, 'last': 0}
 
+    def emit(signal, *args) -> None:
+        try:
+            signal.emit(*args)
+        except RuntimeError:
+            pass
+
     def progress(name: str, done: int, total: int) -> None:
+        if cancelled.is_set():
+            return
         if name != state['name']:
             state['base'] += state['last']
             state['name'] = name
         state['last'] = int(total or done)
-        signals.progress.emit(state['base'] + int(done), state['base'] + state['last'], name)
+        emit(signals.progress, state['base'] + int(done), state['base'] + state['last'], name)
 
     try:
         from src.core import net
+        from src.core.yt import provider as yt_provider
         net.guard()
         yt_provider.download_yt_tools(progress, cancelled.is_set)
-        signals.done.emit('')
+        if not cancelled.is_set():
+            emit(signals.done, '')
     except Exception as exc:
-        logger.warning('First-run tool download failed: %s', exc)
-        signals.done.emit(str(exc) or type(exc).__name__)
+        if not cancelled.is_set():
+            logger.warning('First-run tool download failed: %s', exc)
+            emit(signals.done, str(exc) or type(exc).__name__)
 
 
 def _refresh_ytdlp() -> None:
     try:
         from src.core import net
+        from src.core.yt import provider as yt_provider
         net.guard()
         yt_provider.update_ytdlp_if_stale(1)
     except Exception as exc:
@@ -2879,7 +3077,7 @@ class _SplashFade(QWidget):
 
 
 def _send_to_torrent_client(target):
-    from .repacks_page import send_to_external_torrent_client
+    from .pages.repacks_page import send_to_external_torrent_client
     return send_to_external_torrent_client(target)
 
 
@@ -3968,6 +4166,8 @@ class MainWindow(FluentWindow):
         self.sailseek = None
         from src.core.downloader import DownloadManager
         self.download_manager = DownloadManager(self)
+        with suppress(Exception):
+            self._init_lan_bridge()
         if self._pending_open_targets:
             QTimer.singleShot(0, self._flush_pending_open_targets)
 
@@ -3979,7 +4179,7 @@ class MainWindow(FluentWindow):
             self._sync_optional_pages()
 
         def _build_downloads():
-            from .download_page import DownloadManagerPage
+            from .pages.download_page import DownloadManagerPage
             return DownloadManagerPage(self.download_manager, self)
 
         self.download_page = LazyPage(_build_downloads, keep_alive=True)
@@ -4071,6 +4271,12 @@ class MainWindow(FluentWindow):
 
     def _start_tools_then_reveal(self) -> None:
         self._reveal_when_ready()
+        QTimer.singleShot(120, self, self._check_tools_after_reveal)
+
+    def _check_tools_after_reveal(self) -> None:
+        if not _qt_is_valid(self):
+            return
+        from src.core.yt import provider as yt_provider
         if yt_provider.has_yt_tools():
             _idle_call(self, 20000, lambda: threading.Thread(target=_refresh_ytdlp, daemon=True, name='ytdlp-refresh').start())
             return
@@ -4079,13 +4285,17 @@ class MainWindow(FluentWindow):
             game_name='Required components (yt-dlp, ffmpeg)', source='YouTube', category='youtube')
         self.download_manager.register_external_cancel(
             self._tools_item, self._tools_cancel.set, retry=self._start_tools_then_reveal)
-        self._tool_signals = _ToolSignals(self)
+        # Keep the signal object parentless: the worker thread may still emit
+        # while the window is being torn down.
+        self._tool_signals = _ToolSignals()
         self._tool_signals.progress.connect(self._on_tools_progress)
         self._tool_signals.done.connect(self._on_tools_done)
         threading.Thread(target=_fetch_tools, args=(self._tool_signals, self._tools_cancel), daemon=True,
                          name='tools-install').start()
 
     def _on_tools_progress(self, done: int, total: int, name: str) -> None:
+        if not _qt_is_valid(self):
+            return
         now = time.monotonic()
         prev = getattr(self, '_tools_prev', None)
         kw = {'downloaded_bytes': done, 'total_bytes': total}
@@ -4096,9 +4306,12 @@ class MainWindow(FluentWindow):
         self.download_manager.update_external(self._tools_item, **kw)
 
     def _on_tools_done(self, error: str) -> None:
+        if not _qt_is_valid(self):
+            return
         if error:
             self.download_manager.fail_external(self._tools_item, error)
         else:
+            from src.core.yt import provider as yt_provider
             self.download_manager.complete_external(self._tools_item, yt_provider._dir())
 
     def _page_loaded(self) -> bool:
@@ -4199,7 +4412,7 @@ class MainWindow(FluentWindow):
             logger.debug('Could not freeze the garbage collector', exc_info=True)
 
     def _create_about_page(self):
-        from .about_page import AboutPage
+        from .pages.about_page import AboutPage
         return AboutPage(self)
 
     def switchTo(self, interface: QWidget) -> None:
@@ -4740,6 +4953,107 @@ class MainWindow(FluentWindow):
         except Exception:
             logger.warning('Failed to apply taskbar icon', exc_info=True)
 
+    def _init_lan_bridge(self) -> None:
+        if getattr(self, '_lan_bridge', None) is not None:
+            return
+        from src.core.lan_bridge import LanBridge
+        self._lan_call_relay = _LanCallRelay(self)
+        bridge = LanBridge(
+            self.download_manager,
+            dispatch=self._lan_dispatch,
+            get_theme=self._bridge_theme_info,
+            set_theme=self._bridge_apply_theme,
+            notify=self._bridge_notify,
+        )
+        with suppress(Exception):
+            bridge.start()
+        self._lan_bridge = bridge
+
+    def _lan_dispatch(self, fn, wait: bool = True, timeout: float = 6.0):
+        relay = getattr(self, '_lan_call_relay', None)
+        if relay is None or threading.current_thread() is threading.main_thread():
+            return fn()
+        done = threading.Event()
+        box: list = []
+
+        def run() -> None:
+            try:
+                box.append(fn())
+            except Exception:
+                logger.exception('Phone link action failed')
+            finally:
+                done.set()
+
+        relay.requested.emit(run)
+        if not wait:
+            return None
+        if not done.wait(timeout):
+            return None
+        return box[0] if box else None
+
+    def _bridge_theme_info(self) -> dict:
+        return {'theme_preset': settings.theme_preset, 'theme_mode': settings.theme_mode}
+
+    def _bridge_apply_theme(self, preset, mode) -> bool:
+        from src.core.config import ThemeMode
+        try:
+            modes = {
+                'dark': ThemeMode.DARK,
+                'light': ThemeMode.LIGHT,
+                'system': ThemeMode.AUTO,
+                'auto': ThemeMode.AUTO,
+            }
+            new_mode = settings.theme_mode if mode is None else modes.get(str(mode).strip().lower())
+            if new_mode is None:
+                return False
+            preset_id = str(preset).strip() or None if preset is not None else None
+            if preset_id and preset_id.lower() in ('desktop_light', 'desktop_dark'):
+                desired = ThemeMode.DARK if preset_id.lower() == 'desktop_dark' else ThemeMode.LIGHT
+                preset_id = None
+                if mode is None:
+                    new_mode = desired
+            if preset_id:
+                meta = preset_meta(preset_id)
+                if meta is None:
+                    canonical = next((p for p in theme_manager.preset_ids() if p.lower() == preset_id.lower()), None)
+                    if canonical is None:
+                        return False
+                    preset_id = canonical
+                    meta = preset_meta(preset_id)
+                if meta is None:
+                    return False
+                activate_theme(preset_id)
+                apply_theme_font_families(resolve_font_families(meta))
+            else:
+                dark = None if new_mode == ThemeMode.AUTO else new_mode == ThemeMode.DARK
+                activate_theme(None, dark=dark)
+                apply_theme_font_families(None)
+            settings.theme_preset = preset_id
+            settings.theme_mode = new_mode
+            apply_settings(theme_preset=preset_id, theme_mode=new_mode)
+            save_settings(settings)
+            self._apply_theme_background(preset_id)
+            if getattr(self.settings_page, '_built', False):
+                with suppress(Exception):
+                    self.settings_page._sync_theme_lock_state()
+            return True
+        except Exception:
+            logger.exception('Failed to apply phone theme')
+            return False
+
+    def _bridge_notify(self, title: str, body: str) -> None:
+        tray = getattr(self, '_tray_icon', None)
+        if tray is not None:
+            with suppress(Exception):
+                tray.showMessage(title, body, self.windowIcon(), 4000)
+
+    def _open_phone_link_dialog(self) -> None:
+        try:
+            dlg = PhoneLinkDialog(self, getattr(self, '_lan_bridge', None))
+            dlg.exec()
+        except Exception:
+            logger.exception('Failed to open phone link dialog')
+
     def _init_tray_icon(self):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
@@ -4760,6 +5074,9 @@ class MainWindow(FluentWindow):
         data_action = QAction(tr('nav.open_data_folder'), self)
         data_action.triggered.connect(self._on_open_data_folder)
         menu.addAction(data_action)
+        link_action = QAction(tr_or('tray.phone_link', 'Phone link…'), self)
+        link_action.triggered.connect(self._open_phone_link_dialog)
+        menu.addAction(link_action)
         menu.addSeparator()
         exit_action = QAction(tr('tray.exit'), self)
         exit_action.triggered.connect(self._quit_from_tray)
@@ -4977,6 +5294,17 @@ class MainWindow(FluentWindow):
 
     def moveEvent(self, event):
         super().moveEvent(event)
+        chrome = self._chrome
+        if chrome is not None and not self.isMaximized() and not self.isFullScreen():
+            # Repaint after the native window moves; translucent frameless
+            # windows can otherwise leave stale regions behind while dragging.
+            with suppress(Exception):
+                chrome.sync_geometry()
+                self.titleBar.update()
+                page = self.stackedWidget.currentWidget() if getattr(self, 'stackedWidget', None) is not None else None
+                if page is not None:
+                    page.update()
+            self.update()
         shader_bg = self._shader_bg
         if shader_bg is not None:
             shader_bg.report_window_moved(self.pos())
@@ -5111,31 +5439,33 @@ class MainWindow(FluentWindow):
                 if target:
                     self.handle_external_args([target])
                     return True
+        if et != _ET_KEY and et not in _MAIN_FILTER_TYPES:
+            if et == _ET_ENTER or et == _ET_LEAVE:
+                nav = getattr(self, '_settings_nav_widget', None)
+                if nav is not None and isinstance(obj, QWidget):
+                    with suppress(RuntimeError):
+                        if obj is nav or nav.isAncestorOf(obj):
+                            timer = getattr(self, '_settings_prepare_timer', None)
+                            if timer is not None:
+                                if et == _ET_ENTER:
+                                    timer.start()
+                                else:
+                                    timer.stop()
+            return False
         if et == _ET_KEY:
             with suppress(Exception):
                 self._observe_konami(event)
-        elif et in (_ET_ENTER, _ET_LEAVE):
-            nav = getattr(self, '_settings_nav_widget', None)
-            if nav is not None and isinstance(obj, QWidget):
-                with suppress(RuntimeError):
-                    if obj is nav or nav.isAncestorOf(obj):
-                        timer = getattr(self, '_settings_prepare_timer', None)
-                        if timer is not None:
-                            if et == _ET_ENTER:
-                                timer.start()
-                            else:
-                                timer.stop()
-        if et not in _MAIN_FILTER_TYPES:
-            return super().eventFilter(obj, event)
-        if et == _ET_KEY:
-            with suppress(Exception):
-                if self._handle_nav_arrow_key(obj, event):
-                    return True
-            try:
-                if self._handle_card_nav_key(obj, event):
-                    return True
-            except Exception:
-                logger.exception('Keyboard navigation failed')
+            if event.key() in _CARD_NAV_KEYS:
+                try:
+                    if self._handle_nav_arrow_key(obj, event):
+                        return True
+                except Exception:
+                    pass
+                try:
+                    if self._handle_card_nav_key(obj, event):
+                        return True
+                except Exception:
+                    logger.exception('Keyboard navigation failed')
         elif et == _ET_FOCUS_IN:
             if getattr(self, '_kb_nav_active', False):
                 with suppress(Exception):
@@ -5146,9 +5476,13 @@ class MainWindow(FluentWindow):
                 with suppress(RuntimeError):
                     if ring.isVisible():
                         ring.setGeometry(obj.rect())
-        else:
+        elif et == _ET_PRESS:
             self._on_app_mouse(et, event)
-        return super().eventFilter(obj, event)
+        else:
+            shader_bg = self._shader_bg
+            if shader_bg is not None and shader_bg.isVisible() and shader_bg.uses_mouse:
+                self._on_app_mouse(et, event)
+        return False
 
     def _on_app_mouse(self, et, event) -> None:
         if et == _ET_PRESS:
@@ -5211,10 +5545,17 @@ class MainWindow(FluentWindow):
                     self.hide()
                     return
         self._closing = True
+        cancel_tools = getattr(self, '_tools_cancel', None)
+        if cancel_tools is not None:
+            with suppress(Exception):
+                cancel_tools.set()
         controller = getattr(self, 'sailseek', None)
         if controller is not None:
             with suppress(Exception):
                 controller.shutdown()
+        with suppress(Exception):
+            if getattr(self, '_lan_bridge', None) is not None:
+                self._lan_bridge.shutdown()
         with suppress(Exception):
             self.install_coordinator.shutdown()
         with suppress(Exception):
@@ -5262,6 +5603,10 @@ class MainWindow(FluentWindow):
             if self.home_page:
                 self.home_page.sync_model()
         with suppress(Exception):
+            page = getattr(getattr(self, 'music_page', None), 'page', None)
+            if page is not None:
+                page.bar.apply_customization()
+        with suppress(Exception):
             self.download_manager.set_global_limits(down_kbps=settings.speed_limit, up_kbps=settings.upload_speed_limit)
         with suppress(Exception):
             self.download_manager.set_global_port(settings.torrent_port)
@@ -5281,7 +5626,7 @@ class MainWindow(FluentWindow):
         page.deleteLater()
 
     def _create_music_page(self):
-        from .music_page import MusicPage
+        from .pages.music_page import MusicPage
         page = MusicPage()
         page.set_download_manager(self.download_manager)
         return page
@@ -5480,7 +5825,7 @@ class MainWindow(FluentWindow):
     )
 
     def _build_books_page(self):
-        from .books_page import BooksPage
+        from .pages.books_page import BooksPage
         if self._books_manga_bridge is None:
             from src.core.books.manga.manager import MangaDownloadBridge
             self._books_manga_bridge = MangaDownloadBridge(self.download_manager, self)
@@ -5495,7 +5840,7 @@ class MainWindow(FluentWindow):
 
     def _make_yt_page(self) -> LazyPage:
         def build():
-            from .yt_page import YtPage
+            from .pages.yt_page import YtPage
             page = YtPage(self.yt_page)
             page.set_download_bridge(self._ensure_yt_bridge())
             return page
@@ -5726,6 +6071,7 @@ class MainWindow(FluentWindow):
                 if page.objectName() == name:
                     return page
             except Exception:
+                logger.debug('Ignored exception', exc_info=True)
                 continue
         return None
 
@@ -5935,6 +6281,7 @@ class MainWindow(FluentWindow):
                 if widget is not None and _qt_is_valid(widget) and stacked.indexOf(widget) >= 0:
                     kept.append(widget)
             except Exception:
+                logger.debug('Ignored exception', exc_info=True)
                 continue
         self._nav_history = kept[-50:]
         return self._nav_history
@@ -6086,6 +6433,7 @@ class MainWindow(FluentWindow):
                     vp = area.viewport()
                     size = vp.width() * vp.height()
                 except Exception:
+                    logger.debug('Ignored exception', exc_info=True)
                     continue
                 if size > biggest:
                     biggest, scroll = size, area
@@ -6290,6 +6638,7 @@ class MainWindow(FluentWindow):
                 vp = area.viewport()
                 size = vp.width() * vp.height()
             except Exception:
+                logger.debug('Ignored exception', exc_info=True)
                 continue
             if size > best_size:
                 best, best_size = area, size
@@ -6327,6 +6676,7 @@ class MainWindow(FluentWindow):
                         continue
                 return True
             except Exception:
+                logger.debug('Ignored exception', exc_info=True)
                 continue
         return False
 
@@ -6670,7 +7020,8 @@ class MainWindow(FluentWindow):
         worker.submit(partial(fn, root), on_done=done, on_error=self._on_vyla_error)
 
     def _on_vyla_checked(self, version):
-        if not version or settings.tv_vyla_auto_update:
+        mute = os.path.join(paths.app_data_dir, 'vyla', 'no_update_prompt')
+        if not version or settings.tv_vyla_auto_update or os.path.exists(mute):
             return
         box = MessageBox(
             tr('vyla.update_title'),
@@ -6678,7 +7029,14 @@ class MainWindow(FluentWindow):
             self)
         box.yesButton.setText(tr('vyla.update_now'))
         box.cancelButton.setText(tr('vyla.update_later'))
-        if not box.exec():
+        chk = CheckBox(tr('disclaimer.never_show'), box)
+        box.textLayout.addWidget(chk)
+        accepted = box.exec()
+        if chk.isChecked():
+            with suppress(OSError):
+                os.makedirs(os.path.dirname(mute), exist_ok=True)
+                open(mute, 'w').close()
+        if not accepted:
             return
         from src.core import net, worker
         root = os.path.join(paths.app_data_dir, 'vyla')
@@ -7141,19 +7499,6 @@ def _mac_keycode(key: int, char: str) -> Optional[int]:
     return None
 
 
-def _global_safe(sequence_text: str) -> bool:
-    try:
-        sequence = QKeySequence(str(sequence_text or '').strip())
-        if sequence.count() != 1 or sequence.isEmpty():
-            return False
-        modifiers = sequence[0].keyboardModifiers()
-    except Exception:
-        return False
-    return bool(modifiers & (Qt.KeyboardModifier.AltModifier
-                             | Qt.KeyboardModifier.ShiftModifier
-                             | Qt.KeyboardModifier.MetaModifier))
-
-
 import ctypes as _ctypes
 
 
@@ -7172,7 +7517,7 @@ class _HotkeyFilter(QAbstractNativeEventFilter):
                     if int(_wintypes.MSG.from_address(addr).wParam) == self._hotkey.hotkey_id:
                         self._hotkey.fire()
             except Exception:
-                pass
+                logger.debug('Ignored exception', exc_info=True)
         return False, 0
 
 
@@ -7351,9 +7696,9 @@ class GlobalHotkey(QObject):
             mods |= 0x0200
         if modifiers & Qt.KeyboardModifier.AltModifier:
             mods |= 0x0800
-        if modifiers & Qt.KeyboardModifier.MetaModifier:
-            mods |= 0x0100
         if modifiers & Qt.KeyboardModifier.ControlModifier:
+            mods |= 0x0100
+        if modifiers & Qt.KeyboardModifier.MetaModifier:
             mods |= 0x1000
         ref = ctypes.c_void_p()
         try:
@@ -7515,17 +7860,13 @@ class LazySailSeek(QObject):
             self._set_status(tr('sailseek.status_suspended'))
             return
         try:
-            from .settings_page import shortcut_map
+            from .pages.settings_page import shortcut_map
             key = str(shortcut_map().get('sailseek', 'Ctrl+Shift+Space'))
         except Exception:
             key = 'Ctrl+Shift+Space'
-        if _global_safe(key):
-            registered = self._hotkey.register(key)
-            error = '' if registered else (
-                self._hotkey.error or tr('sailseek.hotkey_unavailable'))
-        else:
-            registered = False
-            error = tr('sailseek.hotkey_needs_modifier')
+        registered = self._hotkey.register(key)
+        error = '' if registered else (
+            self._hotkey.error or tr('sailseek.hotkey_unavailable'))
         if registered:
             self._set_status(tr('sailseek.status_global', shortcut=key))
             return
@@ -7546,7 +7887,7 @@ class LazySailSeek(QObject):
             if self._trigger is not None:
                 self._trigger.close()
                 self._trigger = None
-            from .sailseek import SailSeekController
+            from .stuff.sailseek import SailSeekController
             real = SailSeekController(self._mw)
             real.status_changed.connect(self.status_changed)
             self._real = real
@@ -7596,6 +7937,192 @@ class LazySailSeek(QObject):
         if self._trigger is not None:
             self._trigger.close()
         self._teardown_shortcut()
+
+
+class _AutoScrollBadge(QWidget):
+    SIZE = 34
+
+    def __init__(self, parent) -> None:
+        super().__init__(parent)
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.direction = 0
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pal = palette()
+        page = to_color(pal.get('page_bg'), '#1c1c1c')
+        card = to_color(pal.get('card_bg'), '#2b2b2b')
+        mix = card.alphaF()
+        surface = QColor(*(round(c * mix + b * (1 - mix)) for c, b in zip(card.getRgb()[:3], page.getRgb()[:3])), 240)
+        accent = themeColor()
+        idle = to_color(pal.get('muted'), '#a0a0a0')
+        p.setPen(QPen(to_color(pal.get('surface_border'), '#40808080'), 1))
+        p.setBrush(surface)
+        p.drawEllipse(QRectF(self.rect()).adjusted(1, 1, -1, -1))
+        mid = self.SIZE / 2
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(accent)
+        p.drawEllipse(QPointF(mid, mid), 2.5, 2.5)
+        for sign in (-1, 1):
+            color = accent if self.direction == sign else idle
+            p.setPen(QPen(color, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            chevron = QPainterPath(QPointF(mid - 4, mid + sign * 7))
+            chevron.lineTo(mid, mid + sign * 11)
+            chevron.lineTo(mid + 4, mid + sign * 7)
+            p.drawPath(chevron)
+
+
+class _AutoScroller(QObject):
+    DEAD_ZONE = 12
+    GAIN = 2.6
+    CURVE = 1.32
+    MAX_SPEED = 2200.0
+    RESPONSE = 14.0
+
+    def __init__(self, app) -> None:
+        super().__init__(app)
+        self._area = None
+        self._badge = None
+        self._swallow = Qt.MouseButton.NoButton
+        self._holding = False
+        self._origin = QPoint()
+        self._speed = self._carry = 0.0
+        self._clock = QElapsedTimer()
+        self._since = QElapsedTimer()
+        self._timer = QTimer(self)
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._timer.timeout.connect(self._tick)
+        app.installEventFilter(self)
+
+    def eventFilter(self, obj, event) -> bool:
+        kind = event.type()
+        if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick) and isinstance(obj, QWidget):
+            if self._area is not None:
+                area = self._area
+                double = (event.button() == Qt.MouseButton.MiddleButton
+                          and self._since.elapsed() <= QApplication.doubleClickInterval()
+                          and (event.globalPosition().toPoint() - self._origin).manhattanLength() <= self.DEAD_ZONE)
+                self._swallow = event.button()
+                self.stop()
+                if double:
+                    with suppress(RuntimeError):
+                        bar = area.verticalScrollBar()
+                        bar.setValue(bar.minimum())
+                return True
+            if event.button() == Qt.MouseButton.MiddleButton:
+                return self._start(event.globalPosition().toPoint())
+        elif kind == QEvent.Type.MouseButtonRelease and isinstance(obj, QWidget):
+            if event.button() == self._swallow:
+                self._swallow = Qt.MouseButton.NoButton
+                return True
+            if self._area is not None and event.button() == Qt.MouseButton.MiddleButton:
+                self._holding = False
+                if abs(event.globalPosition().y() - self._origin.y()) > self.DEAD_ZONE:
+                    self.stop()
+                return True
+        elif self._area is not None:
+            if kind == QEvent.Type.KeyPress:
+                self.stop()
+                return event.key() == Qt.Key.Key_Escape
+            if kind in (QEvent.Type.Wheel, QEvent.Type.ApplicationDeactivate):
+                self.stop()
+        return False
+
+    @staticmethod
+    def _target(pos):
+        widget = QApplication.widgetAt(pos)
+        if widget is None:
+            return None
+        # Fluent dialogs are child widgets of the main window, so window() is not the dialog
+        dialog = widget
+        while dialog is not None and not isinstance(dialog, QDialog):
+            dialog = dialog.parentWidget()
+        # dialog rows are often clickable (hand cursor): still scroll over them
+        if dialog is None and widget.cursor().shape() == Qt.CursorShape.PointingHandCursor:
+            return None
+        if isinstance(widget, (QAbstractButton, QLineEdit, QScrollBar)):
+            return None
+        while widget is not None:
+            if isinstance(widget, (QTextEdit, QPlainTextEdit)) and not widget.isReadOnly():
+                return None
+            if isinstance(widget, QAbstractScrollArea):
+                bar = widget.verticalScrollBar()
+                if bar.maximum() > bar.minimum():
+                    return widget
+            widget = widget.parentWidget()
+        if dialog is not None:  # pointer on the header or margins: scroll the dialog's list
+            for area in dialog.findChildren(QAbstractScrollArea):
+                bar = area.verticalScrollBar()
+                if area.isVisible() and bar.maximum() > bar.minimum() and not (
+                        isinstance(area, (QTextEdit, QPlainTextEdit)) and not area.isReadOnly()):
+                    return area
+        return None
+
+    def _start(self, pos) -> bool:
+        area = self._target(pos)
+        if area is None:
+            return False
+        self._area, self._origin, self._holding = area, pos, True
+        self._speed = self._carry = 0.0
+        window = area.window()
+        badge = self._badge = _AutoScrollBadge(window)
+        badge.move(window.mapFromGlobal(pos) - QPoint(badge.SIZE // 2, badge.SIZE // 2))
+        badge.show()
+        badge.raise_()
+        QApplication.setOverrideCursor(Qt.CursorShape.BlankCursor)
+        screen = window.screen()
+        self._clock.start()
+        self._since.start()
+        self._timer.start(max(4, int(1000 / max(60.0, screen.refreshRate() if screen else 60.0))))
+        return True
+
+    def stop(self) -> None:
+        if self._area is None:
+            return
+        self._area = None
+        self._timer.stop()
+        QApplication.restoreOverrideCursor()
+        badge, self._badge = self._badge, None
+        with suppress(RuntimeError):
+            badge.hide()
+            badge.deleteLater()
+
+    def _unit(self) -> float:
+        area = self._area
+        if isinstance(area, QPlainTextEdit):
+            return float(area.fontMetrics().lineSpacing())
+        if isinstance(area, QAbstractItemView) and area.verticalScrollMode() == QAbstractItemView.ScrollMode.ScrollPerItem:
+            return float(max(area.sizeHintForRow(0), 24))
+        return 1.0
+
+    def _tick(self) -> None:
+        try:
+            if not self._area.isVisible():
+                self.stop()
+                return
+            dt = min(self._clock.restart() / 1000.0, 0.05)
+            cursor = QCursor.pos()
+            half = self._badge.SIZE // 2
+            self._badge.move(self._badge.parentWidget().mapFromGlobal(cursor) - QPoint(half, half))
+            offset = cursor.y() - self._origin.y()
+            pull = max(0, abs(offset) - self.DEAD_ZONE)
+            direction = (offset > 0) - (offset < 0) if pull else 0
+            goal = direction * min(self.MAX_SPEED, self.GAIN * pull ** self.CURVE)
+            self._speed += (goal - self._speed) * (1.0 - math.exp(-self.RESPONSE * dt))
+            self._carry += self._speed * dt / self._unit()
+            step = int(self._carry)
+            if step:
+                self._carry -= step
+                bar = self._area.verticalScrollBar()
+                bar.setValue(bar.value() + step)
+            if self._badge.direction != direction:
+                self._badge.direction = direction
+                self._badge.update()
+        except RuntimeError:
+            self.stop()
 
 
 def create_application(argv: list | None=None):
@@ -7660,6 +8187,7 @@ def create_application(argv: list | None=None):
         install_global_tool_tip(app)
     except Exception:
         logger.exception('Failed to initialize sound manager')
+    _AutoScroller(app)
     try:
         from src.core.net import apply_network_policy
         apply_network_policy()

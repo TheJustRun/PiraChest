@@ -33,11 +33,7 @@ from src.core import worker as _worker_module
 from functools import partial
 from shiboken6 import isValid as _qt_is_valid
 from src.core.artwork import images, FIT
-
-def _live_tip(widget, text) -> None:
-    widget.setToolTip(text())
-    register_locale_refresh(widget, lambda *_: widget.setToolTip(text()))
-
+from src.gui.design import clean_query as _clean_query, fitted_logo, live_tip as _live_tip, after_paint as _after_paint
 
 class _AutoRing(IndeterminateProgressRing):
     def __init__(self, parent=None):
@@ -51,10 +47,6 @@ class _AutoRing(IndeterminateProgressRing):
         super().hideEvent(e)
         self.stop()
 
-
-def _clean_query(text: str) -> str:
-    value = re.sub(r'\s+', ' ', str(text or '')).strip()
-    return value.strip('"\'.,;:!?()[]{}<>')
 
 from .repacks_page import _tm_contains, _tm_variants
 
@@ -79,11 +71,11 @@ from src.core.translations import tr, register_locale_refresh
 from src.core.theme import to_color, resolve_icon_color, palette, apply_pivot_theme, apply_tool_button_theme, apply_label_theme, count_badge_qss, register_theme_refresh, themed_icon, apply_slot_icon_theme
 from .home_page import MediaPageBase
 from .repacks_page import ToolCluster, bind_back_keys, _fade_in_widget, make_tag_chip, show_tag_menu, toggled_tags, bind_enter, split_tags, join_tags, partition_resolved
-from .stuff.video import (
+from ..stuff.video import (
     AnimePlayerWidget, _Spinner, _UA, _accent, _ad_hoc_client, _play_icon, _wicon, close_ad_hoc_client,
 )
-from .stuff.image_view import TiltCover
-from .stuff.grid import BusyRing, PosterGrid, PosterStrip, ViewModeButton, attrs_subtitle, grid_colors as _grid_colors, slim_scroll_bar
+from ..stuff.image_view import TiltCover
+from ..stuff.grid import BusyRing, PosterGrid, PosterStrip, ViewModeButton, attrs_subtitle, grid_colors as _grid_colors, slim_scroll_bar
 
 
 _CATEGORIES = (
@@ -1725,7 +1717,6 @@ class _ChannelsTab(QWidget):
             t.timeout.connect(fn)
             return t
 
-        self._filter_timer = _timer(220, self._apply_filters_now)
         self._logo_timer = _timer(90, self._ensure_visible_logos)
         self._repaint_timer = _timer(40, lambda: self._view.viewport().update())
         self._apply_mode(False)
@@ -1761,7 +1752,7 @@ class _ChannelsTab(QWidget):
         self._search.setMinimumWidth(180)
         self._search.setMaximumWidth(400)
         self._search.setPlaceholderText(tr("tv.channels.search_placeholder"))
-        self._search.textChanged.connect(lambda _t: self._filter_timer.start())
+        bind_enter(self._search, self._apply_filters_now)
         self._search.searchSignal.connect(self._apply_filters_now)
         self._search.clearSignal.connect(self._apply_filters_now)
         bar.addWidget(self._search, 0)
@@ -1887,7 +1878,7 @@ class _ChannelsTab(QWidget):
         if self._loaded:
             return
         self._loaded = True
-        QTimer.singleShot(0, self._first_prompt)
+        _after_paint(self._first_prompt)
 
     def _first_prompt(self) -> None:
         if not self.isVisible():
@@ -2049,7 +2040,6 @@ class _ChannelsTab(QWidget):
         self._apply_filters_now()
 
     def _apply_filters_now(self, *_a) -> None:
-        self._filter_timer.stop()
         q = self._search.text().strip()
         sf, cf, gf = (self._facet(c) for c in (self._source_combo, self._country_combo, self._group_combo))
         rows = self._all
@@ -2220,7 +2210,7 @@ class _ChannelsTab(QWidget):
 
     def shutdown(self) -> None:
         self._cancel_load()
-        for t in (self._filter_timer, self._logo_timer, self._repaint_timer):
+        for t in (self._logo_timer, self._repaint_timer):
             t.stop()
         images.release(self)
         self._logos.clear()
@@ -2529,6 +2519,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         self._banner_pix = None
         self._banner_cache = (0, None)
         self._logo_src = ""
+        self._logo_req = 0
         self._trailer_url = ""
         self._imdb_url = ""
         self._media_id: Optional[int] = None
@@ -2630,10 +2621,20 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         self._title_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self._title_lbl.setWordWrap(True)
         info_col.addWidget(self._title_lbl)
-        self._logo_lbl = QLabel(content)
+        self._logo_slot = QWidget(content)
+        self._logo_slot.setFixedHeight(self.LOGO_MAX_H)
+        self._logo_slot.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._logo_slot.setStyleSheet("background: transparent;")
+        logo_slot_layout = QHBoxLayout(self._logo_slot)
+        logo_slot_layout.setContentsMargins(0, 0, 0, 0)
+        logo_slot_layout.setSpacing(0)
+        self._logo_lbl = QLabel(self._logo_slot)
         self._logo_lbl.setStyleSheet("background: transparent;")
-        self._logo_lbl.hide()
-        info_col.addWidget(self._logo_lbl, 0, Qt.AlignmentFlag.AlignLeft)
+        self._logo_lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        logo_slot_layout.addWidget(self._logo_lbl, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        logo_slot_layout.addStretch(1)
+        self._logo_slot.hide()
+        info_col.addWidget(self._logo_slot, 0, Qt.AlignmentFlag.AlignLeft)
 
         meta_grid = QGridLayout()
         meta_grid.setHorizontalSpacing(32)
@@ -2765,11 +2766,17 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
 
         images.get(src, (1600, 900), _apply, mode=FIT, owner=self)
 
+    LOGO_MAX_W = 440
+    LOGO_MAX_H = 150
+
     def _set_logo(self, src: str) -> None:
         if src == self._logo_src:
             return
         self._logo_src = src
-        self._logo_lbl.hide()
+        images.cancel(self._logo_req)
+        self._logo_req = 0
+        self._logo_lbl.clear()
+        self._logo_slot.hide()
         self._title_lbl.show()
         if not src:
             return
@@ -2777,16 +2784,19 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         def _apply(pix, _src=src):
             if _src != self._logo_src or pix.isNull():
                 return
-            pix = QPixmap(pix)
-            pix.setDevicePixelRatio(1.0)
-            pix = pix.scaled(420, 110, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-            self._logo_lbl.setFixedSize(pix.size())
-            self._logo_lbl.setPixmap(pix)
+            out, width, height = fitted_logo(pix, self.LOGO_MAX_W, self.LOGO_MAX_H, self.devicePixelRatioF())
+            if out is None:
+                return
+            self._logo_lbl.setFixedSize(width, height)
+            self._logo_lbl.setPixmap(out)
             self._logo_lbl.setToolTip(self._title_lbl.text())
-            self._logo_lbl.show()
+            self._logo_slot.show()
             self._title_lbl.hide()
 
-        images.get(src, (420, 140), _apply, mode=FIT, owner=self)
+        # Fetch at 4x the logical slot: source logos carry transparent padding/halo
+        # that fitted_logo crops away, so the visible artwork needs extra pixels to
+        # stay sharp on HiDPI displays.
+        self._logo_req = images.get(src, (self.LOGO_MAX_W * 4, self.LOGO_MAX_H * 4), _apply, mode=FIT, owner=self)
 
     def _guard(self, gen: int, fn):
         def wrapped(*args, **kwargs):
@@ -3252,7 +3262,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
                         self._download_source(chosen, label, sn, number)
                 dialog.finished.connect(_fin)
                 _show_picker(dialog)
-            QTimer.singleShot(0, _pick)
+            _after_paint(_pick)
 
         self._set_streaming(True)
         self._download_task_id = _worker_module.submit_coro(
@@ -3557,7 +3567,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         def _accepted() -> None:
             source = dialog.chosen()
             if source is not None:
-                QTimer.singleShot(0, lambda: self._play_source(source))
+                _after_paint(lambda: self._play_source(source))
 
         def _finished(_code: int = 0) -> None:
             if getattr(self, "_picker", None) is dialog:
@@ -3565,7 +3575,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             dialog.deleteLater()
         dialog.accepted.connect(_accepted)
         dialog.finished.connect(_finished)
-        QTimer.singleShot(0, lambda: _show_picker(dialog))
+        _after_paint(lambda: _show_picker(dialog))
 
     def _play_source(self, source, auto: bool = False) -> None:
         if self._play_task_id is not None:
@@ -3593,7 +3603,8 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
                 self._set_streaming(True)
                 self._prefetch_vyla_subtitles(source, start=True)
                 return
-            self._start_player(source.url, source=source)
+            self._start_player(source.url, source=source,
+                               mime=self._mime_for_source(getattr(source, "url", "")))
             if needs_subs:
                 self._prefetch_vyla_subtitles(source)
             return
@@ -3643,7 +3654,8 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             url, _path = result
             self._set_streaming(False)
             self._debrid_playback = True
-            self._start_player(url, source=source)
+            self._start_player(url, source=source,
+                               mime=self._mime_for_source(_path) or self._mime_for_source(url))
 
         def _failed(message: str) -> None:
             self._play_task_id = None
@@ -3747,7 +3759,8 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         if state == "ready":
             self._poll_timer.stop()
             self._set_streaming(False)
-            self._start_player(status.get("url") or "")
+            self._start_player(status.get("url") or "",
+                               mime=self._mime_for_source(status.get("file_name") or ""))
         elif state == "error":
             self._stream_failed(status.get("error") or "")
         elif state == "stopped":
@@ -3838,7 +3851,18 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             on_done=_done, on_error=lambda _message: _done([]),
         )
 
-    def _start_player(self, url: str, source: Any = None) -> None:
+    @staticmethod
+    def _mime_for_source(name: str) -> str:
+        ext = os.path.splitext(str(name or "").split("?")[0])[1].lower()
+        if not ext:
+            return ""
+        from src.core import casting
+        if ext in casting._AUDIO_MIMES:
+            return casting._AUDIO_MIMES[ext]
+        import mimetypes
+        return mimetypes.guess_type("x" + ext)[0] or ""
+
+    def _start_player(self, url: str, source: Any = None, mime: str = "") -> None:
         if not url:
             return
         title = self._title_lbl.text()
@@ -3852,14 +3876,14 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
             try:
                 start = max(start, continue_store().position(f"tv:{self._resume_key()}"))
             except Exception:
-                pass
+                logger.debug('Ignored exception', exc_info=True)
         start = max(0, start - 3000) if start > 30_000 else 0
+        self._player_widget.show()
+        self._player_widget.setFocus()
         self._player_widget.play_stream(
             url, referer=getattr(source, "referer", "") or None,
             headers=getattr(source, "headers", None) or None, title=title,
-            subtitles=getattr(source, "subtitles", None) or None, start_ms=start)
-        self._player_widget.show()
-        self._player_widget.setFocus()
+            subtitles=getattr(source, "subtitles", None) or None, start_ms=start, mime=mime)
         self._player_widget.set_has_next(self._next_target() is not None)
         self._load_skip_segments()
         self._resume_timer.start()
@@ -3940,7 +3964,7 @@ class _MediaDetailsView(_DetailsChrome, QWidget):
         if p is not None and _qt_is_valid(p):
             p.close()
         self._stop_playback()
-        QTimer.singleShot(0, self._replace_player)
+        _after_paint(self._replace_player)
         w = self.window()
         if w is not None:
             w.activateWindow()
@@ -4053,11 +4077,6 @@ class _MediaTab(MediaPageBase):
 
         self._search_box = SearchLineEdit(self._browse_page)
         self._search_box.setPlaceholderText(tr(self._SEARCH_PH))
-        self._search_timer = QTimer(self)
-        self._search_timer.setSingleShot(True)
-        self._search_timer.setInterval(400)
-        self._search_timer.timeout.connect(self._on_search_commit)
-        self._search_box.textChanged.connect(self._on_search_text_changed)
         self._search_box.searchSignal.connect(self._on_search_commit)
         bind_enter(self._search_box, self._on_search_commit)
         self._search_box.clearSignal.connect(self._on_search_commit)
@@ -4084,7 +4103,7 @@ class _MediaTab(MediaPageBase):
         register_theme_refresh(self, self._refresh_watchlater_badge_style)
         self._watchlater_btn.clicked.connect(self._show_watch_later)
         watch_later_store().changed.connect(self._sync_watchlater_badge)
-        QTimer.singleShot(0, self._sync_watchlater_badge)
+        _after_paint(self._sync_watchlater_badge)
         cluster.addWidget(self._watchlater_btn)
         self._refresh_btn = TransparentToolButton(FluentIcon.SYNC, self._browse_page)
         apply_tool_button_theme(self._refresh_btn)
@@ -4262,7 +4281,6 @@ class _MediaTab(MediaPageBase):
         text = self._search_box.text()
         tags = self._parse_tag_query(text)
         if tags is not None:
-            self._search_timer.stop()
             self._search_genres(tags)
             return
         self._leave_genre_mode()
@@ -4325,12 +4343,6 @@ class _MediaTab(MediaPageBase):
                 seen.add(tag.lower())
                 tags.append(tag)
         return tags
-
-    def _on_search_text_changed(self, _text: str) -> None:
-        if self._parse_tag_query(self._search_box.text()) is not None:
-            self._search_timer.stop()
-            return
-        self._search_timer.start()
 
     def _set_genre_status(self, text: str) -> None:
         self._status_lbl.setText(text)
@@ -4474,7 +4486,6 @@ class _MediaTab(MediaPageBase):
         if self._search_task_id is not None:
             _worker_module.cancel(self._search_task_id)
             self._search_task_id = None
-        self._search_timer.stop()
         self._query = ""
         self._genre_names = list(found)
         self._genre_ids = list(ids)
@@ -4582,7 +4593,7 @@ class _MediaTab(MediaPageBase):
         excl = self._genre_excl_ids
         items = [i for i in raw if not excl.intersection(int(g) for g in (i.get("genre_ids") or ()) if str(g).isdigit())] if excl else raw
         if raw and not items and self._genre_has_more:
-            QTimer.singleShot(0, self._load_next_genre_page)
+            _after_paint(self._load_next_genre_page)
             return
         before = self._search_grid.count_entries()
         self._search_grid.append_entries([self._wrap(item) for item in items])
@@ -5527,6 +5538,7 @@ def _download_subtitles(subs: list[dict], dest_dir: str, base_name: str, referer
             resp = _ad_hoc_client.get(sub_url, headers=req_headers, timeout=20)
             resp.raise_for_status()
         except Exception:
+            logger.debug('Ignored exception', exc_info=True)
             continue
         ext = os.path.splitext(sub_url.split("?")[0])[1] or ".vtt"
         lang_tag = sub.get("srclang") or sub.get("label") or "sub"
@@ -5995,7 +6007,7 @@ class AnimeDetailView(_DetailsChrome, QWidget):
         try:
             self._player_widget.shutdown()
         except Exception:
-            pass
+            logger.debug('Ignored exception', exc_info=True)
 
     def _set_poster_placeholder(self) -> None:
         pix = QPixmap(200, 300)
@@ -6073,7 +6085,7 @@ class AnimeDetailView(_DetailsChrome, QWidget):
         self._tried_urls = set()
         self._player_widget.stop()
         self._player_widget.hide()
-        QTimer.singleShot(0, self._replace_player)
+        _after_paint(self._replace_player)
         window = self.window()
         window.activateWindow()
         release_input_state()
@@ -6145,7 +6157,7 @@ class AnimeDetailView(_DetailsChrome, QWidget):
         self._media = media
         self._episodes_by_provider = episodes_by_provider or {}
         self._update_watch_later_btn()
-        QTimer.singleShot(0, self._consume_pending_play)
+        _after_paint(self._consume_pending_play)
 
         title = media.get("title") or {}
         self._title_lbl.setText(title.get("english") or title.get("romaji") or "")
@@ -6256,10 +6268,10 @@ class AnimeDetailView(_DetailsChrome, QWidget):
         self._update_audio_options()
 
         self._render_episodes()
-        QTimer.singleShot(0, self._consume_pending_play)
+        _after_paint(self._consume_pending_play)
         if self._download_pending:
             self._download_pending = False
-            QTimer.singleShot(0, self._on_download_clicked)
+            _after_paint(self._on_download_clicked)
 
     def _show_not_aired(self, pending: dict) -> None:
         self._provider_combo.blockSignals(True)
@@ -6324,10 +6336,10 @@ class AnimeDetailView(_DetailsChrome, QWidget):
         self._status_spinner.hide()
         self._update_audio_options()
         self._render_episodes()
-        QTimer.singleShot(0, self._consume_pending_play)
+        _after_paint(self._consume_pending_play)
         if self._download_pending:
             self._download_pending = False
-            QTimer.singleShot(0, self._on_download_clicked)
+            _after_paint(self._on_download_clicked)
 
     def set_provider_error(self, provider: str, msg: str) -> None:
         if provider != self._current_provider:
@@ -6374,7 +6386,7 @@ class AnimeDetailView(_DetailsChrome, QWidget):
                     self.download_requested.emit(self._media, *chosen)
             dialog.finished.connect(_fin)
             _show_picker(dialog)
-        QTimer.singleShot(0, _pick)
+        _after_paint(_pick)
 
     def start_download(self) -> None:
         self._on_download_clicked()
@@ -6465,7 +6477,7 @@ class AnimeDetailView(_DetailsChrome, QWidget):
             self._ep_scroll.setVisible(not single)
             if single:
                 if not self._player_widget.has_media() and self._stream_task_id is None:
-                    QTimer.singleShot(0, partial(self._watch_episode, eps[0]))
+                    _after_paint(partial(self._watch_episode, eps[0]))
                 return
         media = self._media or {}
         self._ep_fallback = media.get("bannerImage") or media.get("coverImage") or ""
@@ -6482,7 +6494,7 @@ class AnimeDetailView(_DetailsChrome, QWidget):
             self._ep_layout.insertWidget(self._ep_layout.count() - 1, card)
         self._ep_inner.setUpdatesEnabled(True)
         if end < len(episodes):
-            QTimer.singleShot(0, partial(self._add_episode_chunk, episodes, end, gen))
+            _after_paint(partial(self._add_episode_chunk, episodes, end, gen))
 
     def _watch_episode(self, episode: dict, resume_ms: int = 0) -> None:
         if self._media is None or not self._current_provider:
@@ -6629,12 +6641,12 @@ class AnimeDetailView(_DetailsChrome, QWidget):
             alts.append((q, st))
         alts.sort(key=lambda a: -(_stream_quality_value(a[1]) or 0))
         subs = [s for s in (active.get("subtitles") or subtitles) if isinstance(s, dict) and s.get("url")] or subtitles
+        self._player_widget.show()
+        self._player_widget.setFocus()
         self._player_widget.play_stream(active["url"], referer=active.get("referer"), headers=active.get("headers"),
                                         title=title, subtitles=subs, start_ms=start_ms,
                                         alt_streams=alts if len(alts) > 0 else None,
                                         quality_label=str(active.get("quality") or ""))
-        self._player_widget.show()
-        self._player_widget.setFocus()
         self._load_skip(self._now_episode)
 
     def _on_alt_stream(self, stream: dict) -> None:

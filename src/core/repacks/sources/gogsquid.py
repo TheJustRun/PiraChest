@@ -451,7 +451,7 @@ class GogArchiveSource(RepackSource):
             slug = match.group(1) if match else ''
         if not slug:
             raise RuntimeError('GOG Archive entry has no slug')
-        cache_key = f'v3:{slug}'
+        cache_key = f'v4:{slug}'
         if use_cache:
             cached = load_details(self.key, cache_key, ttl_seconds=self._ttl)
             if cached is not None:
@@ -505,6 +505,7 @@ class GogArchiveSource(RepackSource):
             'released': _released(data.get('release_timestamp')),
             'has_torrent': bool(magnet),
             'infohash': infohash,
+            'logo_url': ((api_data.get('_links') or {}).get('logo') or {}).get('href') if api_fields else '',
         }
         if api_fields.get('screenshots'):
             extra['screenshot_urls'] = api_fields['screenshots']

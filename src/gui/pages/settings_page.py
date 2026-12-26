@@ -95,7 +95,7 @@ from qfluentwidgets import (
     TransparentToolButton,
 )
 
-from qfluentwidgets.components.settings.expand_setting_card import GroupWidget
+from qfluentwidgets.components.settings.expand_setting_card import GroupSeparator, GroupWidget
 
 from src.core.debrid import PROVIDER_INFO, PROVIDER_ORDER, PROVIDERS, token_store
 from src.core import credentials, system as host
@@ -171,6 +171,10 @@ from src.core.translations import (
     set_language,
     tr,
     tr_for,
+)
+from src.gui.design import (
+    after_paint as _after_paint, css_rgba as _css_rgba, css_rgba as _alpha, mix as _mix, pal as _pal,
+    set_font as _sized, tabular as _tabular,
 )
 
 logger = logging.getLogger(__name__)
@@ -401,8 +405,8 @@ class _WipeRow(QWidget):
         p.end()
 
 
-_GUI_DIR = os.path.dirname(os.path.abspath(__file__))
-_SOURCE_TAB_ICON_FILENAMES = {'fitgirl': 'fg.png', 'gog': 'gr.png'}
+_GUI_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_SOURCE_TAB_ICON_FILENAMES = {'fitgirl': 'fg.png', 'gog': 'gr.png', 'gamebounty': 'gb.png', 'gogsquid': 'gs.png'}
 _ASSOC_APP_REGISTRY_NAME = SLUG
 
 
@@ -722,16 +726,6 @@ def _changelog_markdown_to_html(text: str) -> str:
     return ''.join(out)
 
 
-def _mix(a: QColor, b: QColor, t: float) -> QColor:
-    return QColor(*(round(x + (y - x) * t) for x, y in zip(a.getRgb()[:3], b.getRgb()[:3])))
-
-
-def _alpha(c: QColor, a: int) -> str:
-    c = QColor(c)
-    c.setAlpha(a)
-    return f'rgba({c.red()}, {c.green()}, {c.blue()}, {a})'
-
-
 def _changelog_css(body: QColor, strong: QColor, accent: QColor, code_bg: QColor) -> str:
     return (
         f'p, li {{ color: {body.name()}; line-height: 150%; }}'
@@ -872,31 +866,7 @@ def _fmt_eta(seconds: float) -> str:
     return f'{seconds // 60}m {seconds % 60:02d}s'
 
 
-def _pal(key: str, fallback: str) -> QColor:
-    return to_color(palette().get(key) or fallback, fallback)
-
-
 _UPDATE_WEIGHTS = (0.37, 0.20, 0.23, 0.20)
-
-
-def _css_rgba(c: QColor) -> str:
-    return f'rgba({c.red()}, {c.green()}, {c.blue()}, {c.alpha()})'
-
-
-def _sized(widget: QWidget, px: int, weight: QFont.Weight | None = None) -> None:
-    font = QFont(widget.font())
-    font.setPixelSize(px)
-    if weight is not None:
-        font.setWeight(weight)
-    widget.setFont(font)
-
-
-def _tabular(font: QFont) -> QFont:
-    try:
-        font.setFeature(QFont.Tag('tnum'), 1)
-    except Exception:
-        pass
-    return font
 
 
 def _dialog_radius() -> float:
@@ -2397,7 +2367,7 @@ class _UiSoundEventFilter(QObject):
                     self._click_at = time.monotonic()
                     get_sound_manager().play('click')
         except Exception:
-            pass
+            logger.debug('Ignored exception', exc_info=True)
         return False
 
 
@@ -3160,12 +3130,36 @@ class _HandleAnchor(QObject):
         self._handle.raise_()
 
 
+class _HeaderFit(QObject):
+
+    def __init__(self, header, row) -> None:
+        super().__init__(header)
+        self._header = header
+        self._row = row
+
+    def eventFilter(self, obj, event) -> bool:
+        if event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            h, w = self._header.height(), self._header.width()
+            button = self._header.expandButton
+            self._row.setGeometry(0, 0, w, h)
+            button.move(w - 24 - button.width() // 2, (h - button.height()) // 2)
+            button.raise_()
+        return False
+
+
+class _FlatHeaderPaint(QObject):
+
+    def eventFilter(self, obj, event) -> bool:
+        return event.type() == QEvent.Type.Paint
+
+
 class _SectionCard(ExpandGroupSettingCard):
 
-    def __init__(self, icon, title: str, content: str = '', parent=None):
+    def __init__(self, icon, title: str, content: str = '', parent=None, nested: bool = False):
         super().__init__(icon, title, content, parent)
         self.nav_key = ''
         self._handle = None
+        self.nested = bool(nested)
         self._shield = _ClickShield(self)
         self.card.installEventFilter(self._shield)
         self.switch = SwitchButton('', self, IndicatorPosition.RIGHT)
@@ -3173,6 +3167,76 @@ class _SectionCard(ExpandGroupSettingCard):
         self.switch.checkedChanged.connect(self._sync_switch_text)
         self.switch.checkedChanged.connect(self._on_gate_toggled)
         self._chev_hover = _ChevronHover(self)
+        self._adjust_pending = False
+        if self.nested:
+            self._make_nested(icon, title, content)
+
+    def _make_nested(self, icon, title: str, content: str) -> None:
+        self.setObjectName('nestedSectionCard')
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.viewport().setAutoFillBackground(False)
+        self.viewport().setStyleSheet('background: transparent; border: none;')
+        self.scrollWidget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.borderWidget.hide()
+        self._flat_header = _FlatHeaderPaint(self)
+        self.card.installEventFilter(self._flat_header)
+        header = self.card
+        for w in (header.iconLabel, header.titleLabel, header.contentLabel):
+            w.hide()
+        header.hBoxLayout.removeWidget(self.switch)
+        header.hBoxLayout.removeWidget(header.expandButton)
+        self._row = GroupWidget(icon, title, content, self.switch, parent=header)
+        self.iconWidget = self._row.iconWidget
+        self._row.show()
+        header.installEventFilter(_HeaderFit(header, self._row))
+        h = max(60, self._row.sizeHint().height())
+        header.setFixedHeight(h)
+        self.setViewportMargins(0, h, 0, 0)
+        self.setFixedHeight(h)
+        self.setStyleSheet(
+            '#nestedSectionCard { background: transparent; border: none; border-radius: 0; }'
+            '#nestedSectionCard #scrollWidget { background: transparent; border: none; }'
+            f'#nestedSectionCard #view {{ background: rgba(128,128,128,0.07); border: none;'
+            f' border-left: 3px solid {themeColor().name()}; }}'
+        )
+
+    def addGroupWidget(self, widget):
+        if not self.nested:
+            if self.viewLayout.count() >= 1:
+                self.viewLayout.addWidget(GroupSeparator(self.view))
+            widget.setParent(self.view)
+            self.widgets.append(widget)
+            self.viewLayout.addWidget(widget)
+        else:
+            self.viewLayout.addWidget(GroupSeparator(self.view))
+            if hasattr(widget, 'hBoxLayout'):
+                widget.hBoxLayout.setContentsMargins(64, 12, 48, 12)
+            widget.setParent(self.view)
+            self.widgets.append(widget)
+            self.viewLayout.addWidget(widget)
+        if self.isExpand:
+            self._adjustViewSize()
+        elif not self._adjust_pending:
+            self._adjust_pending = True
+            _after_paint(self._flush_adjust)
+
+    def _flush_adjust(self):
+        self._adjust_pending = False
+        self._adjustViewSize()
+
+    def _adjustViewSize(self):
+        h = self.viewLayout.sizeHint().height()
+        self.spaceWidget.setFixedHeight(h)
+        if self.isExpand:
+            self.setFixedHeight(self.card.height() + h)
+
+    def _onExpandValueChanged(self):
+        super()._onExpandValueChanged()
+        owner = self.parentWidget()
+        while owner is not None:
+            if isinstance(owner, ExpandGroupSettingCard):
+                owner._adjustViewSize()
+            owner = owner.parentWidget()
 
     def _sync_switch_text(self, checked: bool) -> None:
         self.switch.setText(_on_off(checked))
@@ -3209,10 +3273,10 @@ class _SectionCard(ExpandGroupSettingCard):
         return self.switch.isChecked()
 
     def setTitle(self, title: str) -> None:
-        self.card.setTitle(title)
+        (getattr(self, '_row', None) or self.card).setTitle(title)
 
     def setContent(self, content: str) -> None:
-        self.card.setContent(content)
+        (getattr(self, '_row', None) or self.card).setContent(content)
 
 
 class _DragRow(GroupWidget):
@@ -3802,8 +3866,9 @@ class _SettingsSearch(QObject):
         self._timer.setSingleShot(True)
         self._timer.setInterval(120)
         self._timer.timeout.connect(self.run)
-        edit.textChanged.connect(lambda _t: self._timer.start())
         edit.searchSignal.connect(lambda _t: self.run())
+        edit.returnPressed.connect(self.run)
+        edit.clearSignal.connect(self.run)
 
     def invalidate(self) -> None:
         self._restore()
@@ -4328,6 +4393,350 @@ class _UpdatePopup(QWidget):
         self.closed.emit()
 
 
+class _PhoneLinkQr(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._matrix = None
+        self._payload = ''
+        self.setFixedSize(168, 168)
+        self.setAccessibleName(tr_or('phone_link.qr_name', 'Pairing QR code'))
+
+    def set_payload(self, payload: str) -> None:
+        if payload == self._payload:
+            return
+        self._payload, self._matrix = payload, None
+        if payload:
+            with suppress(Exception):
+                import qrcode
+                qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, border=2)
+                qr.add_data(payload)
+                qr.make(fit=True)
+                self._matrix = qr.get_matrix()
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 255, 255))
+        p.drawRoundedRect(self.rect(), 8, 8)
+        if not self._matrix:
+            return
+        n = len(self._matrix)
+        cell = (self.width() - 8) // n  # whole pixels: no seams between modules
+        origin = (self.width() - cell * n) // 2
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        p.setBrush(QColor(16, 16, 16))
+        for y, row in enumerate(self._matrix):
+            for x, on in enumerate(row):
+                if on:
+                    p.drawRect(origin + x * cell, origin + y * cell, cell, cell)
+
+
+class PhoneLinkPanel(QWidget):
+    _WIDTH = 472
+
+    def __init__(self, bridge_getter, parent=None):
+        super().__init__(parent)
+        self._bridge_getter = bridge_getter
+        self._payload = ''
+        self._address = ''
+        self._devices_key = None
+        self.setFixedWidth(self._WIDTH)
+        col = QVBoxLayout(self)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(10)
+
+        self._offline = self._text(BodyLabel, tr_or(
+            'phone_link.offline',
+            'Phone link is not running. The network port may already be in use by another app.')
+            if settings.phone_link_enabled else
+            tr_or('phone_link.disabled', 'Phone link is off. Turn it on in Settings → Integrations.'), self._WIDTH)
+        col.addWidget(self._offline)
+
+        self._body = QWidget(self)
+        body = QVBoxLayout(self._body)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(10)
+        col.addWidget(self._body)
+
+        body.addWidget(self._text(BodyLabel, tr_or(
+            'phone_link.instruction',
+            'On your phone or Android TV, open PiraChest → Settings → Integrations → Desktop link, '
+            'then scan this code. Both devices must be on the same Wi-Fi.'), self._WIDTH - 16))
+
+        pair = QHBoxLayout()
+        pair.setSpacing(20)
+        body.addLayout(pair)
+        self._qr = _PhoneLinkQr(self._body)
+        pair.addWidget(self._qr, 0, Qt.AlignmentFlag.AlignTop)
+
+        side_w = self._WIDTH - 168 - 20
+        side = QVBoxLayout()
+        side.setSpacing(2)
+        pair.addLayout(side, 1)
+        side.addWidget(self._muted(tr_or(
+            'phone_link.manual', 'Can’t scan? Use Scan local network, or enter:'), side_w))
+        side.addSpacing(8)
+
+        side.addWidget(self._muted(tr_or('phone_link.address', 'Address'), side_w))
+        self._address_label, self._copy_addr_btn = self._value_row(
+            side, 11, FluentIcon.COPY, tr_or('phone_link.copy_address', 'Copy address'))
+        self._copy_addr_btn.clicked.connect(
+            lambda: self._copy(self._address, self._copy_addr_btn, FluentIcon.COPY))
+        self._other_label = self._muted('', side_w)
+        side.addWidget(self._other_label)
+        side.addSpacing(8)
+
+        side.addWidget(self._muted(tr_or('phone_link.code', 'Pairing code'), side_w))
+        self._code_label, self._new_code_btn = self._value_row(
+            side, 20, FluentIcon.SYNC, tr_or('phone_link.new_code', 'New code'))
+        self._new_code_btn.clicked.connect(self._rotate_code)
+        side.addStretch(1)
+
+        line = QFrame(self._body)
+        line.setFixedHeight(1)
+        line.setStyleSheet('background: rgba(128, 128, 128, 0.3);')
+        body.addWidget(line)
+
+        devices = QVBoxLayout()
+        devices.setSpacing(4)
+        body.addLayout(devices)
+        head = self._head = QHBoxLayout()
+        self._paired_title = StrongBodyLabel(self._body)
+        head.addWidget(self._paired_title)
+        head.addStretch(1)
+        self._reset_btn = PushButton(self._body)
+        self._reset_btn.clicked.connect(self._forget_all)
+        head.addWidget(self._reset_btn)
+        devices.addLayout(head)
+        # fixed-height list: any number of phones scrolls here instead of growing the dialog
+        self._devices = SmoothScrollArea(self._body)
+        self._devices.setFrameShape(QFrame.Shape.NoFrame)
+        self._devices.setWidgetResizable(True)
+        self._devices.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._devices.setStyleSheet('QScrollArea { background: transparent; border: none; }')
+        self._devices.viewport().setStyleSheet('background: transparent;')
+        devices.addWidget(self._devices)
+        self._disarm_reset()
+
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._auto_refresh)
+        self._timer.start(2500)
+        self.refresh()
+
+    def _text(self, cls, text: str, width: int):
+        label = cls(text, self)
+        label.setWordWrap(True)
+        # a fixed width lets MessageBoxBase measure wrapped text; without it rows overlap
+        label.setFixedWidth(width)
+        return label
+
+    def _muted(self, text: str, width: int):
+        label = self._text(CaptionLabel, text, width)
+        label.setTextColor(QColor(0, 0, 0, 160), QColor(255, 255, 255, 175))
+        return label
+
+    def _value_row(self, layout, point_size: int, icon, tip: str):
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        label = StrongBodyLabel(self)
+        font = label.font()
+        font.setPointSize(point_size)
+        label.setFont(font)
+        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        button = TransparentToolButton(icon, self)
+        button.setToolTip(tip)
+        button.setAccessibleName(tip)
+        row.addWidget(label)
+        row.addWidget(button)
+        row.addStretch(1)
+        layout.addLayout(row)
+        return label, button
+
+    def fit_height(self) -> int:
+        # sizeHint() under-counts wrapped text, which squashes the rows below it
+        for label in self.findChildren(QLabel):
+            label.ensurePolished()
+            height = (label.heightForWidth(label.width()) if label.wordWrap()
+                      else label.sizeHint().height())
+            label.setMinimumHeight(max(0, height))
+        for layout in (self._body.layout(), self.layout()):
+            layout.invalidate()
+            layout.activate()
+        return max(self.layout().sizeHint().height(), self.layout().minimumSize().height())
+
+    def _auto_refresh(self) -> None:
+        if self.isVisible():
+            self.refresh()
+
+    def refresh(self) -> None:
+        from src.core.lan_bridge import local_addresses
+        bridge = self._bridge_getter()
+        running = bridge is not None and getattr(bridge, 'running', False)
+        self._offline.setVisible(not running)
+        self._body.setVisible(running)
+        if not running:
+            return
+        port = bridge.port
+        code = bridge.state.current_code()
+        ips = local_addresses()
+        self._address = f'{ips[0]}:{port}' if ips else ''
+        self._payload = f'pirachest://pair?host={ips[0]}&port={port}&code={code}' if ips else ''
+        self._qr.set_payload(self._payload)
+        self._qr.setVisible(bool(ips))
+        self._address_label.setText(self._address or tr_or('phone_link.no_network', 'No network found'))
+        self._other_label.setText(tr_or('phone_link.also_try', 'If that fails, try') + ' '
+                                  + ', '.join(f'{ip}:{port}' for ip in ips[1:]))
+        self._other_label.setVisible(len(ips) > 1)
+        self._code_label.setText(code)
+        self._copy_addr_btn.setEnabled(bool(ips))
+        self._show_devices(bridge.state.list_devices())
+
+    def _show_devices(self, devices) -> None:
+        rows = []
+        for d in sorted(devices, key=lambda d: not d.get('online')):
+            state = (tr_or('phone_link.online', 'online') if d.get('online')
+                     else tr_or('phone_link.offline_device', 'offline') if d.get('last_seen')
+                     else tr_or('phone_link.never_seen', 'not connected yet'))
+            rows.append((str(d['name']), state[:1].upper() + state[1:]))
+        self._reset_btn.setVisible(bool(rows))
+        if rows == self._devices_key:
+            return
+        self._devices_key = rows
+        title = tr_or('phone_link.paired', 'Paired phones')
+        self._paired_title.setText(f'{title} ({len(rows)})' if rows else title)
+
+        row_h, shown = 30, 4
+        content = QWidget()
+        content.setObjectName('phoneList')
+        content.setStyleSheet('#phoneList { background: transparent; }')
+        col = QVBoxLayout(content)
+        # room for the scrollbar, applied to the button too so both edges stay aligned
+        gutter = 14 if len(rows) > shown else 0
+        self._head.setContentsMargins(0, 0, gutter, 0)
+        col.setContentsMargins(0, 0, gutter, 0)
+        col.setSpacing(0)
+        if not rows:
+            col.addWidget(self._muted(
+                tr_or('phone_link.no_paired', 'No phones paired yet.'), self._WIDTH))
+        for name, state in rows:
+            item = QWidget(content)
+            item.setFixedHeight(row_h)
+            line = QHBoxLayout(item)
+            line.setContentsMargins(0, 0, 0, 0)
+            label = BodyLabel(item)
+            label.setTextFormat(Qt.TextFormat.PlainText)  # the name comes from the network
+            label.setText(label.fontMetrics().elidedText(
+                name, Qt.TextElideMode.ElideRight, self._WIDTH - 150))
+            label.setToolTip(html.escape(name))
+            line.addWidget(label)
+            line.addStretch(1)
+            status = CaptionLabel(state, item)
+            status.setTextColor(QColor(0, 0, 0, 160), QColor(255, 255, 255, 175))
+            line.addWidget(status)
+            col.addWidget(item)
+        col.addStretch(1)
+        position = self._devices.verticalScrollBar().value()
+        self._devices.setWidget(content)
+        # half a row peeks out when there is more to scroll to
+        height = row_h * max(1, len(rows)) if len(rows) <= shown else row_h * shown + row_h // 2
+        self._devices.setFixedHeight(height)
+        self._devices.verticalScrollBar().setValue(position)
+
+    def _copy(self, text: str, button, icon) -> None:
+        if not text:
+            return
+        QApplication.clipboard().setText(text)
+        button.setIcon(FluentIcon.ACCEPT)
+        QTimer.singleShot(1500, button, lambda: button.setIcon(icon))
+
+    def _rotate_code(self) -> None:
+        bridge = self._bridge_getter()
+        if bridge is not None:
+            bridge.state.rotate_code()
+        self.refresh()
+
+    def _disarm_reset(self) -> None:
+        self._reset_armed = False
+        self._reset_btn.setText(tr_or('phone_link.reset_devices', 'Forget all phones'))
+
+    def _forget_all(self) -> None:
+        if not self._reset_armed:  # second click confirms
+            self._reset_armed = True
+            self._reset_btn.setText(tr_or('phone_link.reset_confirm', 'Click again to forget'))
+            QTimer.singleShot(3000, self, self._disarm_reset)
+            return
+        self._disarm_reset()
+        bridge = self._bridge_getter()
+        if bridge is not None:
+            with suppress(Exception):
+                bridge.state.forget_all()
+        self.refresh()
+
+
+class _PhoneLinkDialog(MessageBoxBase):
+    def __init__(self, bridge_getter, parent):
+        super().__init__(parent)
+        self.widget.setFixedWidth(520)
+        self.viewLayout.setContentsMargins(24, 16, 12, 8)
+        self.viewLayout.setSpacing(10)
+        self.viewLayout.addWidget(SubtitleLabel(tr_or('phone_link.title', 'Phone link'), self))
+        # the panel scrolls on short windows, so Close is never pushed out of the card
+        self._panel = PhoneLinkPanel(bridge_getter)
+        self._scroll = SmoothScrollArea(self.widget)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setStyleSheet('QScrollArea { background: transparent; border: none; }')
+        self._scroll.setWidget(self._panel)
+        self._scroll.viewport().setStyleSheet('background: transparent;')
+        self._panel.setObjectName('phoneLinkPanel')
+        self._panel.setStyleSheet('#phoneLinkPanel { background: transparent; }')
+        self._scroll.setFixedWidth(PhoneLinkPanel._WIDTH + 12)
+        self.viewLayout.addWidget(self._scroll)
+        self.buttonGroup.setFixedHeight(56)
+        self.buttonLayout.setContentsMargins(24, 12, 24, 12)
+        self.yesButton.setText(tr_or('common.close', 'Close'))
+        self.cancelButton.hide()
+        self.yesButton.setFixedWidth(120)
+        self.buttonLayout.insertStretch(0, 1)
+        self._fit()
+        # polled: pairing happens on a server thread, which must not touch widgets
+        self.paired = False
+        self._bridge_getter = bridge_getter
+        bridge = bridge_getter()
+        self._seen = bridge.state.pairings if bridge is not None else 0
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._check_paired)
+        self._timer.start(500)
+
+    def _fit(self) -> None:
+        wanted = self._panel.fit_height()
+        # 126 = title, margins, button bar and a little air around the card
+        height = max(120, min(wanted, self.height() - 126))
+        if self._panel.height() != wanted:
+            self._panel.resize(PhoneLinkPanel._WIDTH, wanted)
+        if self._scroll.height() != height:
+            self._scroll.setFixedHeight(height)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if hasattr(self, '_scroll'):
+            self._fit()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._fit()
+
+    def _check_paired(self) -> None:
+        self._fit()
+        bridge = self._bridge_getter()
+        if bridge is not None and bridge.state.pairings > self._seen:
+            self._timer.stop()
+            self.paired = True
+            self.accept()
+
+
 class SettingsPage(QWidget):
     settings_changed = Signal()
     _cache_size_ready = Signal(int)
@@ -4371,7 +4780,7 @@ class SettingsPage(QWidget):
         'sections': ('_build_sections_start', '_build_sections_books', '_build_sections_tv', '_build_sections_end'),
         'sailseek': ('_build_sailseek',),
         'downloads': ('_build_downloads',),
-        'network': ('_build_privacy',),
+        'network': ('_build_privacy', '_build_servers'),
         'plugins': ('_build_plugins',),
         'integrations': ('_build_integrations', '_build_debrid'),
         'shortcuts': ('_build_shortcuts',),
@@ -4408,6 +4817,7 @@ class SettingsPage(QWidget):
         'settings.group_sailseek': ('sailseek', '_sailseek_group'),
         'settings.group_integrations': ('integrations', '_integrations_group'),
         'settings.group_plugins': ('plugins', '_plugins_group'),
+        'settings.group_servers': ('network', '_servers_group'),
         'settings.group_debrid': ('integrations', '_debrid_group'),
         'settings.group_advanced': ('advanced', '_adv_group'),
         'settings.group_experimental': ('advanced', '_experimental_group'),
@@ -4490,15 +4900,24 @@ class SettingsPage(QWidget):
     def _try_prebuild(self) -> None:
         if self._jobs or (self._built and not self.isVisible()):
             return
-        key = self._selected_category
-        if key in self._loaded:
+        if all(key in self._loaded for key, _text_key, _fallback in self._CATEGORIES):
             return
+        self._ensure_shell()
         app = QApplication.instance()
         accent = self.__dict__.get('_accent_timer')
         if (app is not None and app.activeModalWidget() is not None) or (accent is not None and accent.isActive()):
             self._prebuild_timer.start(600)
             return
-        self._ensure_category(key, sliced=True)
+        started = False
+        for key, _text_key, _fallback in self._CATEGORIES:
+            if key not in self._loaded:
+                self._start_job(key)
+                started = True
+        if started:
+            key = self._selected_category if self._selected_category in self._jobs else next(iter(self._jobs))
+            self._advance_job(key, 0.008)
+            if self._jobs:
+                self._schedule_jobs()
 
     def _ensure_shell(self) -> None:
         if self._shell:
@@ -4516,16 +4935,21 @@ class SettingsPage(QWidget):
     def _ensure_category(self, key: str, sliced: bool = False) -> None:
         self._ensure_shell()
         if key in self._loaded:
-            if key in self._jobs and not sliced and not self._advance_job(key, 0.035):
-                self._schedule_jobs()
+            if key in self._jobs and not sliced:
+                self._advance_job(key, None)
             return
         self._start_job(key)
-        if sliced or not self._advance_job(key, 0.035):
-            self._schedule_jobs()
+        if sliced:
+            self._advance_job(key, 0.006)
+            if key in self._jobs:
+                self._schedule_jobs()
+        else:
+            self._advance_job(key, None)
 
     def _start_job(self, key: str) -> None:
-        self._loaded.add(key)
+        self._ensure_shell()
         page = self._make_category_page(key)
+        self._loaded.add(key)
         page.setUpdatesEnabled(False)
 
         def chain():
@@ -4548,7 +4972,7 @@ class SettingsPage(QWidget):
             return
         key = self._selected_category if self._selected_category in self._jobs else next(iter(self._jobs))
         visible = key == self._selected_category and self.isVisible()
-        self._advance_job(key, 0.014 if visible else 0.01)
+        self._advance_job(key, 0.008 if visible else 0.006)
         if self._jobs:
             self._schedule_jobs()
 
@@ -4657,7 +5081,7 @@ class SettingsPage(QWidget):
         self._search.setFixedSize(200, 30)
         self._bind(self._search.setPlaceholderText, 'settings.search_placeholder')
         from src.gui.stuff import search_history
-        search_history.attach(self._search, 'settings', on_pick=lambda _value: None)
+        search_history.attach(self._search, 'settings', on_pick=lambda _value: self._search_engine.run())
         self._search.installEventFilter(self)
         self._search_engine = _SettingsSearch(self, self._search, self)
         self._update_btn = _UpdateButton(tools)
@@ -4885,7 +5309,7 @@ class SettingsPage(QWidget):
         self._ensure_category(target[0])
         widget = getattr(self, target[1], None)
         if widget is not None:
-            QTimer.singleShot(0, lambda: self._scroll_to_widget(widget))
+            _after_paint(lambda: self._scroll_to_widget(widget))
 
     def _scroll_to_widget(self, widget) -> None:
         def _apply() -> None:
@@ -4981,6 +5405,10 @@ class SettingsPage(QWidget):
         self._quiet(self._edit_nuvio_addons, self._edit_nuvio_addons.setText,
                     getattr(settings, 'tv_nuvio_addons', '') or '')
 
+    def _fill_servers(self) -> None:
+        for attr, edit in getattr(self, '_server_edits', {}).items():
+            self._quiet(edit, edit.setText, getattr(settings, attr, '') or '')
+
     def _fill_sailseek(self) -> None:
         for key, switch in self._sailseek_source_switches.items():
             self._quiet_switch(switch, self._sailseek_category_enabled(key))
@@ -4997,6 +5425,7 @@ class SettingsPage(QWidget):
         self._refresh_cache_size()
 
     def _fill_network(self) -> None:
+        self._fill_servers()
         pending = self._pending_bind
         if pending is None:
             return
@@ -5069,7 +5498,7 @@ class SettingsPage(QWidget):
                     if read(setter.__self__) == text:
                         return
                 except Exception:
-                    pass
+                    logger.debug('Ignored exception', exc_info=True)
             setter(text)
 
     def _bind_item(self, combo: ComboBox, index: int, key: str, fallback: str | None = None) -> None:
@@ -5219,7 +5648,7 @@ class SettingsPage(QWidget):
         card.show()
         if group not in self._pending_group_adjust:
             self._pending_group_adjust.add(group)
-            QTimer.singleShot(0, self, self._flush_group_adjust)
+            _after_paint(self._flush_group_adjust)
 
     def _flush_group_adjust(self) -> None:
         pending = self._pending_group_adjust
@@ -5463,6 +5892,28 @@ class SettingsPage(QWidget):
         label = CaptionLabel(f'{value}{suffix}')
         _fix_value_label_width(label)
         return slider, label
+
+    def _make_repack_source_combo(self) -> ComboBox:
+        combo = ComboBox()
+        combo.setMinimumWidth(150)
+        combo.addItem(self._t('settings.repack_source_ask'), userData='ask')
+        self._bind_item(combo, 0, 'settings.repack_source_ask', 'Ask every time')
+        combo.addItem('1337x', userData='1337x')
+        combo.addItem('RuTor', userData='rutor')
+        combo.currentIndexChanged.connect(
+            lambda _i, c=combo: self._on_repack_source_changed(c))
+        self._combos.append((combo, 'repack_preferred_source'))
+        return combo
+
+    def _on_repack_source_changed(self, combo: ComboBox) -> None:
+        if self._loading:
+            return
+        value = combo.currentData()
+        for other, attr in self._combos:
+            if attr == 'repack_preferred_source' and other is not combo:
+                index = other.findData(value)
+                self._quiet(other, other.setCurrentIndex, max(0, index))
+        self._apply_setting('repack_preferred_source', value)
 
     def _add_group_row(self, card: _SectionCard, slot: str, icon, title_key: str, title_fb,
                        content_key: str, content_fb: str, widget) -> object:
@@ -5819,7 +6270,7 @@ class SettingsPage(QWidget):
             ip, error = public_ip(), ''
         except Exception as exc:
             ip, error = '', str(exc) or exc.__class__.__name__
-        QTimer.singleShot(0, self, lambda: self._ip_done(ip, error))
+        _after_paint(lambda: self._ip_done(ip, error))
 
     def _ip_done(self, ip: str, error: str) -> None:
         from src.core.downloader import NET
@@ -5898,8 +6349,6 @@ class SettingsPage(QWidget):
             group, 'nav.home', FluentIcon.HOME, 'settings.home_title', 'settings.home_content',
             'home_enabled', title_fb='Home',
             content_fb='Show the Home page. It always stays first in the sidebar.')
-        self._home_reorder = _SectionReorder(
-            card.view, self._commit_home_order, card.viewLayout, self)
         yield
 
         for key, icon, title, content in (
@@ -5931,10 +6380,17 @@ class SettingsPage(QWidget):
                 f'settings.home_{attr}_content', content, spin)
         yield
 
+        home_cards = self._add_sub_card(
+            card, 'settings.home_cards', FluentIcon.TILES,
+            'settings.home_cards_title', 'Home cards',
+            'settings.home_cards_content', 'Choose which cards show on Home and drag to reorder them.')
+        self._home_reorder = _SectionReorder(
+            home_cards.view, self._commit_home_order, home_cards.viewLayout, self)
+        yield
         for key in HOME_ROW_KEYS:
             icon, title_key, content = self._HOME_ROWS[key]
             self._add_section_switch(
-                card, f'settings.home_row_{key}', icon, title_key, None,
+                home_cards, f'settings.home_row_{key}', icon, title_key, None,
                 f'settings.home_row_{key}_content', content, f'home_show_{key}',
                 drag=(key, self._home_reorder))
             yield
@@ -6034,12 +6490,60 @@ class SettingsPage(QWidget):
         self._bind(group.setTitle, title_key)
         self._bind(group.setContent, content_key)
 
+    def _add_tab_card(self, card: _SectionCard, scope: str, key: str, slot: str, icon,
+                      title_key: str, content_key: str, icon_override=None,
+                      branded: bool = False, texts: tuple | None = None) -> _SectionCard:
+        default_icon = icon_override if icon_override is not None else icon
+        if branded:
+            rendered = branded_icon(slot, default_icon)
+        elif icon_override is not None:
+            rendered = icon_override
+        else:
+            rendered = themed_icon(slot, icon)
+        sub = _SectionCard(
+            rendered,
+            self._t(title_key, texts[0] if texts else None),
+            self._t(content_key, texts[1] if texts else None),
+            nested=True,
+        )
+        if icon_override is None or branded:
+            self._track_icon(sub, slot, default_icon, branded=branded)
+        self._bind(sub.setTitle, title_key, texts[0] if texts else None)
+        self._bind(sub.setContent, content_key, texts[1] if texts else None)
+        self._track_switch_text(sub.switch)
+        self._quiet_switch(sub.switch, is_tab_enabled(scope, key))
+        sub.switch.checkedChanged.connect(
+            lambda checked, s=scope, k=key, w=sub.switch: self._on_tab_switch(s, k, w, checked))
+        sub.refresh_gate()
+        card.addGroupWidget(sub)
+        return sub
+
     def _on_tab_switch(self, scope: str, key: str, switch: SwitchButton, checked: bool) -> None:
         if set_tab_enabled(scope, key, bool(checked)):
             self._set_switch_text(switch, checked)
         else:
             self._quiet_switch(switch, True)
+            owner = switch.parentWidget()
+            if isinstance(owner, _SectionCard):
+                owner.refresh_gate()
         self._schedule_start_page_refresh()
+
+    def _add_sub_card(self, card, slot: str, icon, title_key: str, title_fb: str,
+                      content_key: str | None = None, content_fb: str = '') -> _SectionCard:
+        sub = _SectionCard(
+            themed_icon(slot, icon),
+            self._t(title_key, title_fb),
+            self._t(content_key, content_fb) if content_key else '',
+            nested=True,
+        )
+        self._track_icon(sub, slot, icon)
+        self._bind(sub.setTitle, title_key, title_fb)
+        if content_key:
+            self._bind(sub.setContent, content_key, content_fb)
+        sub.switch.hide()
+        sub.card.expandButton.setEnabled(True)
+        card.addGroupWidget(sub)
+        return sub
 
     def _build_sections_start(self):
         group = self._feature_group = self._group('settings.group_sections', 'Sections')
@@ -6070,45 +6574,19 @@ class SettingsPage(QWidget):
             self._chk_pc_games, 'settings.folder_repacks', FluentIcon.FOLDER,
             'settings.download_folder_repacks_title', 'settings.download_folder_repacks_content',
             'download_dir_repacks')
-        self._add_tab_switch(
+        fitgirl = self._add_tab_card(
             self._chk_pc_games, 'repacks', 'fitgirl', 'repacks.tab_fitgirl', FluentIcon.GAME,
             'settings.tab_fitgirl_title', 'settings.tab_fitgirl_content',
             icon_override=_repacks_tab_icon('fitgirl'), branded=True)
-        self._add_tab_switch(
-            self._chk_pc_games, 'repacks', 'gog', 'repacks.tab_gog', FluentIcon.GAME,
-            'settings.tab_gog_title', 'settings.tab_gog_content',
-            icon_override=_repacks_tab_icon('gog'), branded=True)
-        self._add_tab_switch(
-            self._chk_pc_games, 'repacks', 'gogsquid', 'repacks.tab_gogsquid', FluentIcon.GAME,
-            'settings.tab_gogsquid_title', 'settings.tab_gogsquid_content',
-            texts=('GOG Archive', 'GOG game archives from gog.squid.wtf.'))
-        self._add_tab_switch(
-            self._chk_pc_games, 'repacks', 'gamebounty', 'repacks.tab_gamebounty', FluentIcon.GAME,
-            'settings.tab_gamebounty_title', 'settings.tab_gamebounty_content',
-            texts=('GameBounty', 'Pre-installed PC games from gamebounty.st.'))
-        card = self._chk_pc_games
-        self._repack_source_combo = ComboBox()
-        self._repack_source_combo.setMinimumWidth(150)
-        self._repack_source_combo.addItem(self._t('settings.repack_source_ask'), userData='ask')
-        self._bind_item(self._repack_source_combo, 0, 'settings.repack_source_ask', 'Ask every time')
-        self._repack_source_combo.addItem('1337x', userData='1337x')
-        self._repack_source_combo.addItem('RuTor', userData='rutor')
-        self._repack_source_combo.currentIndexChanged.connect(
-            lambda _i: self._save_combo(self._repack_source_combo, 'repack_preferred_source'))
-        self._combos.append((self._repack_source_combo, 'repack_preferred_source'))
+        self._fitgirl_source_combo = self._make_repack_source_combo()
         self._add_group_row(
-            card, 'settings.repack_source', FluentIcon.DOWNLOAD,
+            fitgirl, 'settings.repack_source', FluentIcon.DOWNLOAD,
             'settings.repack_source_title', 'Preferred download source',
             'settings.repack_source_content',
             'Skip the source picker and use this mirror automatically when a repack offers several. Asks again if the mirror has no magnet link.',
-            self._repack_source_combo)
+            self._fitgirl_source_combo)
         self._add_section_switch(
-            card, 'settings.repack_show_titles', FluentIcon.FONT,
-            'settings.repack_show_titles_title', 'Show titles under cards',
-            'settings.repack_show_titles_content', 'Display the game title below each cover in the grid.',
-            'repack_show_titles')
-        self._add_section_switch(
-            card, 'settings.steam_enrichment', FluentIcon.GLOBE,
+            fitgirl, 'settings.steam_enrichment', FluentIcon.GLOBE,
             'settings.steam_enrichment_title', 'Steam enrichment',
             'settings.steam_enrichment_content',
             'Add optional Steam details, screenshots and trailers to FitGirl games. Cached; works offline.',
@@ -6119,8 +6597,34 @@ class SettingsPage(QWidget):
                 ('steam_description', 'Steam description',
                  'Replace the repack description with Steam\'s, including images. Uses more data and memory.')):
             self._add_section_switch(
-                card, f'settings.{attr}', FluentIcon.GAME,
+                fitgirl, f'settings.{attr}', FluentIcon.GAME,
                 f'settings.{attr}_title', title, f'settings.{attr}_content', content, attr)
+        yield
+        gog = self._add_tab_card(
+            self._chk_pc_games, 'repacks', 'gog', 'repacks.tab_gog', FluentIcon.GAME,
+            'settings.tab_gog_title', 'settings.tab_gog_content',
+            icon_override=_repacks_tab_icon('gog'), branded=True)
+        gogsquid = self._add_tab_card(
+            self._chk_pc_games, 'repacks', 'gogsquid', 'repacks.tab_gogsquid', FluentIcon.GAME,
+            'settings.tab_gogsquid_title', 'settings.tab_gogsquid_content',
+            icon_override=_repacks_tab_icon('gogsquid'), branded=True,
+            texts=('GOG Archive', 'GOG game archives from gog.squid.wtf.'))
+        gamebounty = self._add_tab_card(
+            self._chk_pc_games, 'repacks', 'gamebounty', 'repacks.tab_gamebounty', FluentIcon.GAME,
+            'settings.tab_gamebounty_title', 'settings.tab_gamebounty_content',
+            icon_override=_repacks_tab_icon('gamebounty'), branded=True,
+            texts=('GameBounty', 'Pre-installed PC games from gamebounty.st.'))
+        for key, sub in (('gog', gog), ('gogsquid', gogsquid), ('gamebounty', gamebounty)):
+            self._add_section_switch(
+                sub, f'settings.{key}_logo', FluentIcon.PHOTO,
+                f'settings.{key}_logo_title', 'Game logos',
+                f'settings.{key}_logo_content', 'Show the game logo instead of the title text.', f'{key}_logo')
+        card = self._chk_pc_games
+        self._add_section_switch(
+            card, 'settings.repack_show_titles', FluentIcon.FONT,
+            'settings.repack_show_titles_title', 'Show titles under cards',
+            'settings.repack_show_titles_content', 'Display the game title below each cover in the grid.',
+            'repack_show_titles')
         yield
 
         self._chk_music = self._section(
@@ -6130,6 +6634,32 @@ class SettingsPage(QWidget):
             self._chk_music, 'settings.folder_music', FluentIcon.FOLDER,
             'settings.download_folder_music_title', 'settings.download_folder_music_content',
             'download_dir_music')
+        yield
+        music_bar = self._add_sub_card(
+            self._chk_music, 'settings.music_bar', FluentIcon.PLAY,
+            'settings.music_bar_title', 'Player bar',
+            'settings.music_bar_content', 'Choose which controls appear on the music player bar.')
+        yield
+        for attr, icon, title, content in (
+                ('music_bar_show_cover', FluentIcon.PHOTO, 'Cover art', 'Show the song cover on the player bar.'),
+                ('music_bar_show_info', FluentIcon.FONT, 'Track details', 'Show the title, artist and audio info.'),
+                ('music_bar_show_shuffle', FluentIcon.SYNC, 'Shuffle', 'Show the shuffle button.'),
+                ('music_bar_show_repeat', FluentIcon.SYNC, 'Repeat', 'Show the repeat button.'),
+                ('music_bar_show_seek', FluentIcon.STOP_WATCH, 'Progress bar', 'Show the seek bar and timestamps.'),
+                ('music_bar_show_add', FluentIcon.ADD, 'Add to playlist', 'Show the add-to-playlist button.'),
+                ('music_bar_show_queue', FluentIcon.MUSIC, 'Queue', 'Show the queue button.'),
+                ('music_bar_show_mini', FluentIcon.VIDEO, 'Mini player', 'Show the mini player button.'),
+                ('music_bar_show_volume', FluentIcon.SPEAKERS, 'Volume', 'Show the mute button and volume slider.'),
+                ('music_bar_show_speed', FluentIcon.SPEED_HIGH, 'Speed', 'Show the playback speed button.'),
+                ('music_bar_show_cast', FluentIcon.CONNECT, 'Cast', 'Show the cast button.')):
+            self._add_section_switch(
+                music_bar, f'settings.{attr}', icon,
+                f'settings.{attr}_title', title, f'settings.{attr}_content', content, attr)
+            yield
+        music_disc = self._add_sub_card(
+            self._chk_music, 'settings.music_discover', FluentIcon.MUSIC,
+            'settings.music_discover_title', 'Discover shelves',
+            'settings.music_discover_content', 'Choose which music shelves appear on the Songs tab.')
         yield
         for key, icon, title, content in (
             ('because', FluentIcon.HISTORY, 'Because you listened', 'Songs similar to what you played last.'),
@@ -6144,11 +6674,11 @@ class SettingsPage(QWidget):
         ):
             attr = f'music_disc_{key}'
             self._add_section_switch(
-                self._chk_music, f'settings.{attr}', icon,
+                music_disc, f'settings.{attr}', icon,
                 f'settings.{attr}_title', title, f'settings.{attr}_content', content, attr)
             yield
         self._add_section_switch(
-            self._chk_music, 'settings.music_synced_lyrics', FluentIcon.MUSIC,
+            music_disc, 'settings.music_synced_lyrics', FluentIcon.MUSIC,
             'settings.music_synced_lyrics_title', None,
             'settings.music_synced_lyrics_content', None,
             'music_synced_lyrics')
@@ -6173,23 +6703,17 @@ class SettingsPage(QWidget):
         yield
 
         self._add_text_setting(
-            self._chk_books, 'settings.annas_base_url', FluentIcon.GLOBE,
-            'settings.annas_base_url_title', "Anna's Archive server",
-            'settings.annas_base_url_content',
-            "Base URL for Anna's Archive. Leave empty to use the built-in mirrors.",
-            'annas_base_url', placeholder='https://annas-archive.is')
+            self._chk_books, 'settings.libgen_base_url', FluentIcon.GLOBE,
+            'settings.libgen_base_url_title', 'Library Genesis server',
+            'settings.libgen_base_url_content',
+            'Base URL for Library Genesis. Leave empty to use the built-in mirrors.',
+            'libgen_base_url', placeholder='https://libgen.bz')
         self._add_text_setting(
-            self._chk_books, 'settings.annas_mirrors', FluentIcon.SYNC,
-            'settings.annas_mirrors_title', "Anna's Archive mirrors",
-            'settings.annas_mirrors_content',
+            self._chk_books, 'settings.libgen_mirrors', FluentIcon.SYNC,
+            'settings.libgen_mirrors_title', 'Library Genesis mirrors',
+            'settings.libgen_mirrors_content',
             'Extra mirror URLs tried in order when the main server fails. Comma-separated.',
-            'annas_mirrors', placeholder='https://annas-archive.org, https://annas-archive.se')
-        self._add_text_setting(
-            self._chk_books, 'settings.annas_libgen_mirrors', FluentIcon.DOWNLOAD,
-            'settings.annas_libgen_mirrors_title', 'Library Genesis mirrors',
-            'settings.annas_libgen_mirrors_content',
-            'Mirrors used to download books that have a Library Genesis copy. Comma-separated.',
-            'annas_libgen_mirrors', placeholder='https://libgen.is, https://libgen.rs')
+            'libgen_mirrors', placeholder='https://libgen.vg, https://libgen.li')
         yield
 
         self._chk_youtube = self._section(
@@ -6228,7 +6752,8 @@ class SettingsPage(QWidget):
 
     def _tv_row(self, icon, title_key: str, title_fb: str,
                 content_key: str | None, content_fb: str, widget):
-        group = self._chk_tv.addGroup(
+        target = getattr(self, '_tv_target', None) or self._chk_tv
+        group = target.addGroup(
             themed_icon('settings.tv_stream', icon),
             self._t(title_key, title_fb),
             self._t(content_key, content_fb) if content_key else '',
@@ -6251,6 +6776,13 @@ class SettingsPage(QWidget):
             'download_dir_anime')
         yield
 
+        tv_tabs = self._add_sub_card(
+            self._chk_tv, 'settings.tv_tabs_group', FluentIcon.TILES,
+            'settings.tv_tabs_group_title', 'Tabs',
+            'settings.tv_tabs_group_content', 'Choose which TV tabs are shown.')
+        self._tv_target = tv_tabs
+        yield
+
         tab_boxes = []
         for key, fallback in (('movies', 'Movies'), ('series', 'Series'),
                               ('anime', 'Anime'), ('channels', 'Channels')):
@@ -6261,6 +6793,13 @@ class SettingsPage(QWidget):
             tab_boxes.append(box)
         self._tv_row(FluentIcon.TILES, 'settings.tv_tabs_title', 'Tabs', None, '',
                      _inline_row(*tab_boxes))
+        yield
+
+        tv_playback = self._add_sub_card(
+            self._chk_tv, 'settings.tv_playback_group', FluentIcon.PLAY,
+            'settings.tv_playback_group_title', 'Playback and player',
+            'settings.tv_playback_group_content', 'Player, buffering, skipping and cache.')
+        self._tv_target = tv_playback
         yield
 
         self._sw_pip_top = SwitchButton('', self, IndicatorPosition.RIGHT)
@@ -6309,6 +6848,46 @@ class SettingsPage(QWidget):
             ('Nyaa', 'nyaa'), ('Rutor', 'rutor')])
         self._tv_row(FluentIcon.VIDEO, 'settings.tv_pick_title', 'Preferred quality and provider',
                      None, '', _inline_row(quality, provider))
+        yield
+
+        self._tv_row(FluentIcon.PLAY, 'settings.tv_playback_title', 'Playback', None, '',
+                     _inline_row(
+                         self._tv_check('tv_stream_resume', 'settings.tv_stream_resume', 'Resume'),
+                         self._tv_check('tv_stream_fallback', 'settings.tv_stream_fallback',
+                                        'Next source on failure'),
+                         self._tv_check('tv_stream_clear_on_exit', 'settings.tv_stream_clear_on_exit',
+                                        'Clear cache on exit')))
+        yield
+
+        self._tv_row(FluentIcon.RIGHT_ARROW, 'settings.tv_skip_title', 'Auto skip', None, '',
+                     _inline_row(
+                         self._tv_check('tv_skip_intro', 'settings.tv_skip_intro', 'Intros'),
+                         self._tv_check('tv_skip_credits', 'settings.tv_skip_credits', 'Credits'),
+                         self._tv_check('tv_autonext', 'settings.tv_autonext', 'Next episode')))
+        yield
+
+        self._tv_row(FluentIcon.STOP_WATCH, 'settings.tv_net_title', 'Peer wait and buffer', None, '',
+                     _inline_row(
+                         self._tv_spin('tv_stream_connect_timeout', 15, 300, ('settings.tv_wait_prefix', 'Wait '), ('settings.unit_s', ' s')),
+                         self._tv_spin('tv_stream_prebuffer_mb', 2, 64, ('settings.tv_buffer_prefix', 'Buffer '), ('settings.unit_mb', ' MB'))))
+        yield
+
+        cache_spin = self._tv_spin('tv_stream_cache_limit_gb', 0, 500, None, _GB, ('settings.tv_unlimited', 'Unlimited'))
+        self._stream_cache_trim_timer = QTimer(self)
+        self._stream_cache_trim_timer.setSingleShot(True)
+        self._stream_cache_trim_timer.setInterval(500)
+        self._stream_cache_trim_timer.timeout.connect(self._trim_stream_cache)
+        cache_spin.valueChanged.connect(lambda _value: self._schedule_stream_trim())
+        self._tv_row(FluentIcon.DELETE, 'settings.tv_cache_limit_title', 'Stream cache limit',
+                     'settings.tv_cache_limit_content',
+                     'Oldest buffered data is deleted past this size.', cache_spin)
+        yield
+
+        tv_sources = self._add_sub_card(
+            self._chk_tv, 'settings.tv_sources_group', FluentIcon.SEARCH,
+            'settings.tv_sources_group_title', 'Sources and providers',
+            'settings.tv_sources_group_content', 'Search sources, native providers and file size.')
+        self._tv_target = tv_sources
         yield
 
         self._tv_row(FluentIcon.SEARCH, 'settings.tv_sources_title', 'Search sources',
@@ -6389,40 +6968,7 @@ class SettingsPage(QWidget):
                          self._tv_spin('tv_pick_max_gb', 0, 500, _MAX_PREFIX, _GB, ('settings.tv_max_auto', 'Max: Auto'))))
 
         yield
-
-        self._tv_row(FluentIcon.PLAY, 'settings.tv_playback_title', 'Playback', None, '',
-                     _inline_row(
-                         self._tv_check('tv_stream_resume', 'settings.tv_stream_resume', 'Resume'),
-                         self._tv_check('tv_stream_fallback', 'settings.tv_stream_fallback',
-                                        'Next source on failure'),
-                         self._tv_check('tv_stream_clear_on_exit', 'settings.tv_stream_clear_on_exit',
-                                        'Clear cache on exit')))
-
-        yield
-
-        self._tv_row(FluentIcon.RIGHT_ARROW, 'settings.tv_skip_title', 'Auto skip', None, '',
-                     _inline_row(
-                         self._tv_check('tv_skip_intro', 'settings.tv_skip_intro', 'Intros'),
-                         self._tv_check('tv_skip_credits', 'settings.tv_skip_credits', 'Credits'),
-                         self._tv_check('tv_autonext', 'settings.tv_autonext', 'Next episode')))
-
-        yield
-
-        self._tv_row(FluentIcon.STOP_WATCH, 'settings.tv_net_title', 'Peer wait and buffer', None, '',
-                     _inline_row(
-                         self._tv_spin('tv_stream_connect_timeout', 15, 300, ('settings.tv_wait_prefix', 'Wait '), ('settings.unit_s', ' s')),
-                         self._tv_spin('tv_stream_prebuffer_mb', 2, 64, ('settings.tv_buffer_prefix', 'Buffer '), ('settings.unit_mb', ' MB'))))
-
-        cache_spin = self._tv_spin('tv_stream_cache_limit_gb', 0, 500, None, _GB, ('settings.tv_unlimited', 'Unlimited'))
-        self._stream_cache_trim_timer = QTimer(self)
-        self._stream_cache_trim_timer.setSingleShot(True)
-        self._stream_cache_trim_timer.setInterval(500)
-        self._stream_cache_trim_timer.timeout.connect(self._trim_stream_cache)
-        cache_spin.valueChanged.connect(lambda _value: self._schedule_stream_trim())
-        self._tv_row(FluentIcon.DELETE, 'settings.tv_cache_limit_title', 'Stream cache limit',
-                     'settings.tv_cache_limit_content',
-                     'Oldest buffered data is deleted past this size.', cache_spin)
-        yield
+        self._tv_target = None
 
     def _on_tv_tab(self, key: str, box: CheckBox, checked: bool) -> None:
         if not set_tab_enabled('tv', key, bool(checked)):
@@ -6496,7 +7042,7 @@ class SettingsPage(QWidget):
         self._add_group(group)
         yield
 
-        from .stuff import occ as _occ
+        from ..stuff import occ as _occ
         card = self._occ_card = _ExpandCard(
             themed_icon('settings.occ_card', FluentIcon.CALENDAR),
             self._t('settings.occ_card_title', 'Occasional effects'),
@@ -6554,12 +7100,14 @@ class SettingsPage(QWidget):
 
     _SAILSEEK_SOURCES = (
         ('downloads', FluentIcon.DOWNLOAD, 'Downloads', 'Your active and finished downloads.'),
-        ('games', FluentIcon.GAME, 'PC Games', 'FitGirl and GOG repacks, plus your bookmarks.'),
+        ('games', FluentIcon.GAME, 'PC Games', 'FitGirl, GOG, GOG Archive and GameBounty repacks, plus your bookmarks.'),
         ('roms', FluentIcon.APPLICATION, 'ROMs', 'The Minerva ROM library.'),
         ('movies', FluentIcon.VIDEO, 'Movies', 'Movie results from TMDB.'),
         ('tv', FluentIcon.PROJECTOR, 'TV', 'Series results from TMDB.'),
         ('anime', FluentIcon.PLAY, 'Anime', 'Anime results from AniList.'),
         ('manga', FluentIcon.DICTIONARY, 'Manga', 'Manga results from MangaDex.'),
+        ('comics', FluentIcon.BOOK_SHELF, 'Comics', 'Comic results from GetComics.'),
+        ('music', FluentIcon.MUSIC, 'Music', 'Songs from YouTube Music.'),
     )
 
     def _build_sailseek(self):
@@ -6729,6 +7277,35 @@ class SettingsPage(QWidget):
             position=InfoBarPosition.TOP_RIGHT, duration=2500, parent=self.window())
 
 
+    def _on_phone_link_toggled(self, checked: bool) -> None:
+        if self._loading:
+            return
+        self._apply_setting('phone_link_enabled', checked)
+        bridge = getattr(self.window(), '_lan_bridge', None)
+        if not checked:
+            if bridge is not None:
+                bridge.shutdown()
+        elif bridge is not None and bridge.start():
+            self._show_phone_link_dialog()
+        else:
+            self._apply_setting('phone_link_enabled', False)
+            self._quiet_switch(self._phone_link_card.switchButton, False)
+            self._phone_link_show_qr.hide()
+            InfoBar.error(
+                title=self._t('phone_link.title', 'Phone link'),
+                content=self._t('phone_link.offline',
+                                'Phone link is not running. The network port may already be in use by another app.'),
+                parent=self.window(), position=InfoBarPosition.TOP_RIGHT, duration=5000)
+
+    def _show_phone_link_dialog(self) -> None:
+        dialog = _PhoneLinkDialog(lambda: getattr(self.window(), '_lan_bridge', None), self.window())
+        dialog.exec()
+        if dialog.paired:
+            InfoBar.success(
+                title=self._t('phone_link.paired_done', 'Paired'), content='',
+                parent=self.window(), position=InfoBarPosition.TOP_RIGHT, duration=3000)
+        dialog.deleteLater()
+
     def _build_integrations(self):
         group = self._integrations_group = self._group('settings.group_integrations', 'Integrations')
         self._add_group(group)
@@ -6738,6 +7315,21 @@ class SettingsPage(QWidget):
             group, 'settings.external_client', FluentIcon.SEND,
             'settings.external_client_title', None, 'settings.external_client_content', None,
             attr='external_torrent_client')
+        yield
+
+        show_qr = PushButton(self._t('phone_link.show_qr', 'Show QR code'))
+        self._bind(show_qr.setText, 'phone_link.show_qr', 'Show QR code')
+        show_qr.clicked.connect(self._show_phone_link_dialog)
+        self._phone_link_show_qr = show_qr
+        if not settings.phone_link_enabled:
+            show_qr.hide()
+        self._phone_link_card = self._switch_card(
+            group, 'phone_link.title', FluentIcon.CONNECT,
+            'phone_link.title', 'Phone link',
+            'phone_link.integrations_content', 'Pair your phone with a QR code or pairing code',
+            'phone_link_enabled', self._on_phone_link_toggled, show_qr)
+        self._phone_link_card.switchButton.checkedChanged.connect(
+            lambda _checked: show_qr.setVisible(bool(settings.phone_link_enabled)))
         yield
 
         self._chk_launch_startup = self._switch_card(
@@ -6819,6 +7411,66 @@ class SettingsPage(QWidget):
             self._edit_nuvio_addons)
         yield
 
+    def _build_servers(self):
+        group = self._servers_group = self._group('settings.group_servers', 'Media servers')
+        self._add_group(group)
+        yield
+
+        self._server_edits = {}
+        self._server_timers = []
+        for key, name, icon, fields in (
+            ('navidrome', 'Navidrome', FluentIcon.MUSIC, (
+                ('navidrome_url', 'Server URL', 'https://music.example.com', False,
+                 'Base URL including http:// or https://'),
+                ('navidrome_user', 'Username', 'username', False,
+                 'Your Navidrome/Subsonic account username'),
+                ('navidrome_password', 'Password', 'password', True,
+                 'Stored locally and excluded from settings backups'),
+            )),
+            ('jellyfin', 'Jellyfin', FluentIcon.PLAY, (
+                ('jellyfin_url', 'Server URL', 'https://jellyfin.example.com', False,
+                 'Base URL including http:// or https://'),
+                ('jellyfin_user', 'User ID (optional)', 'user id', False,
+                 'Leave empty to search the shared library'),
+                ('jellyfin_api_key', 'API key', 'api key', True,
+                 'Stored locally and excluded from settings backups'),
+            )),
+        ):
+            title_key = f'settings.music_{key}_title'
+            content_key = f'settings.music_{key}_content'
+            card = _ExpandCard(themed_icon(title_key, icon), self._t(title_key, name),
+                               self._t(content_key, ''))
+            self._track_icon(card, title_key, icon)
+            self._bind(card.setTitle, title_key, name)
+            self._bind(card.setContent, content_key, '')
+            for index, (attr, label, placeholder, secret, hint) in enumerate(fields):
+                edit = LineEdit(card)
+                edit.setMinimumWidth(280)
+                edit.setClearButtonEnabled(True)
+                edit.setPlaceholderText(placeholder)
+                if secret:
+                    edit.setEchoMode(LineEdit.EchoMode.Password)
+
+                def commit(a=attr, e=edit):
+                    value = e.text().strip()
+                    if value != (getattr(settings, a, '') or ''):
+                        self._apply_setting(a, value)
+
+                timer = QTimer(self)
+                timer.setSingleShot(True)
+                timer.setInterval(600)
+                timer.timeout.connect(commit)
+                edit.textChanged.connect(lambda _t, t=timer: t.start())
+                edit.editingFinished.connect(commit)
+                self._server_timers.append(timer)
+                self._server_edits[attr] = edit
+                slot = f'settings.music_{key}_{index}'
+                self._add_group_row(card, slot, icon, f'{slot}_title', label,
+                                    f'{slot}_content', hint, edit)
+                yield
+            _snap_expand(card, True)
+            self._add_card(group, card)
+            yield
 
     @staticmethod
     def _start_provider_setup() -> None:
@@ -7322,7 +7974,7 @@ class SettingsPage(QWidget):
         if getattr(self, '_theme_picker_open', False):
             return
         self._theme_picker_open = True
-        QTimer.singleShot(0, self, self._open_theme_picker)
+        _after_paint(self._open_theme_picker)
 
     def _open_theme_picker(self) -> None:
         from src.gui.stuff.onboarding import pick_theme
@@ -7556,7 +8208,7 @@ class SettingsPage(QWidget):
 
     def _schedule_start_page_refresh(self) -> None:
         if self.__dict__.get('_start_page_combo') is not None:
-            QTimer.singleShot(0, self, self._refresh_start_page_choices)
+            _after_paint(self._refresh_start_page_choices)
 
     def _refresh_start_page_choices(self) -> None:
         combo = self.__dict__.get('_start_page_combo')
@@ -7873,8 +8525,6 @@ class SettingsPage(QWidget):
                            (Qt.KeyboardModifier.MetaModifier, 'Meta')):
             if modifiers & flag:
                 parts.append(name)
-        if not parts:
-            return None
         if Qt.Key.Key_A <= key <= Qt.Key.Key_Z or Qt.Key.Key_0 <= key <= Qt.Key.Key_9:
             name = chr(int(key))
         elif Qt.Key.Key_F1 <= key <= Qt.Key.Key_F35:
@@ -8795,18 +9445,17 @@ class SettingsPage(QWidget):
     def _launch_windows_default_apps_ui(app_registry_name: str) -> bool:
         if os.name != 'nt':
             return False
+        import uuid
         from ctypes import wintypes
         ole32 = ctypes.windll.ole32
         co_init_hr = None
         pointer = ctypes.c_void_p()
         try:
             co_init_hr = ole32.CoInitialize(None)
-            clsid = wintypes.GUID()
-            iid = wintypes.GUID()
-            ole32.CLSIDFromString(ctypes.c_wchar_p('{1f76a169-f994-40ac-8fc8-0959e8874710}'),
-                                 ctypes.byref(clsid))
-            ole32.CLSIDFromString(ctypes.c_wchar_p('{1968106d-f3b5-44cf-890e-116fcb9ecef1}'),
-                                 ctypes.byref(iid))
+            # CLSID_/IID_ApplicationAssociationRegistrationUI as raw GUID bytes
+            clsid, iid = (
+                (ctypes.c_ubyte * 16).from_buffer_copy(uuid.UUID(g).bytes_le)
+                for g in ('1968106d-f3b5-44cf-890e-116fcb9ecef1', '1f76a169-f994-40ac-8fc8-0959e8874710'))
             hr = ole32.CoCreateInstance(ctypes.byref(clsid), None, 1,
                                         ctypes.byref(iid), ctypes.byref(pointer))
             if hr != 0 or not pointer.value:
@@ -8857,7 +9506,7 @@ class SettingsPage(QWidget):
         else:
             self._sync_accent_button()
         self._refresh_cache_size()
-        if not self._jobs and self._selected_category not in self._loaded:
+        if not self._jobs and any(key not in self._loaded for key, _text_key, _fallback in self._CATEGORIES):
             self._prebuild_timer.start(0)
 
     def hideEvent(self, event) -> None:
